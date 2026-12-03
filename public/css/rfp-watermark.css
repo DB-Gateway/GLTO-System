@@ -1,0 +1,46 @@
+/* Shared by the live voucher, saved request, browser print and PDF export. */
+.rfp-security-watermark {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    opacity: .06;
+    z-index: -1;
+    pointer-events: none;
+    user-select: none;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+}
+
+.rfp-security-watermark-row {
+    position: relative;
+    height: 0;
+    padding-bottom: 2.2%;
+}
+
+.rfp-security-watermark img {
+    position: absolute;
+    top: 0;
+    display: block;
+    /* Overlap the PNG's transparent edges so the visible wordmarks touch. */
+    width: 16.7%;
+    height: auto;
+    max-width: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+}
+
+.rfp-page-1,
+.rfp-page-break {
+    isolation: isolate;
+}
+
+/* Printing uses one sheet-sized layer repeated on every physical page. */
+@media screen {
+    .rfp-document > .rfp-security-watermark {
+        display: none;
+    }
+}

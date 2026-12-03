@@ -1,0 +1,489 @@
+{
+  "checked_at": "2026-11-26",
+  "brands": {
+    "MITSUBISHI": {
+      "MIRAGE": [
+        "Mirage GLX 1.2G MT",
+        "Mirage GLX 1.2G CVT",
+        "Mirage G4 GLX 1.2G MT",
+        "Mirage G4 GLX 1.2G CVT",
+        "Mirage G4 GLS 1.2G CVT"
+      ],
+      "XPANDER": [
+        "Xpander GLX 1.5G 2WD MT",
+        "Xpander GLX 1.5G 2WD AT",
+        "Xpander GLS 1.5G 2WD AT",
+        "Xpander Cross 1.5G 2WD AT"
+      ],
+      "MONTERO": [
+        "Montero Sport GLX 2.4D 2WD MT",
+        "Montero Sport GLS 2.4D 2WD AT",
+        "Montero Sport Black Series 2.4D 2WD AT",
+        "Montero Sport Black Series 2.4D 4WD AT"
+      ],
+      "L300": [
+        "L300 Cab & Chassis 2.2D MT",
+        "L300 FB Body Dual A/C 2.2D MT"
+      ],
+      "XFORCE": [
+        "XForce GLX 1.5G 2WD CVT",
+        "XForce GLS 1.5G 2WD CVT",
+        "XForce GT 1.5G 2WD CVT"
+      ],
+      "TRITON": [
+        "Triton GL 2.4D 2WD MT",
+        "Triton GL 2.4D 4WD MT",
+        "Triton GX 2.4D 2WD AT",
+        "Triton GLX 2.4D 2WD MT",
+        "Triton GLX 2.4D 2WD AT",
+        "Triton GLX 2.4D 4WD MT",
+        "Triton GLS 2.4D 2WD AT",
+        "Triton Athlete 2.4D 4WD AT"
+      ],
+      "DESTINATOR": [
+        "Destinator GLX 1.5G Turbo 2WD CVT",
+        "Destinator GLS 1.5G Turbo 2WD CVT",
+        "Destinator GT 1.5G Turbo 2WD CVT"
+      ],
+      "VERSA VAN": [
+        "Versa Van GLX 2.5D 2WD MT (15-Seater)"
+      ]
+    },
+    "HONDA": {
+      "BRIO": [
+        "Brio 1.2 V CVT",
+        "Brio 1.2 RS Black Top CVT"
+      ],
+      "CITY": [
+        "City 1.5 S CVT Honda SENSING",
+        "City 1.5 V CVT Honda SENSING",
+        "City 1.5 RS CVT Honda SENSING",
+        "City Hatchback 1.5 RS CVT"
+      ],
+      "BR-V S": [
+        "BR-V 1.5 S CVT",
+        "BR-V 1.5 V CVT",
+        "BR-V 1.5 VX CVT Honda SENSING"
+      ],
+      "HR-V": [
+        "HR-V 1.5 S CVT",
+        "HR-V 1.5 V CVT"
+      ],
+      "HR-V HYBRID": [
+        "HR-V 1.5 RS e:HEV E-CVT"
+      ],
+      "CIVIC RS": [
+        "Civic 1.5 V Turbo CVT Honda SENSING",
+        "Civic 1.5 RS Turbo CVT Honda SENSING"
+      ],
+      "CIVIC RS HYBRID": [
+        "Civic RS e:HEV E-CVT"
+      ],
+      "CR-V": [
+        "CR-V 1.5 V Turbo CVT"
+      ],
+      "CR-V HYBRID": [
+        "CR-V 2.0 VX e:HEV E-CVT",
+        "CR-V 2.0 RS e:HEV AWD E-CVT"
+      ],
+      "PRELUDE HYBRID": [
+        "Prelude e:HEV Coupe"
+      ]
+    },
+    "GEELY": {
+      "GEELY COOLRAY": [
+        "Coolray Comfort Plus",
+        "Coolray Premium Plus",
+        "Coolray Sport Plus"
+      ],
+      "GEELY EMGRAND": [
+        "Emgrand Luxury CVT"
+      ],
+      "GEELY OKAVANGO": [
+        "Okavango Elite HEV"
+      ],
+      "GEELY GX3": [
+        "GX3 Pro S MT",
+        "GX3 Pro Comfort CVT"
+      ],
+      "GEELY EX5": [
+        "EX5 Max EV"
+      ],
+      "GEELY EX2 PRO": [
+        "EX2 Pro EV"
+      ],
+      "GEELY EX2 MAX": [
+        "EX2 Max EV"
+      ],
+      "EX5 EM-I PRO": [
+        "EX5 EM-i Pro PHEV"
+      ],
+      "EX5 EM-I MAX": [
+        "EX5 EM-i Max PHEV"
+      ]
+    },
+    "MG": {
+      "MG 3": [
+        "MG 3 1.5L STD MT",
+        "MG 3 1.5L COM CVT",
+        "MG 3 1.5L LUX CVT",
+        "MG 3 1.5L Hybrid+ CVT"
+      ],
+      "MG 5": [
+        "MG 5 1.5L Core MT",
+        "MG 5 1.5L Core CVT",
+        "MG 5 1.5L Style CVT",
+        "MG 5 Prestige CVT"
+      ],
+      "MG ZS GAS": [
+        "MG ZS 1.5 Style MT",
+        "MG ZS 1.5 Style AT",
+        "MG ZS 1.5 Comfort CVT",
+        "MG ZS 1.5 Alpha AT",
+        "MG ZS 1.5 Luxury",
+        "MG ZS 1.5T Sport"
+      ],
+      "MG ZS HYBRID": [
+        "MG ZS 1.5 Hybrid+"
+      ],
+      "MG TRQ": [
+        "MG TRQ L 2.0 Comfort 4x2 MT",
+        "MG TRQ L 2.0 Comfort 4x2 AT"
+      ],
+      "MG GT": [
+        "MG GT 1.5L Alpha AT",
+        "MG GT 1.5T Sport AT"
+      ],
+      "MG G50": [
+        "MG G50 Plus 1.5T STD MT",
+        "MG G50 Plus 1.5T COM AT",
+        "MG G50 Plus 1.5T LUX AT"
+      ],
+      "MG HS PHEV": [
+        "MG HS 1.5T PHEV"
+      ],
+      "MG HS HYBRID": [
+        "MG HS 1.5 Hybrid+"
+      ],
+      "MG S5 EV": [
+        "MG S5 EV Comfort",
+        "MG S5 EV Luxury"
+      ],
+      "MG G50 PHEV": [
+        "MG G50 1.5 PHEV"
+      ],
+      "MG RX9 PHEV": [
+        "MG RX9 2.0T PHEV"
+      ],
+      "MG4 URBAN FULL EV": [
+        "MG4 Urban EV",
+        "MG4 STD 51 kWh",
+        "MG4 LUX 64 kWh",
+        "MG4 XPower AWD"
+      ]
+    },
+    "KIA": {
+      "SOLUTO": [
+        "Soluto 1.4 LX MT",
+        "Soluto 1.4 LX AT",
+        "Soluto 1.4 EX MT",
+        "Soluto 1.4 EX AT"
+      ],
+      "SPORTAGE HYBRID": [
+        "Sportage EX Hybrid",
+        "Sportage SX Hybrid"
+      ],
+      "SORENTO HYBRID": [
+        "Sorento EX 4x2 Turbo Hybrid",
+        "Sorento EX Plus 4x2 Turbo Hybrid",
+        "Sorento SX AWD Turbo Hybrid"
+      ],
+      "CARNIVAL HEV": [
+        "Carnival 1.6 EX Turbo Hybrid AT",
+        "Carnival 1.6 SX+ Turbo Hybrid AT"
+      ],
+      "SONET": [
+        "Sonet 1.5 LX MT",
+        "Sonet 1.5 LX AT",
+        "Sonet 1.5 EX AT",
+        "Sonet 1.5 SX AT"
+      ],
+      "K2500": [
+        "K2500 4x2 Single Cab & Chassis",
+        "K2500 4x4 Single Cab & Chassis",
+        "K2500 4x4 Double Cab Dropside"
+      ],
+      "EV 9": [
+        "EV9 GT-Line AWD"
+      ],
+      "EV 5": [
+        "EV5 GL (64.2 kWh)",
+        "EV5 GLS (88.1 kWh)"
+      ],
+      "SELTOS": [
+        "Seltos 1.5 LX AT",
+        "Seltos 1.5 EX AT",
+        "Seltos 1.4T SX AT"
+      ]
+    },
+    "HYUNDAI": {
+      "CRETA": [
+        "Creta 1.5 GL IVT",
+        "Creta 1.5 GLS IVT",
+        "Creta 1.5 Premium IVT",
+        "Creta 1.5T N Line 7DCT"
+      ],
+      "TUCSON": [
+        "Tucson 2.0 GLS AT",
+        "Tucson 2.0 GLS+ Diesel AT",
+        "Tucson 1.6T HEV"
+      ],
+      "STA FE": [
+        "Sta. Fe 2.5 GL 2WD 8AT",
+        "Sta. Fe 2.5 GLS 2WD 8AT",
+        "Sta. Fe 2.5 GLS AWD 8AT"
+      ],
+      "SANTA FE": [
+        "Santa Fe 2.5 GL 8AT 2WD",
+        "Santa Fe 2.5 GLS 8AT 2WD",
+        "Santa Fe 2.5 GLS 8AT AWD"
+      ],
+      "STA. FE 2.5T CALIGRAPHY AWD 8DCT": [
+        "Sta. Fe 2.5T Calligraphy 8DCT AWD"
+      ],
+      "SANTA FE 2.5T CALLIGRAPHY AWD 8DCT": [
+        "Santa Fe 2.5T Calligraphy 8DCT AWD"
+      ],
+      "STA. FE 1.6T HEV CALLIGRAPHY 6AT AWD": [
+        "Sta. Fe 1.6T Calligraphy HEV 6AT AWD"
+      ],
+      "SANTA FE 1.6T HEV CALLIGRAPHY 6AT AWD": [
+        "Santa Fe 1.6T Calligraphy HEV 6AT AWD"
+      ],
+      "STARGAZER": [
+        "Stargazer 1.5 GL Plus IVT",
+        "Stargazer 1.5 GLS IVT",
+        "Stargazer X 1.5 GLS Plus IVT",
+        "Stargazer X 1.5 Premium IVT"
+      ],
+      "STARIA": [
+        "Staria 2.2 CRDi 6MT Cargo",
+        "Staria 2.2 CRDi 6MT Commuter",
+        "Staria 2.2 CRDi GLS+ 8AT",
+        "Staria 1.6T HEV GL 6AT (9-Seater)",
+        "Staria 1.6T HEV GLS 6AT (9-Seater)"
+      ],
+      "STARIA 2.2 CRDI PREMIUM+ 8AT (9-SEATER)": [
+        "Staria 2.2 CRDi Premium+ 8AT AWD (9-Seater)"
+      ],
+      "STARIA 2.2 CRDI PREMIUM+ 8AT (7-SEATER)": [
+        "Staria 2.2 CRDi Premium+ 8AT AWD (7-Seater)"
+      ],
+      "H100": [
+        "H-100 2.5 CRDi 6MT Cab & Chassis w/ A/C",
+        "H-100 2.5 CRDi 6MT Shuttle w/ A/C"
+      ],
+      "PALISADE": [
+        "Palisade 2.2 CRDi GLS+ 8AT AWD",
+        "Palisade HEV Calligraphy 6AT AWD"
+      ],
+      "CUSTIN": [
+        "Custin 1.5T GLS 8AT",
+        "Custin 1.5T Premium 8AT"
+      ],
+      "IONIQ": [
+        "IONIQ 5 EV GL 2WD Standard Range",
+        "IONIQ 5 EV GLS 2WD Standard Range",
+        "IONIQ 5 EV GLS 2WD Long Range"
+      ],
+      "IONIC EV 6 12687.18": [
+        "IONIQ 6 EV 2WD Standard"
+      ],
+      "IONIQ 6 EV": [
+        "IONIQ 6 EV 2WD Standard Range"
+      ],
+      "IONIC 5 EV AWD 7887.18": [
+        "IONIQ 5 EV AWD Long Range (7887)"
+      ],
+      "IONIQ 5 EV AWD": [
+        "IONIQ 5 EV AWD Long Range"
+      ],
+      "IONIC 6 EV GLS 18689.18": [
+        "IONIQ 6 EV GLS 2WD Long Range (18689)"
+      ],
+      "IONIQ 6 EV GLS": [
+        "IONIQ 6 EV GLS 2WD Long Range"
+      ],
+      "ELANTRA": [
+        "Elantra 1.6 GL 6AT STD",
+        "Elantra 1.6 GL 6AT",
+        "Elantra 1.6 HEV GLS 6DCT",
+        "Elantra 1.6 HEV Premium 6DCT",
+        "Elantra 1.6T N Line 7DCT"
+      ],
+      "KONA": [
+        "Kona 1.6 HEV GLS 6DCT",
+        "Kona 1.6 HEV Premium 6DCT"
+      ],
+      "VENUE": [
+        "Venue 1.6 GL 6MT",
+        "Venue 1.6 GL 6AT",
+        "Venue 1.6 GLS 6AT"
+      ]
+    },
+    "SUZUKI": {
+      "S-PRESSO": [
+        "S-Presso GL MT",
+        "S-Presso GL AGS"
+      ],
+      "XL7": [
+        "XL7 1.5 GLX AT Hybrid Monotone",
+        "XL7 1.5 GLX AT Hybrid Two-Tone"
+      ],
+      "CELERIO": [
+        "Celerio GL MT",
+        "Celerio GL AGS"
+      ],
+      "SWIFT": [
+        "Swift 1.2 GLX AT"
+      ],
+      "CARRY": [
+        "Carry Cab & Chassis MT",
+        "Carry Dropside MT",
+        "Carry Cargo Van MT",
+        "Carry Utility Van MT"
+      ],
+      "DZIRE": [
+        "Dzire 1.2 GL CVT Hybrid",
+        "Dzire 1.2 GLX CVT Hybrid"
+      ],
+      "ERTIGA HYBRID": [
+        "Ertiga 1.5 GLX AT Hybrid",
+        "Ertiga 1.5 GLX AT Hybrid Sport Edition"
+      ],
+      "JIMNY": [
+        "Jimny 3-Door GL MT",
+        "Jimny 3-Door GLX AT",
+        "Jimny 5-Door GLX AT",
+        "Jimny 5-Door GLX AT Two-Tone"
+      ],
+      "APV": [
+        "APV 1.6 GA MT",
+        "APV 1.6 GLX MT"
+      ],
+      "FRONX": [
+        "Fronx GL AT",
+        "Fronx GLX AT Hybrid",
+        "Fronx SGX AT Hybrid Two-Tone"
+      ]
+    },
+    "JETOUR": {
+      "X50": [
+        "X50 1.5T Journey MT",
+        "X50 1.5T Travel AT",
+        "X50 1.5T Sport AT"
+      ],
+      "X70": [
+        "X70 Journey",
+        "X70 Travel",
+        "X70 Sport",
+        "X70 Plus",
+        "X70 Lightning i-DM PHEV"
+      ],
+      "DASHING": [
+        "Dashing Ice",
+        "Dashing 1.5T DCT",
+        "Dashing Symphony",
+        "Dashing Lightning i-DM PHEV"
+      ],
+      "ICE CREAM": [
+        "Ice Cream EV"
+      ],
+      "T2": [
+        "T2 Beyond 2.0 DCT 4x4",
+        "T2 Terrain 2.0 DCT 4x4",
+        "T2 Lightning i-DM PHEV",
+        "T2 Terminator Executive"
+      ],
+      "T1": [
+        "T1 Lightning i-DM Pro",
+        "T1 Lightning i-DM Executive",
+        "T1 Lightning i-DM Panther"
+      ]
+    },
+    "CHANGAN": {
+      "ALSVIN": [
+        "Alsvin 1.4L MT Standard",
+        "Alsvin 1.5L DCT Platinum"
+      ],
+      "CS15": [
+        "CS15 1.5L DCT"
+      ],
+      "CS35 PLUS": [
+        "CS35 Plus 1.4T DCT Lite",
+        "CS35 Plus 1.4T DCT Luxe"
+      ],
+      "X7 PLUS": [
+        "X7 Plus 1.5T DCT"
+      ],
+      "UNI SERIES": [
+        "UNI-T 1.5T AT",
+        "UNI-K 2.0T AT"
+      ],
+      "NEVO Q05": [
+        "Nevo Q05 SE PHEV",
+        "Nevo Q05 iD PHEV"
+      ],
+      "NEVO A05": [
+        "Nevo A05 iD PHEV"
+      ],
+      "2025 HUNTER K50 REEV": [
+        "Hunter K50 REEV 4x2 Knight",
+        "Hunter K50 REEV 4x4 Knight"
+      ],
+      "2025 LUMIN": [
+        "Lumin S EV",
+        "Lumin L EV"
+      ]
+    },
+    "OMODA & JAECOO": {
+      "OMODA C5": [
+        "Omoda C5 Lifestyle",
+        "Omoda C5 Comfort",
+        "Omoda C5 Luxury"
+      ],
+      "JAECOO EJ6": [
+        "Jaecoo EJ6 RWD Premium",
+        "Jaecoo EJ6 AWD Premium"
+      ],
+      "JAECOO J7": [
+        "Jaecoo J7 SHS Comfort",
+        "Jaecoo J7 SHS Premium"
+      ],
+      "JAECOO J5": [
+        "Jaecoo J5 SHS-HEV Comfort",
+        "Jaecoo J5 SHS-HEV Luxury",
+        "Jaecoo J5 EV Max"
+      ]
+    },
+    "BAIC": {
+      "X55 VERVE SPORT": [
+        "X55 Verve 1.5T AT Sport"
+      ],
+      "B30E DUNE": [
+        "B30e Dune 2WD HEV",
+        "B30e Dune 4WD HEV"
+      ],
+      "B60 BEAUMONT HYBRID": [
+        "B60 Beaumont 2.0L HEV AT"
+      ],
+      "B60E BEAUMONT REV": [
+        "B60e Beaumont 2.0L rEV"
+      ],
+      "B80 WAGON SPECIAL EDITION": [
+        "B80 Wagon 3.0L AT",
+        "B80 Wagon 3.0L Special Edition"
+      ]
+    }
+  }
+}

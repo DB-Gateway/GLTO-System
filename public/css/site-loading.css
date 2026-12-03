@@ -1,0 +1,35 @@
+[data-gls-loading="true"]{cursor:progress}
+button[data-gls-loading="true"],a[data-gls-loading="true"],#rfp-banner-upload-all-btn[aria-busy="true"]{display:inline-flex;align-items:center;justify-content:center;gap:8px}
+button[data-gls-loading="true"]::before,a[data-gls-loading="true"]::before,#rfp-banner-upload-all-btn[aria-busy="true"]::before{content:"";display:inline-block;width:14px;height:14px;flex:0 0 14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:glsLoadingSpin .8s linear infinite}
+button.unified-icon-action[data-gls-loading="true"],a.unified-icon-action[data-gls-loading="true"]{position:relative;display:grid;place-items:center;gap:0;width:26px;height:23px;padding:0;box-sizing:border-box;flex-shrink:0;overflow:hidden}
+button.unified-icon-action[data-gls-loading="true"]::before,a.unified-icon-action[data-gls-loading="true"]::before{position:absolute;inset:0;margin:auto;width:12px;height:12px;flex:none}
+button.unified-icon-action[data-gls-loading="true"]>*,a.unified-icon-action[data-gls-loading="true"]>*{opacity:0;visibility:hidden}
+input[data-gls-loading="true"]{outline:2px solid #94a3b8;outline-offset:2px}
+@keyframes glsLoadingSpin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){button[data-gls-loading="true"]::before,a[data-gls-loading="true"]::before,#rfp-banner-upload-all-btn[aria-busy="true"]::before{animation:none}}
+
+/* Compact OR/CR loading indicator, shared by registration and import review. */
+.gls-document-loading-track {
+    width: min(180px, 100%);
+    height: 4px;
+    margin: 10px 0;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--line, #e2e8f0);
+}
+.gls-document-loading-track[hidden] { display: none; }
+.gls-document-loading-fill {
+    display: block;
+    width: 40%;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--navy-3, #0c253d), var(--red, #f21f3a));
+    animation: gls-document-loading 1.6s ease-in-out infinite;
+}
+@keyframes gls-document-loading {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(250%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .gls-document-loading-fill { animation: none; transform: translateX(75%); }
+}

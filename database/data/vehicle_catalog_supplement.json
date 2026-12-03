@@ -1,0 +1,475 @@
+{
+  "checked_at": "2026-10-21",
+  "models": [
+    {
+      "brand": "ICAR",
+      "name": "iCAR V23",
+      "colors": [
+        "Orange",
+        "White",
+        "Silver",
+        "Black",
+        "Gray",
+        "Green"
+      ],
+      "sources": [
+        "https://www.icaurglobal.com/ph/iCAURV23/"
+      ],
+      "notes": "Published as iCAUR V23 in the Philippines. Model-wide palette; confirm the color for the selected variant.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "ICAR",
+      "name": "iCAR V27",
+      "colors": [
+        "Desert Bronze",
+        "Moonstone White",
+        "Deep Emerald Green",
+        "Obsidian Black",
+        "Glacier Silver",
+        "Auric Gold Yellow",
+        "Basalt Grey"
+      ],
+      "sources": [
+        "https://www.icaurglobal.com/ph/iCAURV27/"
+      ],
+      "notes": "Published as iCAUR V27. Variants: Classic, Premium, Flagship. Model-wide palette; confirm trim/color availability.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO eCanter",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/ecanter/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter FE71",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/canter-fe71/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter FE73",
+      "colors": [
+        "White"
+      ],
+      "sources": [
+        "https://fuso.com.ph/model/canter-fe73/",
+        "https://fuso.com.ph/fuso-fuel-eco-run-challenge-trucks/"
+      ],
+      "notes": "White is documented on a 2023 PH event vehicle. Confirm current cab/body paint options with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter FE84",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/canter-fe84/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter FE85",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/canter-fe85/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter FE85-S 3.0L M/T",
+      "colors": [
+        "White"
+      ],
+      "sources": [
+        "https://fuso.com.ph/fuso-fuel-eco-run-challenge-trucks/",
+        "https://fuso.com.ph/model/canter-fe85/"
+      ],
+      "notes": "White is documented on a 2023 PH event vehicle. Confirm current cab/body paint options with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "prior_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter FG83 4x4",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/canter-fg83-light-truck/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO FI 1217R",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/fi-1217r/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO FJ 1823R",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/fj-1823r/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO FJ 2828C",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/fj-2828c/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO FJ 2828R",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/fj-2828r/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter Commute",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/canter-commute-modern-puv/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer. Bodywork may be specified separately.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter Express",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/canter-express-class-iii-puv/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer. Bodywork may be specified separately.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "FUSO",
+      "name": "FUSO Canter Cruise",
+      "colors": [],
+      "sources": [
+        "https://fuso.com.ph/model/canter-cruise-minibus/"
+      ],
+      "notes": "PH paint options are not published. Confirm the actual cab/body color with the dealer. Bodywork may be specified separately.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "VINFAST",
+      "name": "VinFast VF 3",
+      "colors": [
+        "Summer Yellow",
+        "Iris Berry",
+        "Rose Pink",
+        "Zenith Grey",
+        "Electric Blue",
+        "Crimson Red",
+        "Aquatic Azure",
+        "Urban Mint",
+        "Infinity Blanc",
+        "Jet Black"
+      ],
+      "sources": [
+        "https://shop.vinfastauto.ph/vf3",
+        "https://vinfastauto.ph/en/price-list",
+        "https://shop.vinfastauto.ph/on/demandware.store/Sites-Vinfast-PH-Site/en_PH/Product-Variation?dwvar_EI13__2024_edition=GI10P&pid=EI13_2024&quantity=1"
+      ],
+      "notes": "Published PH color choices. Reservation choices and stock may vary by model year.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "VINFAST",
+      "name": "VinFast VF 5 Plus",
+      "colors": [
+        "Infinity Blanc",
+        "Crimson Red",
+        "Neptune Grey",
+        "Vinfast Blue",
+        "Jet Black",
+        "Zenith Grey"
+      ],
+      "sources": [
+        "https://vinfastauto.ph/en/vf5",
+        "https://vinfastauto.ph/en/price-list",
+        "https://shop.vinfastauto.ph/on/demandware.store/Sites-Vinfast-PH-Site/en_PH/Product-Variation?dwvar_EA15__2023_edition=GA12P&pid=EA15_2023&quantity=1"
+      ],
+      "notes": "Published PH model-wide palette. Reservation choices and stock may vary by model year.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "VINFAST",
+      "name": "VinFast VF 6",
+      "colors": [
+        "Infinity Blanc",
+        "Crimson Red",
+        "Jet Black",
+        "Urban Mint",
+        "Zenith Grey"
+      ],
+      "sources": [
+        "https://vinfastauto.ph/en/vf6",
+        "https://vinfastauto.ph/en/price-list",
+        "https://shop.vinfastauto.ph/on/demandware.store/Sites-Vinfast-PH-Site/en_PH/Product-Variation?dwvar_EB15__2023_edition=CB10P&pid=EB15_2023&quantity=1"
+      ],
+      "notes": "Variants: Eco, Plus. Published model-wide palette; confirm the selected trim/color and stock.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "VINFAST",
+      "name": "VinFast VF 7",
+      "colors": [
+        "Infinity Blanc",
+        "Neptune Grey",
+        "Jet Black",
+        "Deep Ocean",
+        "Crimson Red",
+        "Zenith Grey"
+      ],
+      "sources": [
+        "https://vinfastauto.ph/en/vf7",
+        "https://vinfastauto.ph/en/price-list",
+        "https://shop.vinfastauto.ph/on/demandware.store/Sites-Vinfast-PH-Site/en_PH/Product-Variation?dwvar_EC15__2023_edition=GC15P&pid=EC15_2023&quantity=1"
+      ],
+      "notes": "Variants: Eco, Plus. Published model-wide palette; confirm the selected trim/color and stock.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "VINFAST",
+      "name": "VinFast VF 9 Plus",
+      "colors": [
+        "Infinity Blanc",
+        "Deep Ocean",
+        "Jet Black",
+        "Neptune Grey"
+      ],
+      "sources": [
+        "https://vinfastauto.ph/en/vf9",
+        "https://vinfastauto.ph/en/price-list",
+        "https://shop.vinfastauto.ph/on/demandware.store/Sites-Vinfast-PH-Site/en_PH/Product-Variation?dwvar_PE1U__2023_edition=NE33P&pid=PE1U_2023&quantity=1"
+      ],
+      "notes": "Published PH model-wide palette. Reservation choices and stock may vary by model year.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "VINFAST",
+      "name": "VinFast Herio Green",
+      "colors": [
+        "Infinity Blanc"
+      ],
+      "sources": [
+        "https://vinfastauto.ph/en/price-list",
+        "https://shop.vinfastauto.ph/on/demandware.store/Sites-Vinfast-PH-Site/en_PH/Product-Variation?dwvar_EA15__2023_edition=GA1XP&pid=EA15_2023&quantity=1"
+      ],
+      "notes": "Published PH model-wide palette. Reservation choices and stock may vary by model year.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "VINFAST",
+      "name": "VinFast Limo Green",
+      "colors": [
+        "Infinity Blanc",
+        "Jet Black",
+        "Desat Silver"
+      ],
+      "sources": [
+        "https://vinfastauto.ph/en/price-list",
+        "https://shop.vinfastauto.ph/on/demandware.store/Sites-Vinfast-PH-Site/en_PH/Product-Variation?dwvar_EC1V__2025_edition=SL1VP&pid=EC1V_2025&quantity=1"
+      ],
+      "notes": "Published PH model-wide palette. Reservation choices and stock may vary by model year.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "VINFAST",
+      "name": "VinFast VF MPV 7",
+      "colors": [
+        "Infinity Blanc",
+        "Jet Black"
+      ],
+      "sources": [
+        "https://vinfastauto.ph/en/price-list",
+        "https://shop.vinfastauto.ph/on/demandware.store/Sites-Vinfast-PH-Site/en_PH/Product-Variation?dwvar_EC1V__2025_edition=SL1WP&pid=EC1V_2025&quantity=1"
+      ],
+      "notes": "Published PH model-wide palette. Reservation choices and stock may vary by model year.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "LYNK & CO",
+      "name": "Lynk & Co 01 PHEV",
+      "colors": [
+        "Gray",
+        "White",
+        "Black"
+      ],
+      "sources": [
+        "https://dev.lynkcoph.net/01-phev/",
+        "https://lynkco.ph/newsroom/lynk-co-01-phev-stylish-comfortable-and-lots-of-range/"
+      ],
+      "notes": "Earlier PH distributor palette. Confirm current model and color availability with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "prior_ph"
+    },
+    {
+      "brand": "LYNK & CO",
+      "name": "Lynk & Co 02 E-SUV",
+      "colors": [
+        "Crystal White",
+        "Grid Grey",
+        "Palace Beige",
+        "Silk Silver"
+      ],
+      "sources": [
+        "https://www.lynkco.com/en-ph/lynkco02"
+      ],
+      "notes": "Current PH model-wide palette. Confirm the selected trim/color and stock.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "LYNK & CO",
+      "name": "Lynk & Co 03+ Sports Sedan",
+      "colors": [
+        "Golden",
+        "Black"
+      ],
+      "sources": [
+        "https://dev.lynkcoph.net/03-sports-sedan/",
+        "https://newsroom.lynkco.com/2024/lynkco-to-enter-the-philippines-and-make-strides-in-southeast-asia"
+      ],
+      "notes": "Earlier PH distributor palette. Confirm current model and color availability with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "prior_ph"
+    },
+    {
+      "brand": "LYNK & CO",
+      "name": "Lynk & Co 05 AWD",
+      "colors": [],
+      "sources": [
+        "https://newsroom.lynkco.com/2024/lynkco-to-enter-the-philippines-and-make-strides-in-southeast-asia",
+        "https://lynkco.ph/newsroom/lynk-co-to-launch-at-mias-2024/"
+      ],
+      "notes": "Earlier PH model. Local exterior colors were not published; confirm model and paint availability with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "prior_ph"
+    },
+    {
+      "brand": "LYNK & CO",
+      "name": "Lynk & Co 06 SUV",
+      "colors": [
+        "Pastel Lilac",
+        "Sonic Green",
+        "Pearl White",
+        "Misty Gray"
+      ],
+      "sources": [
+        "https://dev.lynkcoph.net/06-suv/",
+        "https://lynkco.ph/newsroom/lynk-co-06-beyond-that-gorgeous-paint-color/"
+      ],
+      "notes": "Earlier PH distributor palette. Confirm current model and color availability with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "prior_ph"
+    },
+    {
+      "brand": "LYNK & CO",
+      "name": "Lynk & Co 08 EM-P",
+      "colors": [
+        "Fluid Grey",
+        "Sparkling Black",
+        "Crystal White",
+        "Mineral Green",
+        "Raw Zircon Brown"
+      ],
+      "sources": [
+        "https://www.lynkco.com/en-ph/lynkco08"
+      ],
+      "notes": "Current PH model-wide palette. Confirm the selected trim/color and stock.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "XPENG",
+      "name": "XPENG L03",
+      "colors": [
+        "Phantom Purple",
+        "Arctic White",
+        "Midnight Black",
+        "Rock Gray"
+      ],
+      "sources": [
+        "https://www.xpeng.com/ph/model/L03",
+        "https://s-cdn.xpeng.com/commoncms/prod/2026-09-11/521a55a0029c4e97a3842e2e67ca8a3a.pdf?name=L03+ph+brochure",
+        "https://www.xpeng.com/ph/campaign/L03_teaser"
+      ],
+      "notes": "PH model/brochure palette. Color availability varies by variant; confirm the selected trim.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    },
+    {
+      "brand": "XPENG",
+      "name": "XPENG X9",
+      "colors": [
+        "Arctic White",
+        "Midnight Black",
+        "Matte Gray"
+      ],
+      "sources": [
+        "https://www.xpeng.com/ph/model/X9",
+        "https://s-cdn.xpeng.com/commoncms/prod/2026-09-10/76bf3e176c2a40b288ae968be6a200b0.pdf?name=X9+ph+brochure"
+      ],
+      "notes": "PH brochure-confirmed colors. The webpage also shows Silver Frost; confirm that additional color with the dealer.",
+      "checked_at": "2026-10-21",
+      "reference_kind": "current_ph"
+    }
+  ]
+}

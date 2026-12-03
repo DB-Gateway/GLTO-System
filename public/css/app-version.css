@@ -1,0 +1,56 @@
+.login-version,
+.sidebar-version {
+    color: #5d7a97;
+    font-weight: 600;
+    letter-spacing: .3px;
+    user-select: none;
+    transition: color .15s ease;
+}
+
+.login-version:hover,
+.sidebar-version:hover {
+    color: #88a2bd;
+}
+
+.login-version {
+    position: fixed;
+    bottom: max(20px, env(safe-area-inset-bottom));
+    left: max(24px, env(safe-area-inset-left));
+    z-index: 10;
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+.sidebar-version {
+    position: absolute;
+    top: 8px;
+    left: 10px;
+    font-size: 8px;
+    line-height: 1.5;
+}
+
+.gateway-shell.is-collapsed .sidebar-version {
+    display: none;
+}
+
+@media (max-width: 540px), (max-height: 560px) {
+    .login-version {
+        bottom: max(8px, env(safe-area-inset-bottom));
+        left: max(14px, env(safe-area-inset-left));
+        font-size: 10px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .login-version,
+    .sidebar-version {
+        transition: none;
+    }
+}
+
+@media print {
+    .login-version,
+    .sidebar-version {
+        display: none;
+    }
+}

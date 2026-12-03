@@ -1,0 +1,38 @@
+.vehicle-transmittal-stages { padding: 20px; margin-bottom: 20px; }
+.vehicle-transmittal-stages-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.vehicle-transmittal-stages h3 { margin: 0; color: #0f172a; font-size: 16px; }
+.vehicle-transmittal-stages p { margin: 8px 0; color: #475569; font-size: 13px; line-height: 1.6; }
+.vehicle-transmittal-lock-badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid #cbd5e1; border-radius: 999px; background: #f8fafc; color: #475569; font-size: 11.5px; font-weight: 700; }
+.vehicle-transmittal-lock-badge svg { flex-shrink: 0; color: #64748b; }
+.vehicle-transmittal-stage-switch { display: flex; gap: 6px; margin: 16px 0; padding: 5px; border-radius: 10px; background: #f1f5f9; }
+.vehicle-transmittal-stage-switch:not(.vehicle-transmittal-stage-switch--planned) > a { flex: 1; padding: 10px 12px; border-radius: 7px; color: #475569; text-align: center; text-decoration: none; font-size: 13px; font-weight: 700; }
+.vehicle-transmittal-stage-switch:not(.vehicle-transmittal-stage-switch--planned) > a.is-active { background: #fff; color: #0369a1; box-shadow: 0 1px 4px #0f172a1a; }
+.vehicle-transmittal-stage-switch:not(.vehicle-transmittal-stage-switch--planned) > button.vehicle-transmittal-stage-option--locked { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 12px; border: 1px dashed #cbd5e1; border-radius: 7px; background: #f8fafc; color: #64748b; font: inherit; font-size: 13px; font-weight: 700; cursor: not-allowed; opacity: .85; }
+.vehicle-transmittal-stage-switch a:focus-visible,
+.vehicle-transmittal-stage-switch button:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
+.vehicle-transmittal-stage-switch--planned { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
+.vehicle-transmittal-stage-option { display: grid; gap: 5px; align-content: start; padding: 10px 12px; min-width: 0; border: 1px solid transparent; border-radius: 7px; color: #475569; font-size: 13px; text-align: left; text-decoration: none; }
+.vehicle-transmittal-stage-option-header { display: inline-flex; align-items: center; gap: 5px; }
+.vehicle-transmittal-stage-option-header svg { flex-shrink: 0; }
+.vehicle-transmittal-stage-switch--planned button.vehicle-transmittal-stage-option { width: 100%; background: #f8fafc; border: 1px dashed #cbd5e1; color: #64748b; font: inherit; font-size: 13px; cursor: not-allowed; opacity: .85; }
+.vehicle-transmittal-stage-switch--planned a.vehicle-transmittal-stage-option { transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease; }
+.vehicle-transmittal-stage-switch--planned a.vehicle-transmittal-stage-option:hover { background: #fff; border-color: #bae6fd; box-shadow: 0 4px 12px #0c4a6e1a; transform: translateY(-1px); }
+.vehicle-transmittal-stage-switch--planned a.vehicle-transmittal-stage-option.is-active { background: #fff; box-shadow: 0 1px 4px #0f172a1a; }
+.vehicle-transmittal-stage-switch--planned a.vehicle-transmittal-stage-option.is-active:hover { border-color: #7dd3fc; box-shadow: 0 4px 12px #0c4a6e1a; }
+.vehicle-transmittal-stage-option strong { color: #0369a1; font-size: 13px; }
+.vehicle-transmittal-stage-option--locked strong { color: #475569; }
+.vehicle-transmittal-stage-option small { line-height: 1.4; }
+.vehicle-transmittal-stage-option--complete { position: relative; padding-inline-end: 44px; overflow-wrap: anywhere; }
+.vehicle-transmittal-stage-check {
+    position: absolute;
+    inset-inline-end: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 24px;
+    color: #15803d;
+}
+.vehicle-transmittal-stage-summary strong { color: #0f172a; font-size: 13px; }
+.vehicle-transmittal-stage-summary a { font-size: 12px; font-weight: 600; }
+.vehicle-transmittal-stage-note { display: block; color: #92400e; font-size: 12px; }
+.dealer-receipt-check[hidden] { display: none !important; }

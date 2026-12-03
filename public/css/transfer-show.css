@@ -1,0 +1,96 @@
+.transfer-show-page { width: 100%; max-width: 100%; margin: 0; color: #182230; }
+.transfer-show-page .timeline-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.transfer-show-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 22px; }
+.transfer-show-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; color: #0f172a; }
+.transfer-show-identity > strong { color: #0f172a; font-size: 23px; font-weight: 800; letter-spacing: -.6px; }
+.transfer-show-assignee { color: #64748b; font-size: 13px; }
+.transfer-show-actions { gap: 9px; }
+.transfer-show-actions .btn { padding: 8px 16px; font-size: 13px; }
+.transfer-show-grid { grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; }
+.transfer-show-grid.is-embedded { grid-template-columns: minmax(0, 1fr); }
+.transfer-show-timeline { padding: 16px 18px; }
+.transfer-show-timeline h2, .transfer-show-summary h2 { margin: 0; color: #0f172a; font-size: 15px; font-weight: 800; }
+.transfer-show-timeline .rfp-timeline-guide-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 12px; margin-bottom: 12px; }
+.transfer-show-timeline .rfp-timeline-guide-header > span { color: #64748b; font-size: 11px; }
+.transfer-show-event + .transfer-show-event { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e2e8f0; }
+.transfer-show-event-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 12px; color: #334155; }
+.transfer-show-event-heading > span { color: #64748b; font-size: 11px; }
+.transfer-timeline-vertical { padding-left: 32px; }
+.transfer-timeline-vertical::before { left: 11px; }
+.transfer-timeline-vertical .step-node { left: -32px; width: 24px; height: 24px; font-size: 11.5px; }
+.transfer-timeline-vertical .transfer-step-date { font-size: 12px; line-height: 1.6; }
+.transfer-vehicle-information, .transfer-show-summary { padding: 22px; }
+.transfer-vehicle-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-bottom: 14px; margin-bottom: 7px; border-bottom: 1px solid #e2e8f0; }
+.transfer-vehicle-heading .vehicle-section-title { padding: 0; border: 0; font-size: 15px; }
+.transfer-show-page .vehicle-details-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.transfer-vehicle-identifier { font-family: ui-monospace, Consolas, monospace; }
+.transfer-vehicle-wide-field { grid-column: 1 / -1; }
+.transfer-show-summary { margin-top: 20px; }
+.transfer-show-summary h2 { margin-bottom: 17px; }
+.transfer-show-summary .transfer-supporting-documents { margin: 16px 0 0; }
+.transfer-show-page .transfer-supporting-documents h3 { margin-bottom: 12px; font-size: 15px; }
+.transfer-show-page .transfer-document-grid { gap: 10px; }
+.transfer-show-page .transfer-document-card { padding: 10px 12px; border-radius: 8px; }
+.transfer-show-page .transfer-document-name { font-size: 13px; }
+.transfer-show-page .transfer-document-info > span { font-size: 12px; }
+.transfer-show-empty { color: #64748b; font-size: 13px; }
+.transfer-reason-card, .transfer-attachments-card, .transfer-review-card { padding: 22px; margin-bottom: 20px; scroll-margin-top: 24px; }
+.transfer-reason-card h2, .transfer-retry-form h2, .transfer-review-card h2 { margin: 0 0 12px; color: #0f172a; font-size: 15px; font-weight: 800; }
+.transfer-reason-card { border-left: 4px solid #cbd5e1; }
+.transfer-reason-rejected { border-color: #fecaca; border-left-color: #dc2626; background: #fff7f7; }
+.transfer-reason-rejected h2 { color: #991b1b; }
+.transfer-reason-text { margin: 0; color: #334155; font-size: 15px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.transfer-reason-meta { margin-top: 12px; color: #64748b; font-size: 12px; }
+.transfer-attachments-card { margin-top: 16px; }
+.transfer-attachments-card:target { outline: 2px solid #93c5fd; outline-offset: 3px; }
+.transfer-attachments-jump { color: #0369a1; text-decoration: underline; text-underline-offset: 2px; }
+.transfer-request-reason-card, .transfer-attachments-card { padding: 22px; margin-bottom: 20px; }
+.transfer-request-reason-card h2 { margin-bottom: 12px; font-size: 15px; }
+.transfer-request-reason-card .transfer-reason-text { font-size: 15px; line-height: 1.75; }
+.transfer-retry-form { margin-top: 22px; padding-top: 20px; border-top: 1px solid #e2e8f0; }
+.transfer-form-help { margin: 0 0 18px; color: #64748b; font-size: 13px; line-height: 1.6; }
+.transfer-form-field { display: grid; gap: 7px; margin-bottom: 18px; }
+.transfer-form-field label { color: #334155; font-size: 12px; font-weight: 700; }
+.transfer-form-field .form-control { width: 100%; }
+.transfer-review-card .transfer-acceptance-fees { margin-bottom: 18px; }
+.transfer-review-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.transfer-review-form .transfer-form-field { min-width: 0; }
+.transfer-review-form .transfer-form-field .transfer-form-help { margin: 0; }
+.transfer-review-form .transfer-form-actions { grid-column: 1 / -1; }
+.transfer-form-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+.transfer-field-error { margin: 0; color: #b91c1c; font-size: 12px; }
+.transfer-reject-button { color: #b91c1c; border-color: #fecaca; }
+.transfer-resolution-choices { margin-top: 18px; padding-top: 16px; border-top: 1px solid #fecaca; }
+.transfer-resolution-choices .transfer-form-help { color: #7f1d1d; }
+.transfer-resolution-choices .transfer-form-actions { justify-content: flex-start; }
+.transfer-resolution-choices form { margin: 0; }
+.transfer-resolution-modal { box-sizing: border-box; width: min(620px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; color: #334155; box-shadow: 0 24px 64px rgb(15 23 42 / 25%); }
+.transfer-resolution-modal::backdrop { background: rgb(15 23 42 / 60%); }
+.transfer-resolution-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 22px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; }
+.transfer-resolution-heading h2 { margin: 0; font-size: 16px; color: #0f172a; }
+.transfer-resolution-close { padding: 2px 6px; border: 0; background: transparent; color: #64748b; font-size: 26px; cursor: pointer; }
+.transfer-resolution-modal form { padding: 22px; }
+.transfer-show-assignment { position: relative; }
+.transfer-show-assignment > summary { list-style: none; cursor: pointer; }
+.transfer-show-assignment > summary::-webkit-details-marker { display: none; }
+.transfer-show-assignment[open] > summary { border-color: #94a3b8; }
+.transfer-show-assignment-panel { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: min(300px, calc(100vw - 40px)); padding: 14px; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 8px 24px rgb(15 23 42 / 12%); }
+.transfer-show-assignment-panel form { display: grid; gap: 8px; margin: 0; }
+.transfer-show-assignment-panel form + form { margin-top: 8px; }
+.transfer-show-assignment-panel label { font-size: 11px; font-weight: 700; color: #475569; }
+@media (max-width: 1100px) {
+    .transfer-show-grid { grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; }
+    .transfer-show-page .vehicle-timeline-column { position: sticky; top: 20px; max-height: calc(100vh - 40px); }
+}
+@media (max-width: 860px) {
+    .transfer-show-grid { grid-template-columns: minmax(0, 1fr); }
+    .transfer-show-page .vehicle-timeline-column { position: static; max-height: none; }
+    .transfer-show-actions { position: relative; width: 100%; }
+    .transfer-show-assignment { position: static; }
+    .transfer-show-assignment-panel { left: 0; right: auto; width: min(300px, 100%); box-sizing: border-box; }
+}
+@media (max-width: 600px) {
+    .transfer-show-identity > strong { font-size: 20px; }
+    .transfer-review-form { grid-template-columns: minmax(0, 1fr); }
+    .transfer-show-page .vehicle-details-grid { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,0 +1,275 @@
+.rfp-validation-modal {
+    box-sizing: border-box;
+    width: min(660px, calc(100vw - 32px));
+    max-width: none;
+    max-height: min(85vh, 850px);
+    padding: 0;
+    border: 1px solid #e2e8f0;
+    border-radius: 16px;
+    color: #1e293b;
+    background: #fff;
+    box-shadow: 0 24px 70px rgba(15, 23, 42, .3);
+    overflow: auto;
+}
+
+.rfp-validation-modal:not([open]) {
+    display: none !important;
+}
+
+.rfp-validation-modal::backdrop {
+    background: rgba(15, 23, 42, .65);
+    backdrop-filter: blur(3px);
+}
+
+.rfp-validation-modal [hidden] { display: none !important; }
+[data-registration-validation-details][hidden],
+[data-registration-validation-summary][hidden],
+[data-registration-cancelled-history][hidden],
+#rfp-global-cancelled-history-btn[hidden] { display: none !important; }
+
+[data-registration-cancelled-history]:not([hidden]),
+#rfp-global-cancelled-history-btn:not([hidden]) { display: inline-flex !important; }
+
+.rfp-mismatch-status-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    margin-bottom: 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.rfp-mismatch-status-banner.rfp-mismatch-status-cancelled {
+    background: #fff1f2;
+    border: 1px solid #fecdd3;
+    color: #9f1239;
+    font-weight: 600;
+}
+
+.rfp-mismatch-status-banner.rfp-mismatch-status-accepted {
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    color: #166534;
+    font-weight: 600;
+}
+
+.rfp-validation-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 20px;
+    justify-content: space-between;
+    padding: 22px 24px 18px;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.rfp-validation-header h2 {
+    margin: 0;
+    color: #0f172a;
+    font-size: 18px;
+    font-weight: 800;
+    line-height: 1.4;
+}
+
+.rfp-validation-header p {
+    margin: 6px 0 0;
+    color: #64748b;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.rfp-validation-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    color: #64748b;
+    background: #fff;
+    font-size: 24px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.rfp-validation-close:hover { background: #f8fafc; color: #0f172a; }
+.rfp-validation-body { padding: 20px 24px 24px; }
+.rfp-validation-vehicle-picker { margin-bottom: 16px; }
+.rfp-validation-vehicle-picker label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 700; }
+
+.rfp-validation-vehicle-picker select {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    color: #1e293b;
+    background: #fff;
+    font: inherit;
+    font-size: 13px;
+}
+
+.rfp-validation-vehicle-label {
+    margin: 0 0 14px;
+    color: #475569;
+    font-size: 13px;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.rfp-validation-modal .rfp-registration-check { margin: 0 0 18px; }
+.rfp-validation-modal .rfp-registration-check .rfp-hint { margin: 0; color: #64748b; font-size: 12px; line-height: 1.5; }
+.rfp-validation-modal .rfp-registration-check .gls-document-loading-track { width: 100%; }
+
+.rfp-validation-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 18px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f1f5f9;
+}
+
+.rfp-validation-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    flex: 1;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 7px;
+    color: #475569;
+    background: transparent;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+}
+
+.rfp-validation-tab[aria-selected="true"] { color: #fff; background: #c41721; box-shadow: 0 1px 3px rgba(15,23,42,.15); }
+.rfp-validation-tab:not([aria-selected="true"]):not(:disabled):hover { background: #e2e8f0; }
+.rfp-validation-tab:disabled { opacity: .45; cursor: not-allowed; }
+.rfp-validation-count { padding: 1px 7px; border-radius: 999px; background: rgba(100,116,139,.12); font-size: 11px; }
+.rfp-validation-tab[aria-selected="true"] .rfp-validation-count { background: rgba(255,255,255,.2); }
+.rfp-validation-count.rfp-count-accepted {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #16a34a !important;
+    color: #ffffff !important;
+    font-weight: 800;
+    font-size: 11px;
+    line-height: 1;
+}
+.rfp-validation-count.rfp-count-cancelled {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #dc2626 !important;
+    color: #ffffff !important;
+    font-weight: 800;
+    font-size: 11px;
+    line-height: 1;
+}
+.rfp-validation-document h3, .rfp-validation-general h3 { margin: 0; color: #0f172a; font-size: 14px; font-weight: 800; }
+.rfp-validation-filename { margin: 5px 0 14px; color: #64748b; font-size: 12px; overflow-wrap: anywhere; }
+
+.rfp-validation-errors {
+    display: grid;
+    gap: 8px;
+    padding: 0;
+    margin: 14px 0 0;
+    list-style: none;
+}
+
+.rfp-validation-errors li {
+    position: relative;
+    padding: 12px 14px 12px 30px;
+    border: 1px solid #fecdd3;
+    border-radius: 8px;
+    color: #9f1239;
+    background: #fff1f2;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.rfp-validation-errors li::before { position: absolute; left: 14px; content: '\2022'; font-weight: 800; }
+.rfp-validation-empty { margin: 14px 0 0; color: #64748b; font-size: 13px; line-height: 1.5; }
+.rfp-validation-general { margin-top: 22px; padding-top: 18px; border-top: 1px solid #e2e8f0; }
+.rfp-validation-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 24px;
+    border-top: 1px solid #e2e8f0;
+    background: #f8fafc;
+}
+.rfp-validation-actions-group { display: inline-flex; align-items: center; gap: 8px; }
+.rfp-validation-footer p { margin: 0; color: #64748b; font-size: 12px; line-height: 1.5; }
+.rfp-validation-footer .btn { flex-shrink: 0; }
+.rfp-mismatch-fields { display: grid; gap: 14px; }
+.rfp-mismatch-field { display: grid; gap: 8px; padding: 14px; border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; }
+.rfp-mismatch-field-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #f1f5f9;
+    padding-bottom: 6px;
+    margin-bottom: 2px;
+}
+.rfp-mismatch-field-header h3 { margin: 0; color: var(--navy-3, #0c253d); font-size: 14px; font-weight: 700; }
+.rfp-mismatch-time {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #64748b;
+    font-size: 11.5px;
+    font-weight: 500;
+}
+.rfp-mismatch-filename {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: #64748b;
+}
+.rfp-mismatch-filename strong { color: #334155; }
+.rfp-mismatch-field h3 { margin: 0; color: var(--navy-3, #0c253d); font-size: 14px; font-weight: 700; }
+.rfp-mismatch-field p { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.rfp-mismatch-field p span { display: block; color: #64748b; font-size: 12px; }
+.rfp-validation-document .rfp-mismatch-fields { margin-top: 14px; }
+[data-validation-mismatch-actions].rfp-validation-footer { flex-wrap: wrap; justify-content: flex-end; }
+.rfp-registration-identity dd span[data-registration-field="model"] { display: inline; color: inherit; font: inherit; margin: 0; }
+[data-registration-field][hidden] { display: none !important; }
+
+[data-registration-drop-zone].has-validation-error,
+[data-document-drop-zone].has-validation-error,
+[data-imported-document-zone].has-validation-error {
+    border: 2px solid #dc2626 !important;
+    background: #fff1f2 !important;
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, .12);
+}
+.rfp-validation-modal :is(button, select, [tabindex]):focus-visible { outline: 3px solid rgba(196,23,33,.4); outline-offset: 3px; }
+
+@media (max-width: 480px) {
+    .rfp-validation-header, .rfp-validation-body { padding: 18px; }
+    .rfp-validation-footer { align-items: flex-end; padding: 16px 18px; }
+    .rfp-validation-header h2 { font-size: 16px; }
+    [data-validation-mismatch-actions].rfp-validation-footer .btn { width: 100%; }
+}

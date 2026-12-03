@@ -1,0 +1,77 @@
+.rfp-request-summary {
+    margin-bottom: 20px;
+    padding: 20px 22px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+}
+.rfp-request-summary dl {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 18px 22px;
+    margin: 0;
+}
+.rfp-request-summary dt {
+    margin-bottom: 6px;
+    color: #64748b;
+    font-size: 11px;
+    font-weight: 700;
+}
+.rfp-request-summary dd {
+    margin: 0;
+    color: #182230;
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.rfp-table-fees td {
+    padding: 12px;
+    text-align: right;
+    border-top: 1px solid #e2e8f0;
+    background: #fbfcfe;
+}
+.rfp-table-fees label {
+    font-size: 12px;
+    font-weight: 700;
+}
+.rfp-table-fees .form-control {
+    width: 160px;
+    max-width: 100%;
+    text-align: right;
+}
+.rfp-table-fees tr[hidden] {
+    display: none;
+}
+.rfp-preview-page[data-rfp-mode="preview"] .rfp-edit-panel {
+    display: none;
+}
+.rfp-preview-page[data-rfp-mode="preview"] .rfp-create-grid-container {
+    grid-template-columns: minmax(0, 980px);
+    justify-content: center;
+}
+.rfp-preview-page[data-rfp-mode="preview"] .rfp-create-preview-column {
+    order: 1;
+    position: static;
+    max-height: none;
+    overflow: visible;
+}
+.rfp-preview-page[data-rfp-mode="preview"] .rfp-create-main-column {
+    order: 2;
+}
+.rfp-preview-page[data-rfp-mode="preview"] #addAccountRowBtn,
+.rfp-preview-page[data-rfp-mode="preview"] #previewAccountsBody .sp-row-del-btn {
+    display: none !important;
+}
+.rfp-preview-page[data-rfp-mode="preview"] .rfp-account-input,
+.rfp-preview-page[data-rfp-mode="preview"] .rfp-preview-signature-input {
+    cursor: default;
+    background: transparent;
+    border-color: transparent;
+    outline: none;
+}
+@media (max-width: 900px) {
+    .rfp-request-summary dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 550px) {
+    .rfp-request-summary dl { grid-template-columns: 1fr; }
+}

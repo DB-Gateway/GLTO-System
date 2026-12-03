@@ -1,0 +1,52 @@
+.document-viewer { z-index: 100000; }
+.document-viewer [hidden] { display: none !important; }
+.document-viewer-card {
+    width: 95vw;
+    max-width: 1080px;
+    height: 88vh;
+    max-height: calc(100dvh - 40px);
+}
+.document-viewer-header { gap: 16px; flex-shrink: 0; background: #0f172a; }
+.document-viewer-heading { min-width: 0; }
+.document-viewer-heading .modal-title { color: #fff; }
+.document-viewer-heading p { margin: 4px 0 0; color: #cbd5e1; font-size: 12px; overflow-wrap: anywhere; }
+.document-viewer-actions { display: flex; align-items: center; flex-shrink: 0; gap: 8px; }
+.document-viewer-actions a { background: #1e293b; border-color: #475569; color: #fff; }
+.document-viewer-body {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: #0f172a;
+}
+.document-viewer-loading { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 10px; background: #0f172a; color: #fff; font-size: 13px; }
+.document-viewer-spinner {
+    width: 28px;
+    height: 28px;
+    border: 3px solid #334155;
+    border-top-color: #38bdf8;
+    border-radius: 50%;
+    animation: document-viewer-spin .8s linear infinite;
+}
+.document-viewer-frame { width: 100%; height: 100%; border: 0; background: #fff; }
+.document-viewer-images { display: flex; width: 100%; height: 100%; overflow: auto; padding: 16px; box-sizing: border-box; align-items: center; justify-content: center; }
+.document-viewer-images img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
+.document-viewer-images.is-zoomed { align-items: flex-start; justify-content: flex-start; }
+.document-viewer-images.is-zoomed img { max-width: none; max-height: none; cursor: zoom-out; }
+.document-viewer-error, .document-viewer-unsupported { max-width: 480px; padding: 24px; color: #cbd5e1; text-align: center; }
+.document-viewer-error h4, .document-viewer-unsupported h4 { margin: 0 0 8px; color: #fff; }
+.document-viewer-error p, .document-viewer-unsupported p { margin: 0 0 16px; line-height: 1.5; font-size: 13px; }
+.document-viewer-footer { flex-shrink: 0; justify-content: space-between; align-items: center; }
+.document-viewer-footer span { min-width: 0; color: #64748b; font-size: 12px; overflow-wrap: anywhere; }
+@keyframes document-viewer-spin { to { transform: rotate(360deg); } }
+@media (max-width: 640px) {
+    .document-viewer-header { align-items: flex-start; flex-direction: column; }
+    .document-viewer-actions { align-self: flex-end; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .document-viewer-spinner { animation: none; }
+}
