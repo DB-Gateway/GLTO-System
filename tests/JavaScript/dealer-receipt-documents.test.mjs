@@ -524,3 +524,79 @@ test('unlocks follow-up Physical Plate confirmation while preserving already sav
     assert.match(state.form.dataset.confirm, /Received: OR, CR, Physical Plate/);
     assert.match(state.form.dataset.confirm, /Completion after saving: Completed/);
 });
+
+test('transmittal to customer unlocks immediately for Customer and locks only for Representative until authorization letter is uploaded', async () => {
+    const { document } = parseHTML(`<!doctype html><html><body>
+        <section id="dealer-receipt-documents"
+            data-record-id="8" data-recipient-update-url="/lto/8/receipt-recipient"
+            data-received-by="customer" data-saved="false" data-eligible="true"
+            data-can-confirm="true" data-can-receive-plate="false" data-transmittal-stage="or_cr"
+            data-requires-cr="true" data-document-scoped="true" data-step-1-locked="false">
+            <div data-dealer-step="1" class="is-readonly">
+                <span data-step-1-pill>Items on signed transmittal</span>
+                <form data-dealer-receipt-form data-cs-no="LS436">
+                    <fieldset data-checklist-fieldset>
+                        <input type="checkbox" name="received_or" checked disabled data-checklist-input data-stage-item="true">
+                        <input type="checkbox" name="received_cr_photocopy" checked disabled data-checklist-input data-stage-item="true">
+                        <input type="checkbox" name="received_cr" checked disabled data-checklist-input data-stage-item="true">
+                        <input type="checkbox" name="received_plate" disabled data-checklist-input data-plate-locked="true">
+                    </fieldset>
+                </form>
+            </div>
+            <div data-dealer-step="2">
+                <span data-step-2-pill></span>
+                <label data-recipient-label="customer"><input type="radio" name="dealer_received_by_toggle" value="customer" checked></label>
+                <label data-recipient-label="representative"><input type="radio" name="dealer_received_by_toggle" value="representative"></label>
+                <div data-dealer-receipt-document data-document-type="authorization_letter" data-saved="false"></div>
+            </div>
+            <div data-dealer-step="3">
+                <span data-step-3-pill></span>
+                <div data-dealer-receipt-document data-document-type="signed_receipt" data-saved="false"></div>
+            </div>
+            <button data-dealer-receipt-save-button>Save Received Items</button>
+        </section>
+    </body></html>`);
+    document.querySelectorAll('input[type="checkbox"], input[type="radio"]').forEach(el => {
+        el.checked = el.hasAttribute('checked');
+        el.disabled = el.hasAttribute('disabled');
+    });
+    vm.runInNewContext(source, {
+        document,
+        fetch: async () => ({ ok: true, json: async () => ({ success: true }) }),
+        window: { addEventListener() {} },
+        queueMicrotask,
+    });
+
+    const step2 = document.querySelector('[data-dealer-step="2"]');
+    const step3 = document.querySelector('[data-dealer-step="3"]');
+    const step2Pill = document.querySelector('[data-step-2-pill]');
+    const step3Pill = document.querySelector('[data-step-3-pill]');
+    const custRadio = document.querySelector('input[value="customer"]');
+    const repRadio = document.querySelector('input[value="representative"]');
+
+    assert.equal(step2.inert, false);
+    assert.equal(step2Pill.textContent, '✓ Complete');
+    assert.equal(step3.inert, false);
+    assert.equal(step3Pill.textContent, 'Incomplete');
+    assert.doesNotMatch(step3Pill.textContent, /Complete recipient details first/i);
+
+    custRadio.checked = false;
+    custRadio.removeAttribute('checked');
+    repRadio.checked = true;
+    repRadio.setAttribute('checked', '');
+    repRadio.dispatchEvent(new Event('change'));
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(step2.inert, false);
+    assert.equal(step2Pill.textContent, 'Incomplete');
+    assert.equal(step3.inert, true);
+    assert.equal(step3Pill.textContent, 'Locked · Upload authorization letter first');
+
+    document.querySelector('[data-document-type="authorization_letter"]').dataset.saved = 'true';
+    repRadio.dispatchEvent(new Event('change'));
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(step2Pill.textContent, '✓ Complete');
+    assert.equal(step3.inert, false);
+    assert.equal(step3Pill.textContent, 'Incomplete');
+});

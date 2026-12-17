@@ -143,6 +143,47 @@ class PendingVehicleImport
         return $summaries;
     }
 
+    /**
+     * Fetch both the active draft summary and all draft summaries in a single DB query
+     * and single disk read per draft, without writing to the session on GET requests.
+     *
+     * @return array{0: ?array, 1: array<int, array>}
+     */
+    public function activeAndAllSummaries(Request $request): array
+    {
+        $drafts = VehicleImportDraft::where('user_id', $request->user()->id)->latest('id')->get();
+        if ($drafts->isEmpty()) {
+            // Preserve legacy session-only drafts if present without extra DB reads when absent.
+            $legacy = $request->session()->get('lto_import');
+            if (is_array($legacy) && ($legacy['user_id'] ?? null) === $request->user()->id) {
+                $active = $this->summary($request);
+
+                return [$active, $active ? [$active] : []];
+            }
+
+            return [null, []];
+        }
+
+        $rememberedToken = $request->session()->get('lto_import.token');
+        $summaries = [];
+        $active = null;
+
+        foreach ($drafts as $draft) {
+            $pending = $this->metadata($draft);
+            try {
+                $item = $this->summarize($pending, $this->readPreview($request, $pending));
+                $summaries[] = $item;
+                if ($active === null || (is_string($rememberedToken) && hash_equals($rememberedToken, $item['token']))) {
+                    $active = $item;
+                }
+            } catch (ValidationException) {
+                // Expired or missing drafts are removed individually.
+            }
+        }
+
+        return [$active, $summaries];
+    }
+
     private function metadata(VehicleImportDraft $draft): array
     {
         return [
@@ -198,135 +239,6 @@ class PendingVehicleImport
             $preview['_dashboard_minimized'] = true;
             $this->writePreview($token, $preview);
 
-            return $preview;
-        });
-    }
-
-    /** Stage selected OR/CR documents without creating vehicle or RFP records. */
-    public function storeDocuments(Request $request, string $token, int $row, array $documents, ?bool $hasPhysicalPlate = null, bool $mismatchAcknowledged = false, bool $validationOnly = false): array
-    {
-        // Validate ownership before opening a token-specific private lock file.
-        $this->get($request, $token);
-
-        return $this->withTokenLock($token, function () use ($request, $token, $row, $documents, $hasPhysicalPlate, $mismatchAcknowledged, $validationOnly) {
-            // Re-read while locked so concurrent rows never overwrite each other's metadata.
-            $preview = $this->get($request, $token);
-            $closedRowIndex = null;
-            $closedRow = null;
-            foreach ($preview['rows'] ?? [] as $index => $entry) {
-                if ((int) $entry['row'] === $row
-                    && in_array(($entry['values']['yana_status'] ?? null), ['Completed', 'Registered', 'Closed'], true)) {
-                    $closedRowIndex = $index;
-                    $closedRow = $entry;
-                    break;
-                }
-            }
-            if (! $closedRow) {
-                throw ValidationException::withMessages(['row' => 'Choose an existing worksheet row with Registered status from this import.']);
-            }
-            $staged = $preview['registration_documents'][$row] ?? [];
-            $files = array_intersect_key($documents[$row] ?? [], ImportedRegistrationDocument::TYPES);
-            if ($files === []) {
-                if ($hasPhysicalPlate !== null) {
-                    $preview['physical_plates'][$row] = $hasPhysicalPlate;
-                    if (! empty($preview['registration_documents'][$row]['certificate_of_registration'])) {
-                        $preview['registration_documents'][$row]['certificate_of_registration']['has_physical_plate'] = $hasPhysicalPlate;
-                    }
-                    $this->writePreview($token, $preview);
-
-                    return $preview;
-                }
-                throw ValidationException::withMessages(['closed_documents' => 'Choose an OR or CR document to upload.']);
-            }
-            foreach (array_keys($files) as $type) {
-                if (! empty($staged[$type])) {
-                    $label = ImportedRegistrationDocument::TYPES[$type];
-                    throw ValidationException::withMessages([
-                        "closed_documents.{$row}.{$type}" => "The {$label} is already uploaded. Undo it before uploading a replacement.",
-                    ]);
-                }
-            }
-            $previousFiles = $this->documents($request, $token, $preview, $row);
-            $combined = array_replace_recursive($previousFiles, [$row => $files]);
-            $physicalPlates = $this->physicalPlates($preview);
-            if ($hasPhysicalPlate !== null) {
-                $physicalPlates[$row] = $hasPhysicalPlate;
-                $preview['physical_plates'][$row] = $hasPhysicalPlate;
-            } else {
-                $physicalPlates[$row] = $preview['physical_plates'][$row]
-                    ?? $preview['registration_documents'][$row]['certificate_of_registration']['has_physical_plate']
-                    ?? ($physicalPlates[$row] ?? false);
-                $preview['physical_plates'][$row] = $physicalPlates[$row];
-            }
-            app(ImportedRegistrationWorkflow::class)->validate([$closedRow], $combined,
-                requirePair: false,
-                physicalPlates: $physicalPlates, mismatchAcknowledged: $mismatchAcknowledged, requirePhysicalPlate: false);
-            if ($validationOnly) {
-                return $preview;
-            }
-            $verifier = app(RegistrationDocumentVerification::class);
-            $extracted = array_replace(
-                $verifier->extractedVehicleAttributes($previousFiles[$row] ?? [], [], $closedRow['values']),
-                $verifier->extractedVehicleAttributes($files, [], $closedRow['values'])
-            );
-            if ($extracted !== []) {
-                $closedRow['values'] = array_replace($closedRow['values'], $extracted);
-                $preview['rows'][$closedRowIndex]['values'] = $closedRow['values'];
-            }
-            $disk = Storage::disk('local');
-            $newFiles = [];
-            $metadata = [];
-
-            try {
-                foreach ($files as $type => $file) {
-                    $directory = "vehicle-imports/{$token}/{$row}";
-                    $filename = Str::uuid().'.'.$file->extension();
-                    $path = $directory.'/'.$filename;
-                    $newFiles[] = $path;
-                    $storedPath = $file->storeAs($directory, $filename, ['disk' => 'local', 'visibility' => 'private']);
-                    if (! is_string($storedPath) || $storedPath !== $path) {
-                        throw new \RuntimeException('Unable to stage the imported registration documents.');
-                    }
-                    $metadata[$type] = [
-                        'path' => $path,
-                        'original_name' => $this->safeFilename($file->getClientOriginalName()),
-                        'mime_type' => $file->getMimeType(),
-                        'size' => $file->getSize(),
-                        'mismatch_accepted_signature' => $mismatchAcknowledged
-                            ? app(RegistrationDocumentAcceptance::class)->forUpload($file, app(RegistrationDocumentContext::class)->forImportValues($closedRow['values'])) : null,
-                        ...($type === 'certificate_of_registration' ? ['has_physical_plate' => $physicalPlates[$row]] : []),
-                    ];
-                }
-                $preview['registration_documents'][$row] = array_replace($preview['registration_documents'][$row] ?? [], $metadata);
-                $acceptance = app(RegistrationDocumentAcceptance::class);
-                $context = app(RegistrationDocumentContext::class)->forImportValues($closedRow['values']);
-                foreach ($combined[$row] as $type => $file) {
-                    if ($mismatchAcknowledged || ! empty($preview['registration_documents'][$row][$type]['mismatch_accepted_signature'])) {
-                        $preview['registration_documents'][$row][$type]['mismatch_accepted_signature'] =
-                            $acceptance->forUpload($file, $context);
-                    }
-                }
-                $this->writePreview($token, $preview);
-            } catch (Throwable $exception) {
-                foreach ($newFiles as $path) {
-                    try {
-                        $disk->delete($path);
-                    } catch (Throwable $cleanupException) {
-                        report($cleanupException);
-                    }
-                }
-                if ($exception instanceof ValidationException) {
-                    throw $exception;
-                }
-                report($exception);
-
-                throw ValidationException::withMessages([
-                    'closed_documents' => 'The documents could not be saved. Existing uploads have been kept. Choose the files again to retry.',
-                ]);
-            }
-
-            // Keep older copies until confirmation/cancellation, in case a concurrent
-            // confirmation is already reading a previous committed manifest.
             return $preview;
         });
     }

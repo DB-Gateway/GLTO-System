@@ -212,10 +212,10 @@ class TwoStageDealerReceivingTest extends TestCase
             ->assertViewHas('pendingTransitCount', 0)->assertViewHas('transmittedCount', 0)
             ->assertDontSee('Physical Plate');
         $this->transmit($readyForFirstTransmittal);
-        $pending = $this->get(route('customer-transmittals.index'))->assertOk()->assertSee('TRANSMITTAL OR/CR &amp; Plate - '.$label, false);
+        $header = 'Transmittal to '.$label;
+        $pending = $this->get(route('customer-transmittals.index'))->assertOk()->assertSee($header);
         $this->assertSame([$record->id], $pending->viewData('units')->getCollection()->where('transmittal_selectable', true)->values()->modelKeys());
 
-        $header = 'TRANSMITTAL OR/CR & Plate - '.$label;
         $this->get(route('customer-transmittals.create', ['record_ids' => [$record->id]]))->assertOk()->assertSee($header)
             ->assertSee('OR Available')->assertSee('CR Original Copy')->assertSee('CR Photocopy')->assertSee('Physical Plate')
             ->assertDontSee('id="transmittalDestinationSelect"', false);
@@ -248,7 +248,7 @@ class TwoStageDealerReceivingTest extends TestCase
 
     public static function followUpDestinations(): array
     {
-        return [['cash', 'Dealer'], ['financing', 'CNC']];
+        return [['cash', 'Dealer'], ['financing', 'C&C']];
     }
 
     public function test_each_receiving_stage_has_its_own_recipient_signed_receipt_and_confirmation(): void

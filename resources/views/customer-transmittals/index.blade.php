@@ -3,8 +3,10 @@
 @push('styles')
     <link rel="stylesheet" href="{{ asset('css/rfp.css') }}?v={{ filemtime(public_path('css/rfp.css')) }}">
     <link rel="stylesheet" href="{{ asset('css/unified-processing.css') }}?v={{ filemtime(public_path('css/unified-processing.css')) }}">
-    <link rel="stylesheet" href="{{ asset('css/customer-transmittal.css') }}?v={{ filemtime(public_path('css/customer-transmittal.css')) }}">
 @endpush
+@pushOnce('styles', 'customer-transmittal-css')
+    <link rel="stylesheet" href="{{ asset('css/customer-transmittal.css') }}?v={{ filemtime(public_path('css/customer-transmittal.css')) }}">
+@endPushOnce
 
 @section('content')
 @php
@@ -13,6 +15,8 @@
     $isDealerViewer = $currentUser->isDealerPortalViewer();
     $isDealerUser = $currentUser->isDealers();
     $isLtoIndexViewer = $currentUser->isLtoUser() || $currentUser->isITAdmin();
+    $transferredType = \App\Models\CustomerTransmittal::TYPE_TRANSFERRED;
+    $transmittalWorkflow = app(\App\Services\CustomerTransmittalWorkflow::class);
     $transmittalLabel = $currentUser->transmittalLabel();
     $transmittalLabelPlural = $transmittalLabel.'s';
     $canPrepare = !$showForms && $canManage && $transmittalStatus !== 'transmitted';
@@ -20,6 +24,7 @@
     $undoBankTransmittals = $transmittalStatus === 'transmitted';
     $canConfirmDealerReceipts = !$showForms && $isDealerUser && $currentUser->can('upload-dealer-receipt-documents');
     $dealerReceiptEligibleIds = $dealerReceiptEligibleIds ?? collect();
+    $dealerReceiptAwaitingIds = $dealerReceiptAwaitingIds ?? $dealerReceiptEligibleIds;
     $statusLabels = ['' => 'All Transmittal']
         + (($isCnc || $isDealerViewer) ? \App\Services\LtoRequestWorkflow::LTO_TRANSMITTAL_STATUS_LABELS : [])
         + \App\Services\LtoRequestWorkflow::TRANSMITTAL_STATUS_LABELS;
@@ -65,7 +70,7 @@
                     <input type="hidden" name="{{ $persistentFilter }}" value="{{ request($persistentFilter) }}">
                 @endif
             @endforeach
-            <div class="unified-filter-primary unified-lto-filter-grid transmittal-lto-filter-grid {{ count($areas) === 0 ? 'transmittal-lto-filter-grid--no-area' : '' }} {{ $isDealerUser ? 'transmittal-lto-filter-grid--dealer' : '' }}">
+            <div class="unified-filter-primary unified-lto-filter-grid transmittal-lto-filter-grid {{ count($areas) <= 1 ? 'transmittal-lto-filter-grid--no-area' : '' }} {{ $isDealerUser ? 'transmittal-lto-filter-grid--dealer' : '' }}">
                 <div class="unified-search-label">
                     <label for="transmittalSearch">Search</label>
                     <div class="unified-search-control">
@@ -120,7 +125,7 @@
                         </label>
                     @endif
 
-                    @if(count($areas) > 0)
+                    @if(count($areas) > 1)
                         <label for="transmittalAreaFilter">
                             Area
                             <select id="transmittalAreaFilter" name="area" class="form-control">
@@ -160,13 +165,20 @@
     @if(!$showForms)
         <div class="table-card unified-table-card unified-table-card--vehicles {{ $savedTableWidth !== null ? 'unified-table-resizable-card is-table-width-resized' : '' }}" data-customer-transmittal-index data-transmittal-mode="units" data-user-id="{{ $currentUser->id }}" @if($savedTableWidth !== null) style="--lto-table-width: {{ $savedTableWidth }}px;" @endif>
             <div class="unified-table-heading">
-                @if($canPrepare || $isLtoIndexViewer)
+                @if($canConfirmDealerReceipts)
+                    <div class="transmittal-group-controls" data-dealer-receipt-controls>
+                        <button type="button" class="btn btn-primary btn-sm" data-dealer-receipt-open aria-haspopup="dialog" aria-controls="dealer-receipt-confirm-modal" disabled>
+                            <span data-dealer-receipt-open-label>Confirm Received by Customer</span><span data-dealer-receipt-selected-count></span>
+                        </button>
+                    </div>
+                @elseif($canPrepare || $isLtoIndexViewer)
                     <div class="transmittal-group-controls" data-transmittal-group-controls data-preview-base-url="{{ route('customer-transmittals.create', ['configure' => true]) }}">
                         <label class="transmittal-group-label" for="transmittalGroupDestination">
                             <select id="transmittalGroupDestination" class="form-control form-control-sm" data-transmittal-group-destination data-auto-filter="true" aria-label="Filter and select transmittal group destination">
                                 <option value="" @selected($typeFilter === '')>All</option>
                                 <option value="cash" @selected($typeFilter === 'cash')>Dealer</option>
                                 <option value="financing" @selected($typeFilter === 'financing')>CNC</option>
+                                <option value="{{ $transferredType }}" @selected($typeFilter === $transferredType)>Other LTO Dept.</option>
                             </select>
                         </label>
                         @if($canPrepare)
@@ -180,14 +192,9 @@
                     <div class="transmittal-group-controls" data-bank-transmittal-controls>
                         <button type="button" class="btn {{ $undoBankTransmittals ? 'btn-secondary' : 'btn-primary' }} btn-sm" disabled
                             data-bank-transmittal-batch-url="{{ route('customer-transmittals.bank-transmittal.batch') }}"
-                            data-bank-transmittal-completed="{{ $undoBankTransmittals ? 'false' : 'true' }}">
-                            {{ $undoBankTransmittals ? 'Undo Bank Transmittal' : 'Confirm Bank Transmittal' }}<span data-bank-transmittal-selected-count></span>
-                        </button>
-                    </div>
-                @elseif($canConfirmDealerReceipts)
-                    <div class="transmittal-group-controls" data-dealer-receipt-controls>
-                        <button type="button" class="btn btn-primary btn-sm" data-dealer-receipt-open aria-haspopup="dialog" aria-controls="dealer-receipt-confirm-modal" disabled>
-                            <span data-dealer-receipt-open-label>Confirm Received by Customer</span><span data-dealer-receipt-selected-count></span>
+                            data-bank-transmittal-completed="{{ $undoBankTransmittals ? 'false' : 'true' }}"
+                            @unless($undoBankTransmittals) aria-haspopup="dialog" aria-controls="bank-transmittal-receipt-modal" @endunless>
+                            {{ $undoBankTransmittals ? 'Undo Transmittal' : 'Confirm Transmittal' }}<span data-bank-transmittal-selected-count></span>
                         </button>
                     </div>
                 @endif
@@ -212,7 +219,7 @@
                                 @if($canPrepare)
                                     <input type="checkbox" data-transmittal-select-all aria-label="Select all available vehicles of the same transmittal type on this page">
                                 @elseif($canUpdateBankTransmittals)
-                                    <input type="checkbox" data-bank-transmittal-select-all aria-label="Select all available Bank Transmittal vehicles on this page" disabled>
+                                    <input type="checkbox" data-bank-transmittal-select-all aria-label="Select all available Transmittal vehicles on this page" disabled>
                                 @elseif($canConfirmDealerReceipts)
                                     <input type="checkbox" data-dealer-receipt-select-all aria-label="Select all available vehicles to confirm received by customer on this page" disabled>
                                 @else
@@ -222,7 +229,7 @@
                             @foreach($vehicleFields as $field => $definition)
                                 @include('lto._sortable-header')
                                 @if($field === 'cs_no')
-                                    <th scope="col" data-vehicle-documents data-export-ignore>Transmitted Documents</th>
+                                    <th scope="col" data-vehicle-documents data-export-ignore>Transmittal Status</th>
                                 @endif
                             @endforeach
                         </tr>
@@ -230,16 +237,39 @@
                     <tbody>
                         @forelse($units as $rec)
                             @php
-                                $baseSelectable = $canPrepare && $rec->transmittal_selectable;
+                                $hasActiveDestTransfer = $rec->hasActiveDestinationTransfer();
+                                $isDestinationReturnContext = $hasActiveDestTransfer
+                                    || $rec->isDestinationFollowUpReturnFor($currentUser)
+                                    || ($typeFilter === $transferredType
+                                        && $rec->hasIncompleteDestinationReturnTransfer()
+                                        && $currentUser->canAccessArea((string) $rec->latestAcceptedTransferRequest?->to_area));
+                                $readyToReturn = $canPrepare && $rec->transmittal_selectable && $currentUser->isLTOSupervisor()
+                                    && $isDestinationReturnContext
+                                    && ($hasActiveDestTransfer ? $rec->customer_transmittal_id === null : true)
+                                    && $currentUser->canAccessArea((string) $rec->latestAcceptedTransferRequest?->to_area);
+                                $transferOriginArea = $readyToReturn
+                                    ? (string) \App\Services\RfpRates::canonicalArea((string) $rec->latestAcceptedTransferRequest->from_area)
+                                    : '';
+                                $isTransferredReturnCheckbox = $readyToReturn && in_array($typeFilter, ['', $transferredType], true);
+                                $baseSelectable = $canPrepare && $rec->transmittal_selectable && $typeFilter !== $transferredType;
                                 $isDocumentScopedRecord = $rec->usesDocumentScopedTransmittal();
-                                $dealerInitialReady = $baseSelectable && $rec->customer_transmittal_id === null;
-                                $cncIndependentReady = $baseSelectable && (float) ($rec->outstanding_balance ?? 0) > 0 && $rec->isReadyForOriginalCrTransmittal();
+                                $dealerInitialReady = $baseSelectable && $rec->customer_transmittal_id === null && !$isDestinationReturnContext;
+                                $canPrepareCnc = !$isDestinationReturnContext;
+                                $cncIndependentReady = $baseSelectable && $canPrepareCnc
+                                    && (float) ($rec->outstanding_balance ?? 0) > 0 && $rec->isReadyForOriginalCrTransmittal();
                                 $allReadyFollowUps = $baseSelectable ? $rec->readyDocumentFollowUpPlans() : [];
+                                if (!$canPrepareCnc) {
+                                    $allReadyFollowUps = array_filter($allReadyFollowUps, fn (array $plan) => ($plan['destination'] ?? '') !== 'cnc');
+                                }
                                 $dealerFollowUps = array_filter($allReadyFollowUps, fn (array $plan) => ($plan['destination'] ?? '') === 'dealer');
                                 $cncFollowUps = array_filter($allReadyFollowUps, fn (array $plan) => ($plan['destination'] ?? '') === 'cnc');
                                 $plateReady = $baseSelectable && !$isDocumentScopedRecord && $rec->isReadyForPhysicalPlateTransmittal();
 
-                                if ($typeFilter === \App\Models\CustomerTransmittal::TYPE_FINANCING) {
+                                if ($typeFilter === $transferredType) {
+                                    $readyFollowUps = [];
+                                    $selectable = $isTransferredReturnCheckbox;
+                                    $isDealerInitialCheckbox = false;
+                                } elseif ($typeFilter === \App\Models\CustomerTransmittal::TYPE_FINANCING) {
                                     $readyFollowUps = $cncFollowUps;
                                     $selectable = $cncIndependentReady || $readyFollowUps !== [];
                                     $isDealerInitialCheckbox = false;
@@ -248,22 +278,24 @@
                                     $selectable = $dealerInitialReady || $readyFollowUps !== [] || $plateReady;
                                     $isDealerInitialCheckbox = $dealerInitialReady;
                                 } else {
-                                    $readyFollowUps = $dealerInitialReady ? [] : $allReadyFollowUps;
-                                    $selectable = $baseSelectable;
+                                    $readyFollowUps = ($dealerInitialReady || $isTransferredReturnCheckbox) ? [] : $allReadyFollowUps;
+                                    $selectable = $baseSelectable || $isTransferredReturnCheckbox;
                                     $isDealerInitialCheckbox = $dealerInitialReady;
                                 }
 
-                                $isDocumentFollowUp = !$isDealerInitialCheckbox && $readyFollowUps !== [];
+                                $isDocumentFollowUp = !$isDealerInitialCheckbox && !$isTransferredReturnCheckbox && $readyFollowUps !== [];
                                 $primaryFollowUpType = $isDocumentFollowUp ? array_key_first($readyFollowUps) : null;
                                 $primaryFollowUpPlan = $primaryFollowUpType ? $readyFollowUps[$primaryFollowUpType] : null;
-                                $checkboxStage = ($isDocumentFollowUp || ($plateReady && !$isDealerInitialCheckbox)) ? 'follow_up' : 'initial';
+                                $checkboxStage = ($isDocumentFollowUp || ($plateReady && !$isDealerInitialCheckbox && !$isTransferredReturnCheckbox)) ? 'follow_up' : 'initial';
                                 $checkboxType = match (true) {
+                                    $isTransferredReturnCheckbox => $transferredType,
                                     $isDocumentFollowUp && count($readyFollowUps) > 1 => 'follow_up_dual',
                                     $isDocumentFollowUp => $primaryFollowUpType,
                                     $plateReady && !$isDealerInitialCheckbox => \App\Models\CustomerTransmittal::TYPE_PHYSICAL_PLATE,
                                     default => strtolower(trim((string) $rec->transmittal_type)) ?: \App\Models\CustomerTransmittal::TYPE_CASH,
                                 };
                                 $checkboxDestination = match (true) {
+                                    $isTransferredReturnCheckbox => $transferredType,
                                     $isDocumentFollowUp && count($readyFollowUps) === 1 => $primaryFollowUpPlan['destination'],
                                     $isDocumentFollowUp => 'dual',
                                     default => $rec->customerTransmittal?->type,
@@ -284,12 +316,16 @@
                                 if (!$transmittal && $linkedFormIds->has($rec->customer_transmittal_id)) {
                                     $transmittal = $rec->customerTransmittal;
                                 }
+                                if (!$transmittal && $isDestinationReturnContext && $linkedFormIds->has($rec->transferred_transmittal_id)) {
+                                    $transmittal = $rec->transferredTransmittal;
+                                }
                                 $linkedTransmittals = collect([
                                     $rec->customerTransmittal,
                                     $rec->orCrTransmittal,
                                     $rec->originalCrTransmittal,
                                     $rec->physicalPlateTransmittal,
-                                ])->filter(fn ($form) => $form && $linkedFormIds->has($form->id))->unique('id')->values();
+                                ])->merge($isDestinationReturnContext ? $rec->activeTransferReturnForms() : collect())
+                                    ->filter(fn ($form) => $form && $linkedFormIds->has($form->id))->unique('id')->values();
                                 $rowVehicleSection = ($isCnc || $isDealerViewer) ? 'vehicle' : 'transmittal';
                                 $rowDisplayCsNo = filled($rec->cs_no) ? mb_strtoupper((string) $rec->cs_no, 'UTF-8') : '-';
                                 $rowViewUrl = route('lto.show', array_filter([
@@ -302,6 +338,7 @@
                                     && $dealerReceiptEligibleIds->has($rec->id)
                                     && (!$rec->hasDealerPlateOnlyReceipt() || $rec->hasPhysicalPlateTransmitted());
                                 $dealerReceiptCompleted = $dealerReceiptCompletedIds->has($rec->id);
+                                $dealerReceiptAwaiting = $dealerReceiptAwaitingIds->has($rec->id);
                                 $dealerReceiptModalUrl = $dealerReceiptEligible
                                     ? route('lto.show', array_filter([
                                         'record' => $rec,
@@ -321,6 +358,7 @@
                                             data-transmittal-stage="{{ $checkboxStage }}"
                                             data-transmittal-type="{{ $checkboxType }}"
                                             data-transmittal-destination="{{ $checkboxDestination }}"
+                                            @if($isTransferredReturnCheckbox) data-transfer-origin-area="{{ $transferOriginArea }}" @endif
                                             data-allows-dealer-initial="{{ $isDealerInitialCheckbox ? 'true' : 'false' }}"
                                             data-allows-cnc-independent="{{ $cncIndependentReady ? 'true' : 'false' }}"
                                             @if($readyFollowUpsJson !== '') data-ready-follow-ups="{{ $readyFollowUpsJson }}" @endif
@@ -334,12 +372,20 @@
                                     @elseif($canUpdateBankTransmittals && ($undoBankTransmittals
                                         ? $rec->hasBankTransmittalCompleted()
                                         : !$rec->hasBankTransmittalCompleted() && $rec->canConfirmCncTransmittalReceipt()))
+                                        @php $cncBatchForm = $rec->cncSignedTransmittal() ?? $transmittal; @endphp
                                         <input type="checkbox" value="{{ $rec->id }}" data-bank-transmittal-unit-box
-                                            aria-label="Select vehicle {{ $rec->cs_no }} for Bank Transmittal">
+                                            data-cs-no="{{ $rowDisplayCsNo }}"
+                                            data-customer="{{ $rec->customer }}"
+                                            data-bank="{{ $rec->financing_company ?: '' }}"
+                                            data-transmittal-id="{{ $cncBatchForm?->id ?: '' }}"
+                                            data-transmittal-ref="{{ $cncBatchForm?->reference() ?: '' }}"
+                                            data-bank-receipt-preview-url="{{ $cncBatchForm ? route('customer-transmittals.bank-receipt.preview', $cncBatchForm) : '' }}"
+                                            data-bank-receipt-download-url="{{ $cncBatchForm ? route('customer-transmittals.bank-receipt.preview', [$cncBatchForm, 'download' => 1]) : '' }}"
+                                            aria-label="Select vehicle {{ $rec->cs_no }} for Transmittal">
                                     @elseif($dealerReceiptEligible)
                                         <input type="checkbox" value="{{ $rec->id }}"
                                             data-dealer-receipt-unit-box
-                                            @disabled($dealerReceiptCompleted)
+                                            @disabled($dealerReceiptCompleted || !$dealerReceiptAwaiting)
                                             data-cs-no="{{ $rowDisplayCsNo }}"
                                             data-customer="{{ $rec->customer }}"
                                             data-modal-url="{{ $dealerReceiptModalUrl }}"
@@ -392,6 +438,7 @@
                                 <option value="" @selected($typeFilter === '')>All</option>
                                 <option value="cash" @selected($typeFilter === 'cash')>Dealer</option>
                                 <option value="financing" @selected($typeFilter === 'financing')>CNC</option>
+                                <option value="{{ $transferredType }}" @selected($typeFilter === $transferredType)>Other LTO Dept.</option>
                             </select>
                         </label>
                     </div>
@@ -422,7 +469,7 @@
                             @foreach($vehicleFields as $field => $definition)
                                 @include('lto._sortable-header')
                                 @if($field === 'cs_no')
-                                    <th scope="col" data-vehicle-documents data-export-ignore>Transmitted Documents</th>
+                                    <th scope="col" data-vehicle-documents data-export-ignore>Transmittal Status</th>
                                 @endif
                             @endforeach
                         </tr>
@@ -431,7 +478,14 @@
                         @forelse($transmittals as $transmittal)
                             @php
                                 $isTransmitted = $transmittal->isTransmitted();
+                                $canManageForm = $canManage && $transmittalWorkflow->canMutateForm($currentUser, $transmittal);
                                 $formDisplayStatus = $transmittal->displayStatus($currentUser);
+                                $formStatusLabel = match (true) {
+                                    $formDisplayStatus === 'Transmitted' => $transmittal->isTransferred()
+                                        ? 'Returned to '.($transmittal->document_plan['to_area'] ?? 'Origin').' LTO'
+                                        : $statusOptions['transmitted'],
+                                    default => $formDisplayStatus,
+                                };
                                 $isPartialForm = $transmittal->isPartial();
                                 $linkedRecords = $transmittal->linkedRecords();
                                 $linkedCount = $transmittal->isPhysicalPlate()
@@ -446,7 +500,7 @@
                             @foreach($linkedRecords as $rec)
                                 @php
                                     $flatRowIndex++;
-                                    $formRowSection = ($isCnc || $isDealerViewer) ? 'vehicle' : 'transmittal';
+                                    $formRowSection = ($isCnc || $isDealerViewer) ? 'vehicle' : ($transmittal->isTransferred() ? 'transfer' : 'transmittal');
                                     $formRowCsNo = filled($rec->cs_no) ? mb_strtoupper((string) $rec->cs_no, 'UTF-8') : '-';
                                     $formRowViewUrl = route('lto.show', array_filter([
                                         'record' => $rec,
@@ -454,28 +508,40 @@
                                         'transmittal_id' => $transmittal->id,
                                         'from' => 'transmittals',
                                     ])).'#section-'.$formRowSection;
+                                    $canAccessFormBankReceipt = $isCnc && $transmittalWorkflow->canAccessBankTransmittal($currentUser, $transmittal);
+                                    $canUploadFormBankReceipt = $canAccessFormBankReceipt && $transmittalWorkflow->canUploadBankReceipt($currentUser, $transmittal);
+                                    $hasFormBankReceipt = $canAccessFormBankReceipt && $transmittal->hasBankReceipt();
                                 @endphp
                                 <tr data-row-kind="unit"
                                     data-record-id="{{ $rec->id }}"
                                     data-row-href="{{ $formRowViewUrl }}"
                                     tabindex="0"
                                     aria-label="View vehicle {{ $formRowCsNo }}"
+                                    data-cs-no="{{ $formRowCsNo }}"
+                                    data-customer="{{ $rec->customer }}"
+                                    data-bank="{{ $rec->financing_company ?: '' }}"
                                     data-transmittal-id="{{ $transmittal->id }}"
                                     data-transmittal-ref="{{ $transmittal->reference() }}"
                                     data-transmittal-header="{{ $transmittal->header() }}"
                                     data-transmittal-type="{{ $transmittal->type }}"
                                     data-transmittal-partial="{{ (!$isCnc && $isPartialForm) ? 'true' : 'false' }}"
                                     data-transmittal-status="{{ $formDisplayStatus === 'Transmitted' ? 'transmitted' : 'pending' }}"
-                                    data-transmittal-status-label="{{ $formDisplayStatus === 'Transmitted' ? $statusOptions['transmitted'] : $formDisplayStatus }}"
+                                    data-transmittal-status-label="{{ $formStatusLabel }}"
                                     data-transmittal-count="{{ $linkedCount }}"
                                     data-transmittal-meta="{{ implode(' · ', $metaParts) }}"
-                                    data-transmittal-show-url="{{ route('customer-transmittals.show', $transmittal) }}"
-                                    data-transmittal-upload-url="{{ $canManage && !$isTransmitted && $transmittal->uploadBlocker() === null ? route('customer-transmittals.show', $transmittal).'#signedTransmittal' : '' }}"
-                                    data-transmittal-print-url="{{ $canManage ? route('customer-transmittals.print', $transmittal) : '' }}"
+                                    data-transmittal-show-url="{{ \App\Support\UnifiedShowUrl::forTransmittal($transmittal, user: auth()->user(), params: ['from' => 'transmittals']) }}"
+                                    data-transmittal-upload-url="{{ $canManageForm && !$isTransmitted && $transmittal->uploadBlocker() === null ? \App\Support\UnifiedShowUrl::forTransmittal($transmittal, user: auth()->user(), params: ['from' => 'transmittals'], hash: '#signedTransmittal') : '' }}"
+                                    data-transmittal-print-url="{{ $canManageForm ? route('customer-transmittals.print', $transmittal) : '' }}"
                                     data-transmittal-preview-url="{{ $isTransmitted ? route('customer-transmittals.preview', $transmittal) : '' }}"
                                     data-transmittal-download-url="{{ $isTransmitted ? route('customer-transmittals.preview', [$transmittal, 'download' => 1]) : '' }}"
                                     data-transmittal-filename="{{ $isTransmitted ? ($transmittal->original_name ?: 'signed-transmittal.pdf') : '' }}"
-                                    data-transmittal-audit="{{ $isTransmitted ? 'Uploaded by '.($transmittal->uploadedBy?->name ?: 'LTO team') : '' }}">
+                                    data-transmittal-audit="{{ $isTransmitted ? 'Uploaded by '.($transmittal->uploadedBy?->name ?: 'LTO team') : '' }}"
+                                    data-bank-receipt-batch-url="{{ $canUploadFormBankReceipt ? route('customer-transmittals.bank-transmittal.batch') : '' }}"
+                                    data-bank-receipt-can-upload="{{ $canUploadFormBankReceipt ? 'true' : 'false' }}"
+                                    data-bank-receipt-preview-url="{{ $hasFormBankReceipt ? route('customer-transmittals.bank-receipt.preview', $transmittal) : '' }}"
+                                    data-bank-receipt-download-url="{{ $hasFormBankReceipt ? route('customer-transmittals.bank-receipt.preview', [$transmittal, 'download' => 1]) : '' }}"
+                                    data-bank-receipt-filename="{{ $hasFormBankReceipt ? ($transmittal->bank_receipt_original_name ?: 'bank-transmittal-receipt.pdf') : '' }}"
+                                    data-bank-receipt-audit="{{ $hasFormBankReceipt ? 'Uploaded by '.($transmittal->bankReceiptUploadedBy?->name ?: 'CNC team') : '' }}">
                                     <td data-export-ignore data-unit-selection-cell>
                                         <span class="unified-row-resizer" data-row-resizer data-export-content-ignore hidden tabindex="0" role="separator" aria-orientation="horizontal" aria-label="Resize row for vehicle {{ $rec->cs_no }}" aria-controls="transmittal-form-unit-{{ $rec->id }}" aria-valuemin="30" aria-valuemax="400" aria-valuenow="{{ $tablePreferences['row_heights'][(string) $rec->id] ?? $tablePreferences['row_height'] ?? 100 }}"></span>
                                         <span class="unified-group-badge-cell" data-group-badge-cell hidden></span>
@@ -486,7 +552,7 @@
                                         'mode' => 'forms',
                                         'typeFilter' => $typeFilter,
                                         'transmittal' => $transmittal,
-                                        'canManage' => $canManage,
+                                        'canManage' => $canManageForm,
                                     ])
                                 </tr>
                             @endforeach
@@ -512,6 +578,80 @@
         </div>
     @endif
 </div>
+
+@if(($canUpdateBankTransmittals && !$undoBankTransmittals) || ($showForms && $isCnc && $currentUser->can('confirm-bank-transmittal')))
+    <div class="gls-modal bank-transmittal-receipt-modal no-print" id="bank-transmittal-receipt-modal" data-bank-receipt-modal role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="bank-transmittal-receipt-modal-title" aria-describedby="bank-transmittal-receipt-footer-status">
+        <div class="modal-card bank-transmittal-receipt-modal-card">
+            <div class="modal-header bank-transmittal-receipt-modal-header">
+                <div class="bank-transmittal-receipt-modal-heading">
+                    <h3 class="modal-title" id="bank-transmittal-receipt-modal-title">Confirm Transmittal</h3>
+                    <p class="bank-transmittal-receipt-modal-subtitle" data-bank-receipt-modal-subtitle>Select a vehicle to upload its scanned Transmittal Receipt.</p>
+                </div>
+                <button type="button" class="modal-close" data-bank-receipt-modal-close aria-label="Close Transmittal Receipt upload modal">&times;</button>
+            </div>
+            <div class="dealer-receipt-confirm-switcher bank-receipt-confirm-switcher" data-bank-receipt-switcher hidden>
+                <button type="button" class="btn btn-secondary btn-sm" data-bank-receipt-prev aria-label="Previous selected vehicle">&larr; Prev</button>
+                <div class="dealer-receipt-confirm-tabs bank-receipt-confirm-tabs" data-bank-receipt-tabs role="tablist" aria-label="Selected vehicles"></div>
+                <span class="dealer-receipt-confirm-counter bank-receipt-confirm-counter" data-bank-receipt-counter></span>
+                <button type="button" class="btn btn-secondary btn-sm" data-bank-receipt-next aria-label="Next selected vehicle">Next &rarr;</button>
+            </div>
+            <div class="modal-body bank-transmittal-receipt-modal-body">
+                <div class="bank-receipt-upload-card" data-bank-receipt-drop-zone>
+                    <div class="bank-receipt-upload-card-header">
+                        <div class="bank-receipt-upload-card-heading">
+                            <h4>Transmittal Receipt</h4>
+                            <p class="bank-receipt-upload-card-meta" data-bank-receipt-modal-meta></p>
+                        </div>
+                        <span class="bank-receipt-required-badge" data-bank-receipt-modal-badge>Required</span>
+                    </div>
+
+                    <div class="bank-receipt-saved-info" data-bank-receipt-saved-info hidden></div>
+
+                    <form action="{{ route('customer-transmittals.bank-transmittal.batch') }}" method="POST" enctype="multipart/form-data" class="transmittal-signed-upload-form" data-bank-receipt-modal-form novalidate>
+                        @csrf
+                        @method('PATCH')
+                        <label for="bankTransmittalBatchReceiptFile" class="bank-receipt-drop-zone" data-bank-receipt-drop-label>
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+                            <strong data-bank-receipt-file-name>Drag and drop a document</strong>
+                            <span data-bank-receipt-file-hint>or choose a file to upload</span>
+                            <span class="bank-receipt-drop-meta">PDF, JPG or PNG · Up to 10 MB</span>
+                            <input type="file" name="bank_receipt" id="bankTransmittalBatchReceiptFile" class="bank-receipt-file-input" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" required data-bank-receipt-modal-input>
+                        </label>
+                        <p class="rfp-registration-drop-hint" data-bank-receipt-modal-status role="status" aria-live="polite"></p>
+                        <p class="rfp-registration-drop-error" data-bank-receipt-modal-error role="alert" hidden></p>
+                        <div class="rfp-actions bank-receipt-modal-actions">
+                            <button type="button" class="btn btn-secondary btn-sm" data-bank-receipt-modal-undo hidden disabled>Undo</button>
+                            <button type="submit" class="btn btn-primary btn-sm" data-bank-receipt-modal-submit>Upload Transmittal Receipt</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+            <div class="modal-footer dealer-receipt-confirm-footer bank-transmittal-receipt-modal-footer">
+                <p id="bank-transmittal-receipt-footer-status" data-bank-receipt-footer-status role="status" aria-live="polite">Upload the scanned Transmittal Receipt for this vehicle.</p>
+                <div class="dealer-receipt-confirm-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" data-bank-receipt-modal-close>Close</button>
+                </div>
+            </div>
+        </div>
+        <div id="bank-receipt-pending-uploads-bar" class="gls-save-all-floating no-print" data-bank-receipt-pending-bar role="region" aria-label="Selected transmittal receipts">
+            <div class="gls-save-all-floating-header">
+                <div class="gls-save-all-floating-summary">
+                    <span class="gls-save-all-floating-badge" aria-hidden="true">✓</span>
+                    <strong class="gls-save-all-floating-title" data-bank-receipt-pending-title>Receipts selected for upload (<span data-bank-receipt-pending-count>0</span>)</strong>
+                </div>
+                <button type="button" class="gls-save-all-floating-minimize" data-floating-save-all-minimize aria-expanded="true" aria-label="Minimize Save all panel" title="Minimize Save all panel">−</button>
+            </div>
+            <div class="gls-save-all-floating-actions">
+                <button type="button" class="btn btn-primary btn-sm" style="font-weight:700;" data-bank-receipt-save-all-btn disabled>
+                    Save all (<span data-bank-receipt-pending-count>0</span>)
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" style="background:#fff; color:#dc2626; border-color:#fca5a5;" data-bank-receipt-clear-all-btn>
+                    Clear all staged
+                </button>
+            </div>
+        </div>
+    </div>
+@endif
 
 @if($canConfirmDealerReceipts)
     <div class="gls-modal dealer-receipt-confirm-modal no-print" id="dealer-receipt-confirm-modal" data-dealer-receipt-modal role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="dealer-receipt-confirm-title" aria-describedby="dealer-receipt-confirm-status">
@@ -546,12 +686,30 @@
     </div>
 @endif
 
+<div class="gls-modal no-print" id="selectTransmittalDestinationModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="selectTransmittalDestinationModalTitle" aria-describedby="selectTransmittalDestinationModalDescription">
+    <div class="modal-card">
+        <div class="modal-header">
+            <h3 class="modal-title" id="selectTransmittalDestinationModalTitle">Select Transmittal type</h3>
+            <button type="button" class="modal-close" data-select-transmittal-destination-close aria-label="Close transmittal type selection">&times;</button>
+        </div>
+        <div class="modal-body">
+            <p id="selectTransmittalDestinationModalDescription" style="margin:0 0 12px;color:#475569;font-size:13.5px;line-height:1.45;">
+                Choose which transmittal type you want to select all available vehicles for.
+            </p>
+            <div data-select-transmittal-destination-list style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;"></div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-select-transmittal-destination-close>Cancel</button>
+        </div>
+    </div>
+</div>
+
 <x-document-viewer context="lto" />
 
 @push('scripts')
     <script src="{{ asset('js/lto-cell-scroll.js') }}?v={{ filemtime(public_path('js/lto-cell-scroll.js')) }}" defer></script>
+    <script src="{{ asset('js/customer-transmittal-index.js') }}?v={{ filemtime(public_path('js/customer-transmittal-index.js')) }}" defer></script>
     <script src="{{ asset('js/lto-physical-plate.js') }}?v={{ filemtime(public_path('js/lto-physical-plate.js')) }}" defer></script>
     <script src="{{ asset('js/lto-original-cr.js') }}?v={{ filemtime(public_path('js/lto-original-cr.js')) }}" defer></script>
-    <script src="{{ asset('js/customer-transmittal-index.js') }}?v={{ filemtime(public_path('js/customer-transmittal-index.js')) }}" defer></script>
 @endpush
 @endsection

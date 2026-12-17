@@ -24,7 +24,7 @@ use PhpOffice\PhpSpreadsheet\Shared\Date;
 
 class VehicleSpreadsheet
 {
-    public const MINIMUM_ROWS = 5;
+    public const MINIMUM_ROWS = 1;
 
     /** Read and validate the whole worksheet without changing any records. */
     public function preview(UploadedFile $file, ?User $user = null): array
@@ -46,7 +46,9 @@ class VehicleSpreadsheet
             throw ValidationException::withMessages(['file' => 'Upload the YANA released report with BU, Site, Delivery Date, Product Description, Exterior Color, CS Number, Engine No., Chassis No., Financing Company, Customer Name, Description (BU) (Business Unit), and Outstanding Balance. The original report headings are also accepted.']);
         }
 
-        $prepared = [];
+        $validatedRows = [];
+        $validCsNos = [];
+        $validBrands = [];
         $warnings = [];
         $unrecognized = [];
         $rejected = [];
@@ -55,6 +57,17 @@ class VehicleSpreadsheet
         $rules = $this->importRules();
         $rowCount = 0;
         $identities = [];
+        $fieldLabels = array_map(fn (array $definition) => $definition['label'], VehicleFields::definitions());
+        $validationMessages = [
+            'cs_no.regex' => 'CS No. must be alphanumeric (letters and numbers only, no spaces or special characters).',
+            'branch.required' => 'Description (BU) (Business Unit) must identify a dealership from the available branch list.',
+            'region.required' => 'The YANA Business Unit must identify a dealership with an assigned service area.',
+            'region.in' => 'REGION must be one of: '.implode(', ', VehicleFields::areaBranches()).'.',
+            'yana_status.required' => 'STATUS is required. Use exactly "For Request" or "Registered".',
+            'yana_status.in' => 'STATUS must be exactly "For Request" or "Registered".',
+            'brand.required' => 'BRAND is required when the workbook includes a BRAND column.',
+            'brand.in' => 'BRAND must match one of the available brands.',
+        ];
         foreach ($rows as $index => $row) {
             if ($index <= $headerIndex || ! array_filter($row, fn ($value) => $value !== null && $value !== '')) {
                 continue;
@@ -97,16 +110,7 @@ class VehicleSpreadsheet
                 $values['release_date'] = null;
                 $reasons[] = 'Delivery Date must be a valid date.';
             }
-            $validator = Validator::make($values, $rules, [
-                'cs_no.regex' => 'CS No. must be alphanumeric (letters and numbers only, no spaces or special characters).',
-                'branch.required' => 'Description (BU) (Business Unit) must identify a dealership from the available branch list.',
-                'region.required' => 'The YANA Business Unit must identify a dealership with an assigned service area.',
-                'region.in' => 'REGION must be one of: '.implode(', ', VehicleFields::areaBranches()).'.',
-                'yana_status.required' => 'STATUS is required. Use exactly "For Request" or "Registered".',
-                'yana_status.in' => 'STATUS must be exactly "For Request" or "Registered".',
-                'brand.required' => 'BRAND is required when the workbook includes a BRAND column.',
-                'brand.in' => 'BRAND must match one of the available brands.',
-            ], array_map(fn (array $definition) => $definition['label'], VehicleFields::definitions()));
+            $validator = Validator::make($values, $rules, $validationMessages, $fieldLabels);
             if ($validator->fails()) {
                 $validatorErrors = $validator->errors()->all();
                 if ($csHasSpace) {
@@ -156,12 +160,31 @@ class VehicleSpreadsheet
             $values = $validator->validated();
             $values['cs_no'] = VehicleFields::normalizeCsNo($values['cs_no'] ?? null);
             $values['transmittal_type'] = (float) $values['outstanding_balance'] > 0 ? 'Financing' : 'Cash';
+            $validatedRows[] = ['row' => $rowNumber, 'values' => $values];
+            if ($values['cs_no'] !== null && $values['cs_no'] !== '') {
+                $validCsNos[] = $values['cs_no'];
+            }
+            if (! empty($values['brand'])) {
+                $validBrands[$values['brand']] = true;
+            }
+        }
 
-            $existingInDb = $this->findExistingRecordByCsNo($values['cs_no']);
+        $existingByCsNo = $this->findExistingRecordsByCsNos($validCsNos);
+        $catalog = app(VehicleFeeCatalog::class);
+        if ($validBrands !== []) {
+            $catalog->preloadBrands(array_keys($validBrands));
+        }
+
+        $prepared = [];
+        foreach ($validatedRows as $entry) {
+            $rowNumber = $entry['row'];
+            $values = $entry['values'];
+            $csIdentity = mb_strtoupper(trim((string) ($values['cs_no'] ?? '')));
+            $existingInDb = $csIdentity !== '' ? ($existingByCsNo[$csIdentity] ?? null) : null;
             if ($existingInDb) {
                 $warnings[] = $this->buildDuplicateWarning($rowNumber, $values, $existingInDb, $user);
             }
-            $analysis = app(VehicleFeeCatalog::class)->analyzeForImport($values['brand'], $values['model'], $values['region'], $values['bu'] ?? null);
+            $analysis = $catalog->analyzeForImport($values['brand'], $values['model'], $values['region'], $values['bu'] ?? null);
             $variantMatched = $analysis['reference'] !== null;
             $prepared[] = [
                 'row' => $rowNumber,
@@ -178,7 +201,7 @@ class VehicleSpreadsheet
         }
 
         $errors = $rowCount < self::MINIMUM_ROWS || count($identities) < self::MINIMUM_ROWS
-            ? ['Minimum 5 importing requests. Upload at least 5 vehicle entries; headings and blank rows do not count.']
+            ? ['Upload at least 1 vehicle entry; headings and blank rows do not count.']
             : [];
 
         return [
@@ -206,14 +229,22 @@ class VehicleSpreadsheet
             $preview['warnings'] ?? [],
             fn ($warning) => empty($warning['duplicate_prompt'])
         ));
+        $csNos = [];
+        foreach ($preview['rows'] ?? [] as $entry) {
+            $csNo = trim((string) ($entry['values']['cs_no'] ?? ''));
+            if ($csNo !== '') {
+                $csNos[] = $csNo;
+            }
+        }
+        $existingByCsNo = $this->findExistingRecordsByCsNos($csNos);
         $duplicateWarnings = [];
         foreach ($preview['rows'] ?? [] as $entry) {
             $values = $entry['values'] ?? [];
-            $csNo = trim((string) ($values['cs_no'] ?? ''));
+            $csNo = mb_strtoupper(trim((string) ($values['cs_no'] ?? '')));
             if ($csNo === '') {
                 continue;
             }
-            $existingInDb = $this->findExistingRecordByCsNo($csNo);
+            $existingInDb = $existingByCsNo[$csNo] ?? null;
             if ($existingInDb) {
                 $duplicateWarnings[] = $this->buildDuplicateWarning((int) ($entry['row'] ?? 0), $values, $existingInDb, $user);
             }
@@ -223,25 +254,53 @@ class VehicleSpreadsheet
         return $preview;
     }
 
-    private function findExistingRecordByCsNo(?string $csNo): ?LtoRecord
+    /**
+     * Batch-load existing LTO records keyed by normalized uppercase CS No.
+     *
+     * @param  list<string>  $csNos
+     * @return array<string, LtoRecord>
+     */
+    private function findExistingRecordsByCsNos(array $csNos, bool $withRelations = true): array
     {
-        $identity = mb_strtoupper(trim((string) $csNo));
-        if ($identity === '') {
-            return null;
+        $identities = [];
+        foreach ($csNos as $csNo) {
+            $identity = mb_strtoupper(trim((string) $csNo));
+            if ($identity !== '') {
+                $identities[$identity] = $identity;
+            }
+        }
+        if ($identities === []) {
+            return [];
         }
 
-        return LtoRecord::query()
-            ->with([
-                'creator',
-                'updater',
-                'importedClosedBy',
-                'latestAcceptedTransferRequest.assignedTo',
-                'paymentRequests.requestedBy',
-                'paymentRequests.closedBy',
-                'paymentRequests.finishedBy',
-            ])
-            ->whereRaw('UPPER(TRIM(cs_no)) = ?', [$identity])
-            ->first();
+        $relations = [
+            'creator',
+            'updater',
+            'importedClosedBy',
+            'latestAcceptedTransferRequest.assignedTo',
+            'paymentRequests.requestedBy',
+            'paymentRequests.closedBy',
+            'paymentRequests.finishedBy',
+        ];
+
+        $found = [];
+        foreach (array_chunk(array_values($identities), 500) as $chunk) {
+            $query = LtoRecord::query();
+            if ($withRelations) {
+                $query->with($relations);
+            }
+            $records = $query
+                ->whereIn(DB::raw('UPPER(TRIM(cs_no))'), $chunk)
+                ->get();
+            foreach ($records as $record) {
+                $key = mb_strtoupper(trim((string) $record->cs_no));
+                if ($key !== '' && ! isset($found[$key])) {
+                    $found[$key] = $record;
+                }
+            }
+        }
+
+        return $found;
     }
 
     private function buildDuplicateWarning(int $rowNumber, array $values, LtoRecord $existingInDb, ?User $user): array
@@ -399,6 +458,16 @@ class VehicleSpreadsheet
     public function refreshModelReviewData(array $preview): array
     {
         $catalog = app(VehicleFeeCatalog::class);
+        $brands = [];
+        foreach ($preview['rows'] ?? [] as $entry) {
+            $brand = $entry['values']['brand'] ?? null;
+            if (is_string($brand) && $brand !== '') {
+                $brands[$brand] = true;
+            }
+        }
+        if ($brands !== []) {
+            $catalog->preloadBrands(array_keys($brands));
+        }
         foreach ($preview['rows'] as &$entry) {
             $values = $entry['values'] ?? [];
             $originalModel = $entry['original_model'] ?? ($values['model'] ?? null);
@@ -518,15 +587,15 @@ class VehicleSpreadsheet
             return null;
         }
         if ($user->isLTOStaff() || $user->isLTOSupervisor()) {
-            $area = $user->assignedArea();
-            if (! $area) {
+            $accessible = $user->accessibleAreas();
+            if ($accessible === []) {
                 return 'Your account must have a valid assigned area before you can import vehicle records.';
             }
 
             $recordArea = filled($values['region'] ?? null) ? RfpRates::canonicalArea((string) $values['region']) : null;
 
-            return $recordArea === $area
-                ? null : 'AREA REGION must match your assigned area: '.$area.'.';
+            return ($recordArea !== null && in_array($recordArea, $accessible, true))
+                ? null : 'AREA REGION must match your assigned area: '.implode(', ', $accessible).'.';
         }
         if ($user->isDealers()
             && $user->region && ($values['region'] ?? null) !== RfpRates::canonicalArea($user->region)) {
@@ -546,14 +615,14 @@ class VehicleSpreadsheet
             return false;
         }
 
-        $area = $user->assignedArea();
-        if (! $area) {
+        $accessible = $user->accessibleAreas();
+        if ($accessible === []) {
             return true;
         }
 
         $recordArea = filled($record->region) ? RfpRates::canonicalArea((string) $record->region) : null;
 
-        return $recordArea !== $area;
+        return $recordArea === null || ! in_array($recordArea, $accessible, true);
     }
 
     private function existingAccessError(LtoRecord $record, ?User $user): ?string
@@ -573,9 +642,8 @@ class VehicleSpreadsheet
         if (! empty($preview['rejected']) || ! empty($preview['errors'])) {
             throw ValidationException::withMessages(['file' => [...($preview['errors'] ?? []), 'Import failed. Correct every rejected entry in the workbook and upload it again. No rows were saved.']]);
         }
-        $removedRows = is_array($preview['_removed_rows'] ?? null) ? array_unique(array_map('intval', $preview['_removed_rows'])) : [];
-        if (count($rows) === 0 || count($rows) + count($removedRows) < self::MINIMUM_ROWS) {
-            throw ValidationException::withMessages(['file' => 'Minimum 5 importing requests. Upload at least 5 vehicle entries.']);
+        if (count($rows) === 0) {
+            throw ValidationException::withMessages(['file' => 'Upload at least 1 vehicle entry.']);
         }
         $errors = [];
         $rules = $this->importRules();
@@ -585,6 +653,22 @@ class VehicleSpreadsheet
         $unmatchedSkippedRows = [];
         $unmatchedCsNos = [];
         $catalog = app(VehicleFeeCatalog::class);
+        $rowCsNos = [];
+        $rowBrands = [];
+        foreach ($rows as $rowItem) {
+            $cs = VehicleFields::normalizeCsNo($rowItem['values']['cs_no'] ?? null);
+            if ($cs !== null && $cs !== '') {
+                $rowCsNos[] = $cs;
+            }
+            $b = $rowItem['values']['brand'] ?? null;
+            if (is_string($b) && $b !== '') {
+                $rowBrands[$b] = true;
+            }
+        }
+        $existingByCsNo = $this->findExistingRecordsByCsNos($rowCsNos, withRelations: false);
+        if ($rowBrands !== []) {
+            $catalog->preloadBrands(array_keys($rowBrands));
+        }
         foreach ($rows as &$row) {
             if (array_diff_key(VehicleFields::yanaDefinitions(), $row['values'])) {
                 $errors['rows.'.$row['row']] = 'The reviewed entry is missing YANA vehicle columns. Upload the YANA released report again.';
@@ -618,7 +702,7 @@ class VehicleSpreadsheet
             if ($scopeError = $this->scopeError($row['values'], $user)) {
                 $errors['rows.'.$row['row']] = 'Worksheet row '.$row['row'].': '.$scopeError;
             }
-            $existing = LtoRecord::whereRaw('UPPER(TRIM(cs_no)) = ?', [$identity])->first();
+            $existing = $identity !== '' ? ($existingByCsNo[$identity] ?? null) : null;
             if ($skipDuplicates && ! isset($errors['rows.'.$row['row']]) && ($existing || in_array($row['row'], $duplicateRows, true))) {
                 $skippedRows[$row['row']] = true;
 
@@ -782,14 +866,29 @@ class VehicleSpreadsheet
             $sheet = $book->getSheetByName($sheetName) ?? $book->getSheet(0);
             $lastColumn = min(100, Coordinate::columnIndexFromString($sheet->getHighestDataColumn()));
             $lastRow = min(100000, $sheet->getHighestDataRow());
+            $cellCollection = $sheet->getCellCollection();
+            $columnLetters = [];
+            for ($column = 1; $column <= $lastColumn; $column++) {
+                $columnLetters[$column] = Coordinate::stringFromColumnIndex($column);
+            }
             $rows = [];
             for ($row = 1; $row <= $lastRow; $row++) {
                 $values = [];
+                $releaseDateCol = $map['release_date'] ?? null;
+                $balanceCol = $map['outstanding_balance'] ?? null;
                 for ($column = 1; $column <= $lastColumn; $column++) {
-                    $cell = $sheet->getCell([$column, $row]);
+                    $coordinate = $columnLetters[$column].$row;
+                    if (! $cellCollection->has($coordinate)) {
+                        $values[] = '';
+
+                        continue;
+                    }
+                    $cell = $cellCollection->get($coordinate);
+                    $colIdx = $column - 1;
                     // Keep serial dates raw, but respect numeric masks on identifiers.
-                    $values[] = Date::isDateTime($cell) || (isset($map['outstanding_balance']) && $map['outstanding_balance'] === $column - 1)
-                        ? $cell->getCalculatedValue() : $cell->getFormattedValue();
+                    $useRawValue = ($balanceCol !== null && $balanceCol === $colIdx)
+                        || (($releaseDateCol === null || $releaseDateCol === $colIdx) && Date::isDateTime($cell));
+                    $values[] = $useRawValue ? $cell->getCalculatedValue() : $cell->getFormattedValue();
                 }
                 $rows[] = $values;
                 if (! isset($map) && count($candidate = VehicleFields::headingMap($values)) === 12) {

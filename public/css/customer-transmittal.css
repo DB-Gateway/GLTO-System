@@ -1,18 +1,7 @@
-.transmittal-selection-mode { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #475569; }
-.transmittal-selection-mode .form-control { width: auto; min-width: 175px; font-size: 12px; }
-.transmittal-selection-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px; background: #eff6ff; border-block: 1px solid #bfdbfe; font-size: 12px; }
-.transmittal-selection-bar[hidden], [data-transmittal-select][hidden], [data-select-all-transmittals][hidden] { display: none !important; }
-.transmittal-selection-bar > div { flex: 1 1 240px; }
-.transmittal-selection-bar strong { color: #163a60; font-size: 14px; }
-.transmittal-selection-bar p { margin: 4px 0 0; color: #475569; }
-.transmittal-selection-bar label { font-weight: 600; }
-.transmittal-selection-bar label select { margin-top: 4px; font-weight: 400; }
-.transmittal-selection-message { flex-basis: 100%; }
+[data-transmittal-select][hidden], [data-select-all-transmittals][hidden] { display: none !important; }
 .transmittal-selected-vehicles { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 10px 0 0; padding: 0; }
 .transmittal-selected-vehicles:empty { display: none; }
 .transmittal-selected-vehicles li { padding: 4px 8px; border: 1px solid #bfdbfe; border-radius: 4px; background: #fff; color: #334155; }
-.unified-transmittal-action { position: relative; flex-shrink: 0; }
-.unified-transmittal-dropdown { position: relative; display: inline-flex; }
 .bank-transmittal-actions--icon { display: inline-flex; align-items: center; }
 .bank-transmittal-actions--icon > .unified-icon-action { display: grid; place-items: center; width: 26px; height: 23px; padding: 0; box-sizing: border-box; }
 .bank-transmittal-actions--icon > .unified-icon-action:enabled { cursor: pointer; }
@@ -20,84 +9,9 @@
 .bank-transmittal-actions--icon > .unified-icon-action:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
 .bank-transmittal-actions--icon > .bank-transmittal-icon-btn--confirm.is-confirmed-yes { color: #ffffff !important; border-color: #15803d !important; background: #16a34a !important; }
 [data-bank-transmittal-batch-url]:disabled, [data-bank-transmittal-select-all]:disabled { opacity: 0.5; cursor: not-allowed; }
-.unified-linked-requests-wrapper--stacked { flex-direction: column; align-items: flex-start; }
-.unified-linked-requests-wrapper--stacked .unified-chip-link { display: inline-flex; align-items: center; text-decoration: underline; }
-.unified-transmittal-dropdown > .unified-row-dropdown { display: grid; place-items: center; width: 26px; height: 23px; padding: 0; box-sizing: border-box; cursor: pointer; }
-.unified-transmittal-dropdown > .unified-row-dropdown[aria-expanded="true"] { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
-.unified-transmittal-menu {
-    position: fixed;
-    z-index: 1000;
-    min-width: 250px;
-    max-width: 320px;
-    background: #ffffff;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
-    padding: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    box-sizing: border-box;
-}
-.unified-transmittal-menu[hidden] { display: none !important; }
-.unified-transmittal-menu-header {
-    padding: 5px 8px 4px;
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: #64748b;
-    border-bottom: 1px solid #f1f5f9;
-    margin-bottom: 2px;
-}
-.unified-transmittal-menu-item {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 7px 9px;
-    border-radius: 6px;
-    text-decoration: none;
-    color: #1e293b;
-    background: transparent;
-    border: 1px solid transparent;
-    cursor: pointer;
-    text-align: left;
-    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-.unified-transmittal-menu-item:hover,
-.unified-transmittal-menu-item:focus-visible {
-    background: #f0f9ff;
-    border-color: #bae6fd;
-    text-decoration: none;
-    color: #0369a1;
-}
-.unified-transmittal-menu-item.is-disabled {
-    opacity: 0.45;
-    pointer-events: none;
-    cursor: not-allowed;
-}
-.unified-menu-item-title {
-    font-size: 12px;
-    font-weight: 700;
-    line-height: 1.3;
-}
-.unified-menu-item-desc {
-    font-size: 10.5px;
-    color: #64748b;
-    line-height: 1.3;
-}
-.unified-transmittal-menu-item:hover .unified-menu-item-desc {
-    color: #0284c7;
-}
-.unified-transmittal-selection-count { position: absolute; right: 1px; bottom: 1px; z-index: 1; display: inline-flex; align-items: center; justify-content: center; min-width: 10px; height: 11px; padding: 0 2px; box-sizing: border-box; border: 1px solid #bfdbfe; border-radius: 3px; background: #eff6ff; color: #1d4ed8; font-size: 8px; font-weight: 700; line-height: 1; opacity: 0; pointer-events: none; }
-.unified-transmittal-action:hover .unified-transmittal-selection-count, .unified-transmittal-action:focus-visible .unified-transmittal-selection-count, .unified-transmittal-action[data-has-selection="true"] .unified-transmittal-selection-count { opacity: 1; }
-.unified-transmittal-action[data-has-selection="true"] { border-color: #2563eb; color: #1d4ed8; background: #eff6ff; }
-.unified-transmittal-action.is-selection-incompatible { opacity: .45; }
 .transmittal-selected-row > td { background: #eff6ff !important; }
 .transmittal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
 .transmittal-actions h2 { flex: 1; margin: 0; color: #102b46; font-size: 22px; }
-.transmittal-note { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 18px; margin-bottom: 18px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; color: #1e4065; font-size: 13px; }
-.transmittal-note--success { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
 .unified-toolbar--lto .transmittal-lto-filter-grid {
     display: flex;
     flex-wrap: wrap;
@@ -189,6 +103,8 @@
 .transmittal-step-entries .rfp-hint { margin: 4px 0 6px; }
 .transmittal-step-entries .btn { margin-top: 4px; }
 #signedTransmittal .rfp-registration-file { min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; }
+.rfp-registration-grid-container--embedded #signedTransmittal .rfp-registration-vehicle-heading,
+.rfp-registration-grid-container--embedded #signedTransmittal .transmittal-step-container .rfp-registration-file-row { display: none; }
 #signedTransmittal .rfp-doc-filename-text {
     min-width: 0;
     overflow: visible;
@@ -250,7 +166,6 @@
 .transmittal-signed-upload-form .rfp-staged-file-info { position: static; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; flex-wrap: wrap; }
 .transmittal-signed-upload-form .rfp-staged-file-info > span { min-width: 0; }
 .transmittal-create-empty-warning { padding: 12px 16px; margin-top: 14px; border-radius: 8px; background: #fee2e2; border: 1px solid #fca5a5; color: #991b1b; font-size: 13px; font-weight: 600; }
-.transmittal-upload-card { margin-top: 20px; }
 .transmittal-upload { display: flex; align-items: end; flex-wrap: wrap; gap: 14px; padding: 18px; margin: 20px 0; background: #fff; border: 1px solid #dce3eb; border-radius: 10px; }
 .transmittal-upload label { flex: 1; min-width: 220px; color: #334155; font-weight: 600; }
 .transmittal-upload input { display: block; margin-top: 8px; max-width: 100%; }
@@ -271,9 +186,6 @@
 .transmittal-vehicles th { text-align: left; background: #eaf0f6; color: #163a60; }
 .transmittal-vehicles th, .transmittal-vehicles td { border: 1px solid #bdcbd9; padding: 8px; vertical-align: top; overflow-wrap: anywhere; }
 .transmittal-vehicles .vehicle-extra td { padding: 10px 12px; background: #f8fafc; }
-.transmittal-details { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 14px; }
-.transmittal-details span { color: #64748b; }
-.transmittal-details strong { display: block; font-weight: 500; color: #182b40; margin-top: 2px; }
 .transmittal-vehicles .availability { text-align: center; font-weight: 600; }
 .transmittal-signatures { display: flex; gap: 20%; margin-top: auto; padding-top: 60px; break-inside: avoid; page-break-inside: avoid; }
 .transmittal-signatures > div { width: 40%; }
@@ -281,8 +193,8 @@
 .transmittal-signatures p { margin: 6px 0 0; font-size: 12px; }
 .transmittal-signatures small { color: #64748b; }
 .transmittal-footer { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 14px; margin: 24px 0 0; padding-top: 10px; border-top: 1px solid #dce3eb; color: #64748b; font-size: 10px; break-inside: avoid; page-break-inside: avoid; }
-.transmittal-list { width: 100%; border-collapse: collapse; background: white; }
-.transmittal-list th, .transmittal-list td { padding: 15px; border-bottom: 1px solid #e2e8f0; text-align: left; font-size: 13px; }
+.transmittal-footer > div:first-child { flex: 1 1 240px; min-width: 0; }
+.transmittal-footer > .rfp-document-system-notice { flex: 0 1 520px; margin-left: auto; align-self: flex-end; text-align: right; }
 @media print {
     @page customer-transmittal { size: A4 landscape; margin: 10mm; }
     html:has(#transmittal-document-modal),
@@ -324,14 +236,12 @@
     .transmittal-vehicles thead { display: table-header-group; }
     .transmittal-vehicle-group { break-inside: avoid; page-break-inside: avoid; }
     .transmittal-signatures { padding-top: 8mm; break-after: avoid; }
-    .transmittal-details { gap: 5px 10px; }
 }
 @media screen and (max-width: 700px) {
     .transmittal-paper { padding: 18px 12px; }
     .transmittal-letterhead { align-items: start; }
     .transmittal-brand img { width: 150px; }
     .transmittal-actions h2 { flex-basis: 100%; }
-    .transmittal-selection-mode { flex-wrap: wrap; }
 }
 
 /* Dealer Confirm Received by Customer modal */
@@ -472,4 +382,207 @@
     .dealer-receipt-confirm-header,
     .dealer-receipt-confirm-footer { padding: 12px; }
     .dealer-receipt-confirm-switcher { padding: 8px 10px; }
+}
+
+/* CNC Bank Transmittal Receipt Upload modal */
+.bank-transmittal-receipt-modal { z-index: 2500; }
+.bank-transmittal-receipt-modal [hidden] { display: none !important; }
+.bank-transmittal-receipt-modal .bank-transmittal-receipt-modal-card {
+    width: min(760px, 95vw);
+    max-width: 760px;
+    max-height: 92dvh;
+    display: flex;
+    flex-direction: column;
+}
+.bank-transmittal-receipt-modal-header {
+    gap: 16px;
+    flex-shrink: 0;
+    border-bottom: 3px solid var(--red, #c8102e);
+}
+.bank-transmittal-receipt-modal-heading { min-width: 0; }
+.bank-transmittal-receipt-modal-subtitle {
+    margin: 4px 0 0;
+    color: #cbd5e1;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.bank-transmittal-receipt-modal-body {
+    padding: 20px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    background: #f8fafc;
+}
+.bank-receipt-upload-card {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.bank-receipt-upload-card.is-dragging {
+    outline: 2px dashed #15803d;
+    outline-offset: -2px;
+    background: #f0fdf4;
+}
+.bank-receipt-upload-card-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+}
+.bank-receipt-upload-card-heading h4 {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #0f172a;
+}
+.bank-receipt-upload-card-meta {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: #64748b;
+}
+.bank-receipt-required-badge {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: #fef3c7;
+    color: #92400e;
+}
+.bank-receipt-required-badge.is-uploaded {
+    background: #dcfce7;
+    color: #166534;
+}
+.bank-receipt-saved-info {
+    margin: 0;
+    background: #fcfffd;
+    border: 1px solid #cbded1;
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+.bank-receipt-saved-info .rfp-registration-file-row {
+    margin-bottom: 0;
+}
+.bank-receipt-saved-info .lto-doc-preview-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    text-decoration: none;
+    cursor: pointer;
+}
+.bank-receipt-saved-info .lto-doc-preview-trigger:hover .rfp-doc-filename-text {
+    color: #0369a1;
+    text-decoration: underline;
+}
+.bank-receipt-drop-zone {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 28px 18px;
+    border: 1.5px dashed #cbd5e1;
+    border-radius: 10px;
+    background: #f8fafc;
+    color: #475569;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .15s ease, background .15s ease;
+}
+.bank-receipt-drop-zone:hover:not(.has-document) {
+    border-color: #64748b;
+    background: #f1f5f9;
+}
+.bank-receipt-drop-zone.has-document {
+    cursor: default;
+    border-style: solid;
+    border-color: #cbd5e1;
+    background: #f1f5f9;
+    color: #64748b;
+}
+.bank-receipt-drop-zone strong {
+    font-size: 13px;
+    color: #334155;
+}
+.bank-receipt-drop-zone span {
+    font-size: 12px;
+    color: #64748b;
+}
+.bank-receipt-drop-meta {
+    font-size: 11px !important;
+    color: #94a3b8 !important;
+}
+.bank-receipt-file-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+}
+.bank-receipt-file-input:disabled {
+    cursor: default;
+}
+.bank-transmittal-receipt-modal [data-bank-receipt-modal-status]:not(:empty) {
+    margin-top: 8px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    color: #166534;
+    font-weight: 600;
+}
+.bank-transmittal-receipt-modal [data-bank-receipt-modal-status].rfp-registration-drop-error:not(:empty) {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #b91c1c;
+}
+.bank-receipt-modal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 10px;
+}
+.bank-receipt-modal-actions .btn:disabled,
+.bank-receipt-modal-actions .btn:disabled:hover,
+.bank-receipt-modal-actions .btn[disabled],
+.bank-receipt-modal-actions .btn[disabled]:hover {
+    background: #e2e8f0;
+    background-image: none;
+    border-color: #cbd5e1;
+    color: #64748b;
+    box-shadow: none;
+    cursor: not-allowed;
+}
+@media screen and (max-width: 700px) {
+    .bank-transmittal-receipt-modal { padding: 8px; }
+    .bank-transmittal-receipt-modal .bank-transmittal-receipt-modal-card { width: 100%; }
+    .bank-transmittal-receipt-modal-body { padding: 14px; }
+    .bank-receipt-confirm-switcher { padding: 8px 10px; }
+}
+.rfp-request-summary.transmittal-request-summary dl {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.rfp-request-summary.transmittal-request-summary .transmittal-summary-routing {
+    margin: 8px 0 0;
+}
+.transmittal-paper .transmittal-signature-input {
+    text-align: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: #182b40;
 }

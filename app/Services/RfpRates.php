@@ -9,18 +9,17 @@ use App\Models\FeePayee;
 use App\Models\LtoRecord;
 use App\Models\ModelFeeReference;
 use App\Models\ScopedFeeRate;
-use App\Support\VehicleBranches;
+use App\Support\SchemaCache;
 use App\Support\VehicleBrands;
 use Illuminate\Container\Container;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use WeakMap;
 
 class RfpRates
 {
-    public const SOURCE_NOTE = 'Vehicle LTO and convenience fees: Frebies Costing (All Brands) 2026 (lto).xlsx. PNP and MISC use area, brand and branch presets. Service fees are entered by LTO Staff or Supervisors when preparing a registration request.';
+    public const SOURCE_NOTE = 'Vehicle LTO and convenience fees: Frebies Costing (All Brands) 2026 (lto).xlsx. PNP and MISC use area, brand and branch presets. Service fees are entered by LTO Staff or Supervisors when creating a registration request.';
 
     public const FEE_FIELDS = ['lto_fee', 'pnp_fee', 'misc_fee', 'pnp_sop', 'lto_sop', 'convenience_fee', 'service_fee'];
 
@@ -38,11 +37,6 @@ class RfpRates
     public static function flushCache(): void
     {
         self::$cache = null;
-    }
-
-    public static function isSyncingModelRefs(): bool
-    {
-        return self::$syncingModelRefs;
     }
 
     public static function invalidateModelFeeSyncCache(): void
@@ -98,7 +92,7 @@ class RfpRates
             return $store['tables'][$cacheKey];
         }
 
-        return $store['tables'][$cacheKey] = $conn->getSchemaBuilder()->hasTable($table);
+        return $store['tables'][$cacheKey] = SchemaCache::hasTable($table, $conn->getName());
     }
 
     private static function hasTable(string $table): bool
@@ -737,6 +731,10 @@ class RfpRates
 
     public static function brandCode(string $brand): string
     {
+        if (preg_match('/OMODA|JAECOO|^OJ$/i', trim($brand))) {
+            return 'OJ';
+        }
+
         return ucfirst(strtolower(substr(trim($brand), 0, 3)));
     }
 

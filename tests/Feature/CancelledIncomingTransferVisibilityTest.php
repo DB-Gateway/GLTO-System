@@ -46,7 +46,7 @@ class CancelledIncomingTransferVisibilityTest extends TestCase
         $incomingVehicle = $this->makeVehicle($ncrStaff, 'NCR', 'CS-NCR-PENDING-01');
         $incomingTransfer = $this->makeTransfer($incomingVehicle, $ncrStaff, 'SOUTH LUZON', AreaTransferRequest::STATUS_AWAITING_APPROVAL);
 
-        // 3. SOUTH LUZON -> NCR cancelled outgoing transfer (origin region should still see & count it)
+        // 3. SOUTH LUZON -> NCR cancelled outgoing transfer remains visible in origin history.
         $slOutgoingVehicle = $this->makeVehicle($slStaff, 'SOUTH LUZON', 'CS-SL-OUT-CANCEL');
         $slOutgoingCancelled = $this->makeTransfer($slOutgoingVehicle, $slStaff, 'NCR', AreaTransferRequest::STATUS_CANCELLED);
 
@@ -92,16 +92,16 @@ class CancelledIncomingTransferVisibilityTest extends TestCase
             $this->assertNotContains((string) $aliasCancelledTransfer->id, $exportedIds);
             $this->assertContains((string) $slOutgoingCancelled->id, $exportedIds);
 
-            // Dashboard "Registration Transfers" card excludes cancelled incoming transfers
+            // The dashboard counts pending requests in each direction.
             $dashboard = $this->actingAs($slUser)->get(route('dashboard'))
                 ->assertOk()
                 ->assertViewHas('transferInCount', 1)
-                ->assertViewHas('transferOutCount', 1);
+                ->assertViewHas('transferOutCount', 0);
 
-            $this->assertRegistrationTransfersCardCounts($dashboard->getContent(), expectedOut: 1, expectedIn: 1);
+            $this->assertRegistrationTransfersCardCounts($dashboard->getContent(), expectedOut: 0, expectedIn: 1);
         }
 
-        // Origin region (NCR) still sees and counts its own cancelled outgoing transfers,
+        // Origin region (NCR) still sees its own cancelled outgoing transfers in history,
         // and does NOT see South Luzon's cancelled outgoing transfer destined for NCR.
         foreach ([$ncrSupervisor, $ncrStaff] as $ncrUser) {
             $this->actingAs($ncrUser)->get(route('transfers.index', ['transfer_type' => 'out', 'status' => 'canceled']))
@@ -115,10 +115,10 @@ class CancelledIncomingTransferVisibilityTest extends TestCase
 
             $ncrDashboard = $this->actingAs($ncrUser)->get(route('dashboard'))
                 ->assertOk()
-                ->assertViewHas('transferOutCount', 3)
+                ->assertViewHas('transferOutCount', 1)
                 ->assertViewHas('transferInCount', 0);
 
-            $this->assertRegistrationTransfersCardCounts($ncrDashboard->getContent(), expectedOut: 3, expectedIn: 0);
+            $this->assertRegistrationTransfersCardCounts($ncrDashboard->getContent(), expectedOut: 1, expectedIn: 0);
         }
 
         // IT Admin still sees cancelled transfers in default/canceled view, but not under Transfer In
@@ -129,6 +129,9 @@ class CancelledIncomingTransferVisibilityTest extends TestCase
             ->assertOk()
             ->assertSee('CS-NCR-CANCEL-01')
             ->assertSee('CS-SL-OUT-CANCEL');
+        $this->get(route('dashboard'))->assertOk()
+            ->assertViewHas('transferOutCount', 1)
+            ->assertViewHas('transferInCount', 1);
     }
 
     public function test_cancelled_earlier_attempt_is_hidden_from_destination_timeline_and_undo_redirects_safely(): void

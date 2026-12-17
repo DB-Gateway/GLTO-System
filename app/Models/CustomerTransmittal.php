@@ -6,10 +6,15 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class CustomerTransmittal extends Model
 {
+    public const STATUS_PENDING = 'Pending';
+
+    public const STATUS_TRANSMITTED = 'Transmitted';
+
     public const TYPE_CASH = 'cash';
 
     public const TYPE_FINANCING = 'financing';
@@ -19,6 +24,8 @@ class CustomerTransmittal extends Model
     public const TYPE_ORIGINAL_CR = 'original_cr';
 
     public const TYPE_OR_CR = 'or_cr';
+
+    public const TYPE_TRANSFERRED = 'transferred';
 
     public const DOCUMENT_LABELS = [
         'or' => 'OR',
@@ -33,16 +40,27 @@ class CustomerTransmittal extends Model
         self::TYPE_OR_CR => 'OR/CR',
         self::TYPE_PHYSICAL_PLATE => 'TRANSMITTAL - Physical Plate',
         self::TYPE_ORIGINAL_CR => 'Original CR',
+        self::TYPE_TRANSFERRED => 'Other LTO Dept.',
     ];
 
     protected $fillable = [
         'type', 'status', 'prepared_by', 'prepared_by_name', 'received_by', 'records_count', 'vehicles', 'document_plan',
         'disk', 'path', 'original_name', 'mime_type', 'size', 'uploaded_by', 'transmitted_at',
+        'bank_receipt_disk', 'bank_receipt_path', 'bank_receipt_original_name', 'bank_receipt_mime_type',
+        'bank_receipt_size', 'bank_receipt_uploaded_by', 'bank_receipt_uploaded_at',
     ];
 
     protected function casts(): array
     {
-        return ['vehicles' => 'array', 'document_plan' => 'array', 'records_count' => 'integer', 'size' => 'integer', 'transmitted_at' => 'datetime'];
+        return [
+            'vehicles' => 'array',
+            'document_plan' => 'array',
+            'records_count' => 'integer',
+            'size' => 'integer',
+            'transmitted_at' => 'datetime',
+            'bank_receipt_size' => 'integer',
+            'bank_receipt_uploaded_at' => 'datetime',
+        ];
     }
 
     public function records(): HasMany
@@ -65,6 +83,16 @@ class CustomerTransmittal extends Model
         return $this->hasMany(LtoRecord::class, 'original_cr_transmittal_id');
     }
 
+    public function transferredRecords(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            LtoRecord::class,
+            'transferred_transmittal_records',
+            'customer_transmittal_id',
+            'lto_record_id'
+        )->withPivot('area_transfer_request_id');
+    }
+
     public static function recordLinks(): array
     {
         return [
@@ -72,6 +100,7 @@ class CustomerTransmittal extends Model
             'orCrRecords' => 'or_cr_transmittal_id',
             'plateRecords' => 'physical_plate_transmittal_id',
             'originalCrRecords' => 'original_cr_transmittal_id',
+            'transferredRecords' => 'transferred_transmittal_id',
         ];
     }
 
@@ -81,18 +110,46 @@ class CustomerTransmittal extends Model
             self::TYPE_OR_CR => 'orCrRecords',
             self::TYPE_PHYSICAL_PLATE => 'plateRecords',
             self::TYPE_ORIGINAL_CR => 'originalCrRecords',
+            self::TYPE_TRANSFERRED => 'transferredRecords',
             default => 'records',
         };
     }
 
-    public function linkedRecordsQuery(): HasMany
+    public function linkedRecordsQuery(): HasMany|BelongsToMany|Builder
     {
+        if ($this->isMixedFollowUp()) {
+            return LtoRecord::query()->where(function (Builder $query) {
+                $query->where('lto_records.or_cr_transmittal_id', $this->id)
+                    ->orWhere('lto_records.physical_plate_transmittal_id', $this->id)
+                    ->orWhere('lto_records.original_cr_transmittal_id', $this->id);
+            });
+        }
+
         return $this->{$this->recordLink()}();
     }
 
     /** @return Collection<int, LtoRecord> */
     public function linkedRecords(): Collection
     {
+        if ($this->isMixedFollowUp()) {
+            if ($this->relationLoaded('orCrRecords')
+                && $this->relationLoaded('plateRecords')
+                && $this->relationLoaded('originalCrRecords')) {
+                return new Collection(
+                    collect()
+                        ->merge($this->orCrRecords)
+                        ->merge($this->plateRecords)
+                        ->merge($this->originalCrRecords)
+                        ->unique('id')
+                        ->sortBy('id')
+                        ->values()
+                        ->all()
+                );
+            }
+
+            return $this->linkedRecordsQuery()->orderBy('lto_records.id')->get();
+        }
+
         return $this->{$this->recordLink()};
     }
 
@@ -103,7 +160,7 @@ class CustomerTransmittal extends Model
         }
 
         if ($this->isPhysicalPlate() && $this->linkedRecords()->contains(fn (LtoRecord $record) => ! $record->step1TransmittalConfirmed())) {
-            return $this->isCncDestination() ? 'CNC must confirm Bank Transmittal for Step 1.' : 'Dealer must save the received items for Step 1.';
+            return $this->isCncDestination() ? 'CNC must confirm Bank/Company Transmittal for Step 1.' : 'Dealer must save the received items for Step 1.';
         }
 
         return null;
@@ -142,9 +199,19 @@ class CustomerTransmittal extends Model
         return $this->type === self::TYPE_OR_CR;
     }
 
+    public function isTransferred(): bool
+    {
+        return $this->type === self::TYPE_TRANSFERRED;
+    }
+
     public function isDocumentScoped(): bool
     {
         return $this->document_plan !== null;
+    }
+
+    public function isMixedFollowUp(): bool
+    {
+        return $this->isDocumentScoped() && ! empty($this->document_plan['mixed_follow_up']);
     }
 
     public function stepNumber(): int
@@ -183,11 +250,27 @@ class CustomerTransmittal extends Model
         return in_array($document, $this->documentsForRecord($record), true);
     }
 
+    /** True when an Other LTO Dept. form covers the given document for this record (including Original CR for CNC on financing vehicles). */
+    public function coversTransferredDocument(string $document, LtoRecord $record): bool
+    {
+        if ($this->includesDocumentFor($document, $record)) {
+            return true;
+        }
+
+        if ($document === 'original_cr' && $this->isTransferred()) {
+            $snapshot = $this->vehicleSnapshot($record->id);
+
+            return filter_var($snapshot['original_cr_for_cnc'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return false;
+    }
+
     public function scopeWithPlannedOriginalCr(Builder $query, bool $signed = false): Builder
     {
         $query->whereJsonContains('customer_transmittals.document_plan->documents', 'original_cr');
         if ($signed) {
-            $query->where('customer_transmittals.status', 'Transmitted')->whereNotNull('customer_transmittals.transmitted_at')
+            $query->where('customer_transmittals.status', self::STATUS_TRANSMITTED)->whereNotNull('customer_transmittals.transmitted_at')
                 ->whereNotNull('customer_transmittals.path')->where('customer_transmittals.path', '!=', '');
         }
 
@@ -201,17 +284,22 @@ class CustomerTransmittal extends Model
             self::TYPE_OR_CR => 'OR/CR',
             self::TYPE_PHYSICAL_PLATE => 'Physical Plate',
             self::TYPE_ORIGINAL_CR => 'Original CR',
+            self::TYPE_TRANSFERRED => self::TYPES[self::TYPE_TRANSFERRED],
             default => 'Cash',
         };
     }
 
     public function vehicleHasPhysicalPlate(int $recordId): ?bool
     {
+        $vehicle = $this->vehicleSnapshot($recordId);
+
         if ($this->isDocumentScoped()) {
+            if (isset($vehicle['transmitted_documents']) && is_array($vehicle['transmitted_documents'])) {
+                return in_array('physical_plate', $vehicle['transmitted_documents'], true);
+            }
+
             return $this->includesDocument('physical_plate');
         }
-
-        $vehicle = $this->vehicleSnapshot($recordId);
 
         return array_key_exists('has_physical_plate', $vehicle)
             ? filter_var($vehicle['has_physical_plate'], FILTER_VALIDATE_BOOLEAN)
@@ -304,6 +392,10 @@ class CustomerTransmittal extends Model
     /** True when a primary (Cash/Financing) transmittal contains at least one vehicle without a physical plate. */
     public function isPartial(): bool
     {
+        if ($this->isTransferred()) {
+            return false;
+        }
+
         if ($this->isDocumentScoped()) {
             return $this->stepNumber() === 1 && count($this->document_plan['documents']) < count(self::DOCUMENT_LABELS);
         }
@@ -349,24 +441,36 @@ class CustomerTransmittal extends Model
         return $this->belongsTo(User::class, 'uploaded_by');
     }
 
+    public function bankReceiptUploadedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'bank_receipt_uploaded_by');
+    }
+
+    public function hasBankReceipt(): bool
+    {
+        return filled($this->bank_receipt_path) && $this->bank_receipt_uploaded_at !== null;
+    }
+
     public static function headerFor(string $type, bool $isPartial = false, ?string $destinationType = null): string
     {
         $normalized = strtolower(trim($type));
         if ($normalized === self::TYPE_PHYSICAL_PLATE) {
-            $target = in_array(strtolower(trim((string) $destinationType)), [self::TYPE_FINANCING, 'cnc'], true) ? 'CNC' : 'Dealer';
+            $target = in_array(strtolower(trim((string) $destinationType)), [self::TYPE_FINANCING, 'cnc', 'c&c'], true) ? 'C&C' : 'Dealer';
 
-            return "TRANSMITTAL OR/CR & Plate - {$target}";
+            return "Transmittal to {$target}";
         }
 
-        $target = in_array($normalized, [self::TYPE_FINANCING, 'cnc'], true) ? 'CNC' : 'Dealer';
+        $target = in_array($normalized, [self::TYPE_FINANCING, 'cnc', 'c&c', self::TYPE_ORIGINAL_CR], true) ? 'C&C' : 'Dealer';
 
-        return $isPartial
-            ? "Transmittal OR/CR - {$target}"
-            : "Transmittal OR/CR & Plate - {$target}";
+        return "Transmittal to {$target}";
     }
 
     public function header(): string
     {
+        if ($this->isTransferred()) {
+            return $this->typeLabel().' - '.$this->document_plan['from_area'].' to '.$this->document_plan['to_area'];
+        }
+
         if ($this->isDocumentScoped()) {
             return self::documentHeader($this->document_plan['documents'], $this->destinationType());
         }
@@ -380,10 +484,9 @@ class CustomerTransmittal extends Model
 
     public static function documentHeader(array $documents, string $destinationType): string
     {
-        $labels = array_intersect_key(self::DOCUMENT_LABELS, array_flip($documents));
-        $destination = $destinationType === self::TYPE_FINANCING ? 'CNC' : 'Dealer';
+        $destination = in_array(strtolower(trim($destinationType)), [self::TYPE_FINANCING, 'cnc', 'c&c'], true) ? 'C&C' : 'Dealer';
 
-        return 'Transmittal '.implode(' + ', $labels).' - '.$destination;
+        return "Transmittal to {$destination}";
     }
 
     /** Follow-up forms keep the destination selected on the original OR/CR form. */
@@ -432,33 +535,24 @@ class CustomerTransmittal extends Model
         return $this->destinationType() === self::TYPE_FINANCING;
     }
 
-    public function referencePrefix(): string
+    public function destinationLabel(): string
     {
-        return $this->isCncDestination() ? 'CNT' : 'DLT';
-    }
-
-    public function classificationLabel(): string
-    {
-        return $this->isCncDestination() ? 'CNC Transmittal' : 'Dealer Transmittal';
-    }
-
-    public function chipPillLabel(): string
-    {
-        $target = $this->isCncDestination() ? 'CNC' : 'DEALER';
-
-        return match ($this->type) {
-            self::TYPE_OR_CR => "{$target} OR/CR",
-            self::TYPE_PHYSICAL_PLATE => "{$target} PLATE",
-            self::TYPE_ORIGINAL_CR => "{$target} CR",
-            default => $target,
+        return match (true) {
+            $this->isTransferred() => filled($this->document_plan['to_area'] ?? null)
+                ? $this->document_plan['to_area'].' LTO'
+                : 'Origin LTO',
+            $this->isCncDestination() => 'CNC',
+            default => 'Dealer',
         };
     }
 
-    public function chipClass(): string
+    public function referencePrefix(): string
     {
-        return $this->isCncDestination()
-            ? 'unified-chip--cnc-transmittal'
-            : 'unified-chip--dealer-transmittal';
+        if ($this->isTransferred()) {
+            return 'TRT';
+        }
+
+        return $this->isCncDestination() ? 'CNT' : 'DLT';
     }
 
     public function reference(): string
@@ -468,7 +562,7 @@ class CustomerTransmittal extends Model
 
     public static function applyReferenceSearch(Builder $query, string $search): bool
     {
-        if (! preg_match('/^(?:(CNT|DLT|CT)-)?0*(\d+)$/i', trim($search), $match)) {
+        if (! preg_match('/^(?:(CNT|DLT|TRT|CT)-)?0*(\d+)$/i', trim($search), $match)) {
             return false;
         }
 
@@ -478,7 +572,9 @@ class CustomerTransmittal extends Model
         $query->orWhere(function (Builder $ref) use ($prefix, $id) {
             $ref->where('customer_transmittals.id', $id);
 
-            if ($prefix === 'CNT') {
+            if ($prefix === 'TRT') {
+                $ref->where('customer_transmittals.type', self::TYPE_TRANSFERRED);
+            } elseif ($prefix === 'CNT') {
                 $ref->where(function (Builder $cnc) {
                     $cnc->where('customer_transmittals.type', self::TYPE_FINANCING)
                         ->orWhere(fn (Builder $originalCr) => $originalCr
@@ -517,7 +613,7 @@ class CustomerTransmittal extends Model
 
     public function isTransmitted(): bool
     {
-        return $this->status === 'Transmitted' && $this->transmitted_at !== null && filled($this->path);
+        return $this->status === self::STATUS_TRANSMITTED && $this->transmitted_at !== null && filled($this->path);
     }
 
     /** Overall delivery status, including follow-up physical plate transmittals and Dealer/CNC completion. */
@@ -534,9 +630,18 @@ class CustomerTransmittal extends Model
             return \App\Services\LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO;
         }
 
+        if ($this->isTransferred()) {
+            return 'Transmitted';
+        }
+
         if ($user?->isCNC()) {
-            return $records->every(fn (LtoRecord $record) => $record->hasBankTransmittalCompleted() || $record->hasCompletedTransmittal())
-                ? 'Transmitted' : \App\Services\LtoRequestWorkflow::PENDING_TRANSMITTAL_CNC;
+            if ($records->every(fn (LtoRecord $record) => $record->hasCompletedTransmittal($user))) {
+                return 'Transmitted';
+            }
+
+            return $records->contains(fn (LtoRecord $record) => $record->hasOriginalCrTransmittedToCnc() && ! $record->hasBankTransmittalCompleted())
+                ? \App\Services\LtoRequestWorkflow::PENDING_TRANSMITTAL_CNC
+                : \App\Services\LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO;
         }
 
         if ($records->every(fn (LtoRecord $record) => $record->hasCompletedTransmittal($user))) {

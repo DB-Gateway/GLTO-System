@@ -61,7 +61,7 @@ class RegionalDealerAccountsSeeder extends Seeder
                 $email = 'dealer.'.$slug.'@glps.gateway.com';
                 $names = VehicleBranches::namesFor($branch['branch']);
 
-                $dealer = User::where('role', User::ROLE_DEALERS)
+                $dealer = User::whereIn('role', User::dealerRoles())
                     ->where(function ($query) use ($username, $email, $names) {
                         $query->where('username', $username)
                             ->orWhere('email', $email)
@@ -83,6 +83,7 @@ class RegionalDealerAccountsSeeder extends Seeder
                 $dealer->brand = $branch['brand'];
                 $dealer->branch = $branch['branch'];
                 $dealer->region = $branch['region'];
+                $dealer->accessible_areas = [$branch['region']];
                 $dealer->status = 'active';
                 $dealer->must_change_password = false;
                 $dealer->save();
@@ -100,7 +101,7 @@ class RegionalDealerAccountsSeeder extends Seeder
 
             // Remove regional (Palawan, Negros, NCR, etc.) and obsolete non-roster dealer accounts
             // when they hold no historical references; otherwise retire them and revoke sessions.
-            $obsoleteDealers = User::where('role', User::ROLE_DEALERS)
+            $obsoleteDealers = User::whereIn('role', User::dealerRoles())
                 ->whereNotIn('id', $activeUserIds)
                 ->get();
 
@@ -136,11 +137,10 @@ class RegionalDealerAccountsSeeder extends Seeder
 
     public static function notificationScope(User $user): string
     {
-        $area = $user->isCNC() ? $user->cncGroup() : RfpRates::canonicalArea((string) $user->region);
-        if (! $user->isCNC() && ! in_array($area, User::REGIONS, true)) {
-            $area = null;
-        }
+        $areaKey = $user->usesAreaCheckboxes()
+            ? implode(',', $user->accessibleAreas())
+            : $user->assignedArea();
 
-        return hash('sha256', json_encode([$user->role, $area, $user->brand, $user->branch], JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode([$user->roleLabel(), $areaKey, $user->brand, $user->branch], JSON_THROW_ON_ERROR));
     }
 }

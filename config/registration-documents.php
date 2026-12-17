@@ -41,5 +41,5 @@ return [
     'header_wordmark' => 'images/no-bg-gateway-logo-black.png',
     'logo' => 'images/gateway-logo.png',
     'watermark' => 'images/no-bg-gateway-logo-black.png',
-    'footer_notice' => 'This document has been electronically generated and verified through the Gateway New Vehicle Registration System.',
+    'footer_notice' => '',
 ];

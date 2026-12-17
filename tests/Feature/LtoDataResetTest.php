@@ -297,6 +297,79 @@ class LtoDataResetTest extends TestCase
         Storage::disk('registration_documents')->assertExists($importedPath);
     }
 
+    public function test_payment_request_reset_also_resets_series_sequences_and_clears_orphaned_vehicle_series_codes(): void
+    {
+        $admin = $this->administrator();
+        $this->createLtoData($admin);
+        $record = LtoRecord::query()->firstOrFail();
+        $rfp = PaymentRequest::query()->firstOrFail();
+        $rfp->update([
+            'rfp_number' => 'RFP-2026-12-0004',
+            'request_series_code' => 'HON NCR 12 004 26',
+        ]);
+        $record->update(['request_series_code' => 'HON NCR 12 004 26']);
+        DB::table('payment_request_sequences')->insert([
+            ['scope' => 'number:2026-12', 'value' => 4],
+            ['scope' => 'series:HON:NCR:2026-12', 'value' => 4],
+        ]);
+
+        $this->actingAs($admin)->delete(route('admin.lto-data-reset.destroy'), [
+            ...$this->confirmation(),
+            'reset_targets' => [ResetLtoData::TARGET_PAYMENT_REQUESTS],
+        ])->assertRedirect(route('admin.lto-data-reset.index'))->assertSessionHas('success');
+
+        $this->assertDatabaseEmpty('payment_requests');
+        $this->assertDatabaseEmpty('payment_request_sequences');
+        $this->assertNull($record->fresh()->request_series_code);
+        $this->assertSame('RFP-2026-12-0001', RfpSeries::number('2026-12-10', reserve: false));
+        $this->assertSame('Hon NCR 12 001 26', RfpSeries::code('HONDA', 'NCR', '2026-12-10', reserve: false));
+        $newRfp = PaymentRequest::create([
+            'rfp_number' => RfpSeries::number('2026-12-10'),
+            'request_series_code' => RfpSeries::reserveCode(null, 'HONDA', 'NCR', '2026-12-10'),
+        ]);
+        $this->assertSame(1, $newRfp->id);
+        $this->assertSame('RFP-2026-12-0001', $newRfp->rfp_number);
+        $this->assertSame('Hon NCR 12 001 26', $newRfp->request_series_code);
+    }
+
+    public function test_records_and_transfer_resets_also_reset_unused_series_sequences(): void
+    {
+        $admin = $this->administrator();
+        $this->createLtoData($admin);
+        $record = LtoRecord::query()->firstOrFail();
+        $rfp = PaymentRequest::query()->firstOrFail();
+        $rfp->update([
+            'rfp_number' => 'RFP-2026-12-0002',
+            'request_series_code' => 'Mit NCR 12 002 26',
+        ]);
+        AreaTransferRequest::create([
+            'lto_record_id' => $record->id,
+            'payment_request_id' => $rfp->id,
+            'from_area' => 'NCR',
+            'to_area' => 'CEBU',
+            'request_series_code' => 'Hon CEB 12 003 26',
+            'status' => AreaTransferRequest::STATUS_AWAITING_APPROVAL,
+            'requested_by' => $admin->id,
+        ]);
+        DB::table('payment_request_sequences')->insert([
+            ['scope' => 'number:2026-12', 'value' => 9],
+            ['scope' => 'series:MIT:NCR:2026-12', 'value' => 9],
+            ['scope' => 'series:HON:CEB:2026-12', 'value' => 3],
+        ]);
+
+        $this->actingAs($admin)->delete(route('admin.lto-data-reset.destroy'), [
+            ...$this->confirmation(),
+            'reset_targets' => [ResetLtoData::TARGET_TRANSFER_HISTORY],
+        ])->assertRedirect(route('admin.lto-data-reset.index'))->assertSessionHas('success');
+
+        $this->assertDatabaseEmpty('area_transfer_requests');
+        $this->assertDatabaseEmpty('payment_request_sequences');
+        // Unused CEBU series restarts at 001, while retained MIT NCR RFP still protects 002 -> next 003.
+        $this->assertSame('Hon CEB 12 001 26', RfpSeries::code('HONDA', 'CEBU', '2026-12-10', reserve: false));
+        $this->assertSame('Mit NCR 12 003 26', RfpSeries::code('MITSUBISHI', 'NCR', '2026-12-10', reserve: false));
+        $this->assertSame('RFP-2026-12-0003', RfpSeries::number('2026-12-10', reserve: false));
+    }
+
     public function test_all_data_cannot_be_combined_with_a_specific_reset_target(): void
     {
         $admin = $this->administrator();

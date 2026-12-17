@@ -128,11 +128,7 @@
         const stage = syncDocumentOptions(checkedBoxes);
         if (!stage) return;
 
-        const documents = stage.isCnc ? ['Original CR'] : ['OR', 'CR Copy'];
-        if (!stage.isCnc && stage.includesOriginalCr) documents.push('Original CR');
-        if (!stage.isCnc && stage.includesPhysicalPlate) documents.push('Physical Plate');
-
-        const header = `Transmittal ${documents.join(' + ')} - ${stage.destination}`;
+        const header = stage.isCnc ? 'Transmittal to C&C' : 'Transmittal to Dealer';
         const type = stage.isCnc ? 'original_cr' : 'cash';
         if (hiddenTypeInput) hiddenTypeInput.value = type;
         if (headerDisplayInput) headerDisplayInput.value = header;
@@ -165,9 +161,21 @@
         const received = (receivedInput?.value || '').trim();
 
         if (summaryPrepared) summaryPrepared.textContent = prepared || 'Unassigned';
-        if (paperPrepared) paperPrepared.textContent = prepared;
+        if (paperPrepared) {
+            if (paperPrepared.tagName === 'INPUT') {
+                if (paperPrepared.value !== (preparedInput?.value || '')) paperPrepared.value = preparedInput?.value || '';
+            } else {
+                paperPrepared.textContent = prepared;
+            }
+        }
         if (summaryReceived) summaryReceived.textContent = received || 'For signature upon release';
-        if (paperReceived) paperReceived.textContent = received;
+        if (paperReceived) {
+            if (paperReceived.tagName === 'INPUT') {
+                if (paperReceived.value !== (receivedInput?.value || '')) paperReceived.value = receivedInput?.value || '';
+            } else {
+                paperReceived.textContent = received;
+            }
+        }
 
         const checkedBoxes = unitCheckboxes.filter(box => box.checked);
         const checkedIds = new Set(checkedBoxes.map(box => String(box.value)));
@@ -184,7 +192,10 @@
         });
 
         const count = checkedIds.size;
-        if (summaryCount) summaryCount.textContent = `${count} ${count === 1 ? 'vehicle' : 'vehicles'}`;
+        const countText = `${count} ${count === 1 ? 'vehicle' : 'vehicles'}`;
+        if (summaryCount) summaryCount.textContent = countText;
+        const countInput = document.getElementById('transmittalVehiclesCountDisplay');
+        if (countInput) countInput.value = countText;
         if (paperCount) paperCount.textContent = String(count);
         if (submitButton) submitButton.disabled = count === 0;
         if (emptyWarning) emptyWarning.hidden = count > 0;
@@ -311,9 +322,7 @@
                     el.hidden = isCnc;
                 });
 
-                const newHeader = isCnc
-                    ? (isPartial ? 'Transmittal OR/CR - CNC' : 'Transmittal OR/CR & Plate - CNC')
-                    : (isPartial ? 'Transmittal OR/CR - Dealer' : 'Transmittal OR/CR & Plate - Dealer');
+                const newHeader = isCnc ? 'Transmittal to C&C' : 'Transmittal to Dealer';
 
                 if (headerDisplayInput) headerDisplayInput.value = newHeader;
                 if (modeBadge) modeBadge.textContent = newHeader;
@@ -342,6 +351,18 @@
 
     preparedInput?.addEventListener('input', sync);
     receivedInput?.addEventListener('input', sync);
+    if (paperPrepared?.tagName === 'INPUT') {
+        paperPrepared.addEventListener('input', () => {
+            if (preparedInput) preparedInput.value = paperPrepared.value;
+            sync();
+        });
+    }
+    if (paperReceived?.tagName === 'INPUT') {
+        paperReceived.addEventListener('input', () => {
+            if (receivedInput) receivedInput.value = paperReceived.value;
+            sync();
+        });
+    }
     unitCheckboxes.forEach(box => box.addEventListener('change', sync));
 
     form.addEventListener('submit', event => {

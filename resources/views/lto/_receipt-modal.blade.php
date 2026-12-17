@@ -13,6 +13,12 @@
                 <button type="button" class="modal-close" data-receipt-close aria-label="Close receipt preview">&times;</button>
             </div>
             <div class="modal-body vehicle-receipt-body">
+                <div class="vehicle-receipt-loading" data-receipt-loading hidden role="status" aria-live="polite">
+                    <div class="vehicle-receipt-loading-card">
+                        <span class="vehicle-receipt-loading-spinner" aria-hidden="true"></span>
+                        <span data-receipt-loading-text>Generating PDF receipt...</span>
+                    </div>
+                </div>
                 <iframe data-receipt-frame name="vehicle-receipt-preview" title="Gateway registration receipt" tabindex="0"></iframe>
             </div>
             <div class="modal-footer vehicle-receipt-footer">

@@ -15,7 +15,7 @@
                         <label for="timelineAreaFilter">Area</label>
                         <select id="timelineAreaFilter" name="timeline_area" class="form-control">
                             <option value="ALL" @selected(empty(request('timeline_area')) || strtoupper(request('timeline_area')) === 'ALL')>All areas</option>
-                            @foreach(array_keys(\App\Services\RfpRates::all()) as $areaName)
+                            @foreach($timelineAreas ?? array_keys(\App\Services\RfpRates::all()) as $areaName)
                                 <option value="{{ $areaName }}" @selected(request('timeline_area') === $areaName)>{{ $areaName }}</option>
                             @endforeach
                         </select>
@@ -53,7 +53,6 @@
         <div class="timeline-table-heading lto-table-heading">
             <div>
                 <h2>Processing timeline</h2>
-                <p class="timeline-table-help">Expand a batch to view its complete processing history.</p>
             </div>
             <span class="timeline-result-count" id="timelineResultCount" role="status" aria-live="polite">{{ $timelineRequests->count() }} {{ \Illuminate\Support\Str::plural('batch', $timelineRequests->count()) }}</span>
         </div>
@@ -116,7 +115,7 @@
                                 $timelineTransferStatus = $timelineItem->transfer_status;
                                 $timelineRequestType = $timelineItem->request_type;
                                 $timelinePayee = $timelineItem->check_pay_to;
-                                $timelineShowUrl = route('rfp.show', $timelineItem);
+                                $timelineShowUrl = \App\Support\UnifiedShowUrl::forRfp($timelineItem, user: auth()->user());
                                 $searchIndex = collect([
                                     $timelineItem->request_series_code, $timelineItem->rfp_number, $timelineItem->brand, $timelineItem->from_region,
                                     $timelineItem->check_pay_to, $timelineItem->purpose,

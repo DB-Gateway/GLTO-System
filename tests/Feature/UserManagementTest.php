@@ -72,17 +72,17 @@ class UserManagementTest extends TestCase
         $admin = User::where('role', User::ROLE_IT_ADMIN)->first();
 
         $this->actingAs($admin)->get(route('users.index'))->assertOk()
-            ->assertSee('New User Account')->assertSee('Reset Password');
+            ->assertSee('New User Account')->assertSee('Reset to Default');
         $this->post(route('users.store'), [
             'name' => 'New Palawan Staff', 'username' => 'new.palawan',
-            'email' => 'new.palawan@example.test', 'role' => User::ROLE_LTO_STAFF,
-            'region' => 'PALAWAN', 'password' => 'temporary-password',
-            'must_change_password' => false,
+            'role' => User::ROLE_LTO_STAFF,
+            'accessible_areas_submitted' => '1',
+            'accessible_areas' => ['PALAWAN'],
         ])->assertRedirect()->assertSessionHasNoErrors();
 
         $staff = User::where('username', 'new.palawan')->sole();
-        $this->assertTrue($staff->must_change_password);
-        $this->assertTrue(Hash::check('temporary-password', $staff->password));
+        $this->assertFalse($staff->must_change_password);
+        $this->assertTrue(Hash::check('GatewayLTOStaff2026', $staff->password));
     }
 
     public function test_lto_supervisor_cannot_edit_or_delete_staff(): void

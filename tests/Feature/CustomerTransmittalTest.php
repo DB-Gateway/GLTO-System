@@ -47,7 +47,7 @@ class CustomerTransmittalTest extends TestCase
         $form = CustomerTransmittal::sole();
         $this->assertSame('cash', $form->type);
         $this->assertSame('Pending', $form->status);
-        $this->assertSame('Transmittal OR/CR & Plate - Dealer', $form->header());
+        $this->assertSame('Transmittal to Dealer', $form->header());
         $this->assertSame('DLT-000001', $form->reference());
         $this->assertSame($this->staff->name, $form->prepared_by_name);
         $this->assertSame('Dealer Representative', $form->received_by);
@@ -97,7 +97,7 @@ class CustomerTransmittalTest extends TestCase
 
         $this->post(route('customer-transmittals.store'), ['record_ids' => [$completeWithBal->id], 'type' => 'financing'])
             ->assertSessionHasNoErrors()->assertRedirect();
-        $this->assertSame('Transmittal OR/CR & Plate - CNC', CustomerTransmittal::first()->header());
+        $this->assertSame('Transmittal to C&C', CustomerTransmittal::first()->header());
         $this->assertSame('CNT-000001', CustomerTransmittal::first()->reference());
         $this->assertSame('Example Bank', CustomerTransmittal::first()->vehicles[0]['financing_company']);
 
@@ -120,7 +120,7 @@ class CustomerTransmittalTest extends TestCase
             ->assertViewHas('canChooseDealer', true)->assertViewHas('canChooseCnc', true)->assertViewHas('type', 'financing');
         $this->post(route('customer-transmittals.store'), ['record_ids' => [$partialNoPlateWithBal->id], 'type' => 'financing'])
             ->assertSessionHasNoErrors();
-        $this->assertSame('Transmittal OR/CR - CNC', CustomerTransmittal::latest('id')->first()->header());
+        $this->assertSame('Transmittal to C&C', CustomerTransmittal::latest('id')->first()->header());
 
         // 4. Partially registered (without CR Original Copy) -> Dealer allowed, CNC blocked until CR Original is confirmed
         $partialNoOrigCrWithBal = $this->readyRecord([
@@ -133,7 +133,7 @@ class CustomerTransmittalTest extends TestCase
             ->assertSessionHasErrors('type');
         $this->post(route('customer-transmittals.store'), ['record_ids' => [$partialNoOrigCrWithBal->id], 'type' => 'cash'])
             ->assertSessionHasNoErrors();
-        $this->assertSame('Transmittal OR/CR & Plate - Dealer', CustomerTransmittal::latest('id')->first()->header());
+        $this->assertSame('Transmittal to Dealer', CustomerTransmittal::latest('id')->first()->header());
 
         // 5. Partially registered (without CR Original Copy & Physical Plate) -> Dealer allowed, CNC blocked with clear error
         $partialNeitherZeroBal = $this->readyRecord([
@@ -145,7 +145,7 @@ class CustomerTransmittalTest extends TestCase
             ->assertSessionHas('error', fn ($message) => str_contains($message, 'CR Original'));
         $this->post(route('customer-transmittals.store'), ['record_ids' => [$partialNeitherZeroBal->id], 'type' => 'cash'])
             ->assertSessionHasNoErrors();
-        $this->assertSame('Transmittal OR/CR - Dealer', CustomerTransmittal::latest('id')->first()->header());
+        $this->assertSame('Transmittal to Dealer', CustomerTransmittal::latest('id')->first()->header());
     }
 
     public function test_mixed_types_duplicates_and_reserved_vehicles_cannot_create_another_form(): void
@@ -318,7 +318,7 @@ class CustomerTransmittalTest extends TestCase
         $form = $this->createForm($record);
         $this->get(route('customer-transmittals.index', ['transmittal_status' => 'forms']))->assertOk()->assertSee($form->reference());
         $this->get(route('customer-transmittals.show', $form))->assertOk()
-            ->assertSee('Transmittal OR/CR & Plate - Dealer')->assertSee($record->customer)
+            ->assertSee('Transmittal to Dealer')->assertSee($record->customer)
             ->assertSee($record->engine_no)->assertSee('OR Available')->assertSee('CR Original Copy')
             ->assertSee('CR Photocopy')->assertSee('Physical Plate')->assertSee('Prepared By:')->assertSee('Received By:')
             ->assertSee('Yes')->assertSee('Upload Signed Transmittal', false);
@@ -339,7 +339,7 @@ class CustomerTransmittalTest extends TestCase
         $response->assertSee('CR Photocopy');
         $response->assertSee('CR Original Copy');
         // Transmittal header is Dealer, but vehicle transmittal type is Financing because it has balance
-        $response->assertSee('Transmittal OR/CR & Plate - Dealer');
+        $response->assertSee('Transmittal to Dealer');
         $vehicles = $response->viewData('previewVehicles');
         $this->assertSame('Financing', $vehicles[0]['transmittal_type']);
 
@@ -579,7 +579,7 @@ class CustomerTransmittalTest extends TestCase
 
         $this->get(route('customer-transmittals.create', ['record_ids' => [$record->id]]))
             ->assertOk()
-            ->assertSee('TRANSMITTAL OR/CR & Plate - Dealer');
+            ->assertSee('Transmittal to Dealer');
     }
 
     public function test_partial_transmittal_forces_two_step_containers_with_lock(): void

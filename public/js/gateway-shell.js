@@ -36,7 +36,6 @@
         collapseButton.setAttribute('aria-expanded', String(mobileViewport.matches || !collapsed));
     };
 
-    window.closeMobileMenu = closeMobileMenu;
     syncSidebar();
     mobileViewport.addEventListener('change', syncSidebar);
 

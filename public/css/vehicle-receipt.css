@@ -3,8 +3,14 @@
 .vehicle-receipt-card .modal-header { gap: 16px; flex-shrink: 0; border-bottom: 3px solid var(--red, #c8102e); }
 .vehicle-receipt-card .modal-title { margin: 0; color: #fff; }
 .vehicle-receipt-subtitle { margin: 4px 0 0; color: #cbd5e1; font-size: 12px; }
-.vehicle-receipt-card .vehicle-receipt-body { flex: 1; min-height: 0; padding: 0; overflow: hidden; background: #e9edf2; }
+.vehicle-receipt-card .vehicle-receipt-body { position: relative; flex: 1; min-height: 0; padding: 0; overflow: hidden; background: #e9edf2; }
 .vehicle-receipt-body iframe { display: block; width: 100%; height: 100%; border: 0; }
+.vehicle-receipt-loading { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px); }
+.vehicle-receipt-loading[hidden] { display: none; }
+.vehicle-receipt-loading-card { display: inline-flex; align-items: center; gap: 12px; padding: 14px 20px; border-radius: 10px; background: #ffffff; color: #0f172a; font-size: 13.5px; font-weight: 600; box-shadow: 0 12px 30px rgba(15, 23, 42, 0.25); }
+.vehicle-receipt-loading-spinner { width: 18px; height: 18px; flex: 0 0 18px; border: 2.5px solid #cbd5e1; border-top-color: var(--red, #c8102e); border-radius: 50%; animation: vehicleReceiptSpin 0.8s linear infinite; }
+@keyframes vehicleReceiptSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .vehicle-receipt-loading-spinner { animation: none; } }
 .vehicle-receipt-card .vehicle-receipt-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; flex-shrink: 0; }
 .vehicle-receipt-footer p { flex: 1 1 200px; margin: 0; color: #64748b; font-size: 12px; }
 .vehicle-receipt-actions { display: flex; flex-wrap: wrap; gap: 8px; }

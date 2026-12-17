@@ -17,12 +17,16 @@ class NotificationController extends Controller
     public function index(Request $request, ProcessingNotificationReminders $reminders): JsonResponse
     {
         $filter = $request->validate(['region' => ['nullable', 'string', 'max:48']]);
-        // Local XAMPP installs can surface reminders without a running scheduler.
-        try {
-            $reminders->run();
-        } catch (Throwable $exception) {
-            report($exception);
-        }
+        // Defer reminder scans until after the response is flushed so polling never stalls navigation.
+        app()->terminating(static function () use ($reminders): void {
+            try {
+                if (\Illuminate\Support\Facades\Cache::add('glps:notification-reminders-web', true, now()->addMinutes(5))) {
+                    $reminders->run();
+                }
+            } catch (Throwable $exception) {
+                report($exception);
+            }
+        });
 
         $user = $request->user();
         $inbox = $this->notifications->inbox($user);
@@ -43,9 +47,9 @@ class NotificationController extends Controller
                 ->groupBy('region')
                 ->orderBy('region')
                 ->get();
-            $regions = $user->isCNC()
-                ? $regionSummary->pluck('region')->filter(fn ($r) => in_array($r, $user->cncAreas(), true))->values()
-                : $regionSummary->pluck('region')->values();
+            $regions = $regionSummary->pluck('region')
+                ->filter(fn ($r) => $user->canAccessArea((string) $r))
+                ->values();
             $unreadCount = (int) $regionSummary->sum('unread_total');
             $filtered = isset($filter['region'])
                 ? (clone $inbox)->where('region', $filter['region'])

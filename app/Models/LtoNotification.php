@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\UnifiedShowUrl;
 use Illuminate\Database\Eloquent\Model;
 
 class LtoNotification extends Model
@@ -23,19 +24,32 @@ class LtoNotification extends Model
     public function destination(): string
     {
         if ($this->payment_request_id) {
-            return route('rfp.show', $this->payment_request_id)
-                .(in_array($this->kind, ['registration_review', 'registration_documents', 'rfp_paid'], true)
-                    ? '#registration-documents' : '');
+            $rfp = PaymentRequest::query()->find($this->payment_request_id);
+            $hash = in_array($this->kind, ['registration_review', 'registration_documents', 'rfp_paid'], true)
+                ? '#registration-documents'
+                : '#section-request';
+
+            return $rfp
+                ? UnifiedShowUrl::forRfp($rfp, hash: $hash)
+                : route('rfp.show', $this->payment_request_id).($hash === '#section-request' ? '' : $hash);
         }
         if ($this->area_transfer_request_id) {
-            return route('transfers.show', $this->area_transfer_request_id)
-                .($this->kind === 'transfer_rejected' ? '#transfer-reason' : '');
+            $transfer = AreaTransferRequest::query()->find($this->area_transfer_request_id);
+            $hash = $this->kind === 'transfer_rejected' ? '#transfer-reason' : '#section-transfer';
+
+            return $transfer
+                ? UnifiedShowUrl::forTransfer($transfer, hash: $hash)
+                : route('transfers.show', $this->area_transfer_request_id).($hash === '#section-transfer' ? '' : $hash);
         }
         if ($this->customer_transmittal_id) {
-            return route('customer-transmittals.show', $this->customer_transmittal_id);
+            $transmittal = CustomerTransmittal::query()->find($this->customer_transmittal_id);
+
+            return $transmittal
+                ? UnifiedShowUrl::forTransmittal($transmittal)
+                : route('customer-transmittals.show', $this->customer_transmittal_id);
         }
 
-        return route('lto.show', $this->lto_record_id).($this->kind === 'pending_transit'
+        return route('lto.show', ['record' => $this->lto_record_id, 'section' => 'vehicle']).($this->kind === 'pending_transit'
             ? '#customer-transmittal' : '#dealer-receipt-confirmation');
     }
 }

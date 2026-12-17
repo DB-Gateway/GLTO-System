@@ -43,7 +43,7 @@ class VehicleReceiptController extends Controller
             return [];
         }
 
-        abort_unless($request->user()->isDealers(), 403);
+        abort_unless($request->user()->can('handle-customer-receipts'), 403);
 
         return $request->validate([
             'received_or' => ['required', 'boolean'],
@@ -64,7 +64,9 @@ class VehicleReceiptController extends Controller
 
         $item = $this->receipt->registrationItem($record);
         if ($item && $item->payment_request_id) {
-            abort_unless($this->workflow->visibleRequests($user)->whereKey($item->payment_request_id)->exists(), 404);
+            $requestVisible = $this->workflow->visibleRequests($user)->whereKey($item->payment_request_id)->exists()
+                || ($item->paymentRequest && $this->workflow->isReturnedTransferRegistrationRequest($item->paymentRequest, $record));
+            abort_unless($requestVisible, 404);
         }
     }
 

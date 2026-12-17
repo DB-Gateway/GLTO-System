@@ -12,8 +12,19 @@ class DealerReceivingStage
 {
     public function stageForForm(LtoRecord $record, CustomerTransmittal $form): ?string
     {
-        if ($form->isCncDestination()) {
+        if ($form->isTransferred() || $form->isCncDestination()) {
             return null;
+        }
+        if ($form->isMixedFollowUp()) {
+            $docs = $form->documentsForRecord($record);
+            if (in_array('physical_plate', $docs, true)) {
+                return 'plate';
+            }
+            if (in_array('original_cr', $docs, true)) {
+                return 'original_cr';
+            }
+
+            return 'or_cr';
         }
         if ($form->isOriginalCr()) {
             return 'original_cr';
@@ -123,24 +134,42 @@ class DealerReceivingStage
             $steps->push($this->plannedStep($plan['step'], $plan['documents'], $cnc, $stage, null, null, false, $independent));
         }
 
-        return $steps->sortBy(function (array $step): int {
-            if ($step['destination'] === 'CNC') {
-                return 2;
-            }
-            if (in_array('or', $step['documents'], true) || in_array('cr_copy', $step['documents'], true)) {
-                return 1;
-            }
-            if (in_array('physical_plate', $step['documents'], true)) {
-                return 3;
+        return $steps->sortBy(function (array $step): array {
+            /** @var ?CustomerTransmittal $form */
+            $form = $step['form'] ?? null;
+            $fallbackOrder = match (true) {
+                in_array('or', $step['documents'], true) || in_array('cr_copy', $step['documents'], true) => 1,
+                in_array('physical_plate', $step['documents'], true) => 2,
+                $step['destination'] === 'CNC' => 3,
+                default => 4,
+            };
+
+            if ($form instanceof CustomerTransmittal) {
+                $isTransmitted = $form->isTransmitted();
+                $timestamp = $isTransmitted
+                    ? ($form->transmitted_at?->getTimestamp() ?? $form->created_at?->getTimestamp() ?? PHP_INT_MAX)
+                    : ($form->created_at?->getTimestamp() ?? PHP_INT_MAX);
+
+                return [
+                    $isTransmitted ? 0 : 1,
+                    $timestamp,
+                    (int) $form->id,
+                    $fallbackOrder,
+                ];
             }
 
-            return 4;
+            return [
+                2,
+                (int) ($step['number'] ?? PHP_INT_MAX),
+                PHP_INT_MAX,
+                $fallbackOrder,
+            ];
         })->values();
     }
 
     private function plannedStep(int $number, array $documents, bool $cnc, ?string $stage, ?string $blocker, ?CustomerTransmittal $form = null, bool $confirmed = false, bool $independent = false): array
     {
-        $destination = $cnc ? 'CNC' : 'Dealer';
+        $destination = $form?->destinationLabel() ?? ($cnc ? 'CNC' : 'Dealer');
         $status = match (true) {
             $blocker !== null => 'Locked',
             $confirmed => 'Receipt confirmed',
@@ -340,9 +369,8 @@ class DealerReceivingStage
         }
 
         abort_unless(app(VehicleReceipt::class)->eligible($record), 404, 'Vehicle receipt is not available.');
-        abort_if($stage === 'plate' && (! $record->hasPhysicalPlateTransmitted()
-            || (! $record->hasDealerPlateOnlyReceipt() && ! $record->dealerOrCrReceiptComplete())),
-            422, 'Complete OR/CR receiving and the signed Physical Plate transmittal first.');
+        abort_if($stage === 'plate' && ! $record->hasPhysicalPlateTransmitted(),
+            422, 'Complete the signed Physical Plate transmittal first.');
     }
 
     public function transmittedItems(LtoRecord $record, string $stage): array
@@ -352,10 +380,10 @@ class DealerReceivingStage
             $ready = $form !== null && $form->isTransmitted() && ! $form->isCncDestination();
 
             return [
-                'received_or' => $ready && $form->includesDocument('or'),
-                'received_cr_photocopy' => $ready && $form->includesDocument('cr_copy'),
-                'received_cr' => $ready && $form->includesDocumentFor('original_cr', $record) && (bool) $record->has_original_cr,
-                'received_plate' => $ready && $form->includesDocument('physical_plate') && (bool) $record->has_physical_plate,
+                'received_or' => $ready && $form->includesDocumentFor('or', $record),
+                'received_cr_photocopy' => $ready && $form->includesDocumentFor('cr_copy', $record),
+                'received_cr' => $ready && $form->includesDocumentFor('original_cr', $record),
+                'received_plate' => $ready && $form->includesDocumentFor('physical_plate', $record),
             ];
         }
 
@@ -392,9 +420,36 @@ class DealerReceivingStage
 
         foreach ($this->transmittedItems($record, $stage) as $field => $transmitted) {
             if (! $transmitted && ($received[$field] ?? false)) {
-                throw ValidationException::withMessages([$field => 'Only items transmitted to Dealer can be confirmed as received.'])
+                throw ValidationException::withMessages([$field => 'Only items listed on the signed transmittal can be confirmed as received.'])
                     ->errorBag('dealerReceiptConfirmation');
             }
         }
+    }
+
+    public function allTransmittedStagesSaved(LtoRecord $record): bool
+    {
+        $record->loadMissing(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal']);
+
+        if ($record->usesDocumentScopedTransmittal()) {
+            $transmittedStages = $this->plannedSteps($record)
+                ->filter(fn (array $step) => ($step['stage'] ?? null) !== null && ($step['available'] ?? false))
+                ->pluck('stage')
+                ->unique()
+                ->values();
+
+            if ($transmittedStages->isNotEmpty()) {
+                return $transmittedStages->every(fn (string $stage) => $this->saved($record, $stage));
+            }
+        }
+
+        if (! $record->usesDocumentScopedTransmittal()
+            && $record->requiresTwoTransmittals()
+            && ! $record->hasDealerPlateOnlyReceipt()
+            && ($record->customerTransmittal?->isTransmitted() ?? false)
+            && $record->hasPhysicalPlateTransmitted()) {
+            return $this->saved($record, 'or_cr') && $this->saved($record, 'plate');
+        }
+
+        return $this->saved($record, $this->resolve($record));
     }
 }

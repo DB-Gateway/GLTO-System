@@ -60,11 +60,9 @@
     @if($matchingCount > 0 && $unmatchedCount === 0)
         <div class="yana-import-prompt yana-import-prompt--ready" role="region" aria-label="Upload matching vehicles confirmation" data-variant-match-prompt>
             <p class="yana-import-prompt-question">
-                <strong>Would you like to upload the {{ number_format($matchingCount) }} {{ \Illuminate\Support\Str::plural('vehicle', $matchingCount) }} matching the variants in Fees (LTO FEES)?</strong>
+                <strong>Would you like to upload the {{ number_format($matchingCount) }} {{ \Illuminate\Support\Str::plural('vehicle', $matchingCount) }} matching the variants.</strong>
             </p>
-            <p class="yana-import-prompt-detail">
-                All {{ number_format($matchingCount) }} {{ \Illuminate\Support\Str::plural('vehicle', $matchingCount) }} match an approved variant in <strong>Fees &rarr; LTO FEES</strong>.
-            </p>
+            
         </div>
     @elseif($matchingCount === 0 && $unmatchedCount > 0)
         <div class="yana-import-prompt yana-import-prompt--blocked" role="alert" data-variant-match-prompt>

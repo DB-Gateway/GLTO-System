@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\AreaTransferRequest;
 use App\Models\LtoRecord;
 use App\Models\User;
+use App\Services\EmergencyUploadBackup;
 use App\Services\RfpRates;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -144,6 +145,12 @@ class MultiVehicleTransferTest extends TestCase
             $this->assertSame('Bulk inter-regional transfer of 3 Honda units to Cebu.', $t->transfer_notes);
             $this->assertGreaterThan(0, $t->documents()->count());
         }
+
+        $copies = iterator_to_array(app(EmergencyUploadBackup::class)->pending(Storage::disk('recovery_backups')), false);
+        $this->assertEqualsCanonicalizing(
+            $transfers->flatMap(fn (AreaTransferRequest $transfer) => $transfer->documents()->pluck('path'))->all(),
+            array_column($copies, 'path')
+        );
     }
 
     public function test_transfers_index_renders_grouping_toggle_and_series_code_attributes(): void

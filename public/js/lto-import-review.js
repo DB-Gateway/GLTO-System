@@ -256,22 +256,14 @@
                 if (completing) return;
 
                 if (serverResult && serverResult.ok) {
-                    // Advance at 1% per 45ms of real elapsed time so background tabs finish at full speed.
-                    const nextValue = Math.min(100, progressValue + Math.max(0, elapsedSteps));
-                    setProgressDisplay(nextValue);
-
-                    if (nextValue >= 100) {
-                        completing = true;
-                        clearProgressRunner();
-                        setProgressDisplay(100);
-                        setProgressState('saved', 'Saved', 'Vehicle records imported successfully. Redirecting…');
-                        finishTimer = scheduleTimeout(() => {
-                            endImportKeepAlive();
-                            window.location.assign(serverResult.redirect || '/lto');
-                        }, 650);
-                    } else if (nextValue >= 45 && progressItem?.dataset.uploadState !== 'processing') {
-                        setProgressState('processing', 'Checking and saving…');
-                    }
+                    completing = true;
+                    clearProgressRunner();
+                    setProgressDisplay(100);
+                    setProgressState('saved', 'Saved', 'Vehicle records imported successfully. Redirecting…');
+                    finishTimer = scheduleTimeout(() => {
+                        endImportKeepAlive();
+                        window.location.assign(serverResult.redirect || '/lto');
+                    }, 120);
                     return;
                 }
 

@@ -14,7 +14,7 @@
 </head>
 <body class="password-change-page">
     <div class="password-change-brand" aria-hidden="true">
-        <img src="{{ asset('images/no-bg-gateway-logo.png') }}" alt="">
+        <img src="{{ asset('images/no-bg-gateway-logo-black.png') }}" alt="">
         <p>NEW VEHICLE REGISTRATION SYSTEM</p>
     </div>
 

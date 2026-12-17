@@ -29,6 +29,9 @@
         }
         return 'snapshot:'.hash('sha256', json_encode($identity, JSON_THROW_ON_ERROR));
     });
+    if (!$includedIsRegistration) {
+        $includedGroups = $includedGroups->filter(fn ($group) => (float) $group->sum('amount') > 0);
+    }
 @endphp
 @php
     $includedTablePrefs = is_array(auth()->user()->table_preferences['rfp-included-vehicles'] ?? null)
@@ -41,15 +44,10 @@
     <div class="rfp-section-body lto-table-heading">
         <div>
             <h2 class="rfp-section-title" style="margin-bottom:4px">Included vehicles</h2>
-            @if($includedIsRegistration)
-                <p class="rfp-hint">Vehicle fees saved with this request. Request-wide charges and totals are listed below.</p>
-            @else
-                <p class="rfp-hint">Requested amounts are combined for each vehicle.</p>
-            @endif
         </div>
     </div>
-    <div class="table-responsive {{ $savedIncludedTableHeight !== null ? 'is-table-height-resized' : '' }}" @if($savedIncludedTableHeight !== null) style="--lto-table-height: {{ $savedIncludedTableHeight }}px;" @endif>
-        <table class="gls-table lto-style-table" data-table-key="rfp-included-vehicles" data-table-label="Included vehicles" data-table-fill-width="true" data-resizable-columns data-resizable-table>
+    <div class="table-responsive {{ $savedIncludedTableHeight !== null ? 'is-table-height-resized' : '' }}" data-table-compact="true" @if($savedIncludedTableHeight !== null) style="--lto-table-height: {{ $savedIncludedTableHeight }}px;" @endif>
+        <table class="gls-table lto-style-table" data-table-key="rfp-included-vehicles" data-table-label="Included vehicles" data-table-fill-width="true" data-table-row-height="auto" data-resizable-columns data-resizable-table>
             <thead><tr>
                 <th scope="col">CS number</th><th scope="col">Customer</th><th scope="col">Vehicle / Branch</th><th scope="col">Chassis / Engine</th><th scope="col">Plate / Ending</th>
                 @foreach($includedFeeLabels as $label)<th scope="col" style="text-align:right">{{ $label }}</th>@endforeach
@@ -67,6 +65,9 @@
                             ? $vehicleGroup->flatMap(fn ($line) => $acceptedMismatchFieldsByItem[$line->id] ?? [])->unique()->values()->all() : [];
                         $includedColorMismatchDetails = ! $item->record || (string) $unitColor === (string) $item->record->color
                             ? $vehicleGroup->flatMap(fn ($line) => $acceptedMismatchDetailsByItem[$line->id]['color'] ?? [])->values()->all() : [];
+                        $includedColorIgnoreUrl = $item->record && auth()->user()?->can('edit-vehicle-records')
+                            ? route('lto.accepted-mismatch.ignore', $item->record)
+                            : null;
                     @endphp
                     @php($includedCsNo = filled($unit->cs_no ?? null) ? mb_strtoupper((string) $unit->cs_no, 'UTF-8') : '—')
                     <tr data-table-row-key="{{ $item->id }}" @if($item->record) data-row-href="{{ route('lto.show', $item->record) }}" tabindex="0" aria-label="View vehicle {{ $includedCsNo }}" @endif>
@@ -76,7 +77,7 @@
                             {{ collect([$unitBrand, $unit->model ?? null])->filter()->implode(' ') ?: '—' }}
                             <div class="rfp-hint">
                                 @if(filled($unitColor))
-                                    {{ $unitColor }}<x-accepted-document-mismatch field="color" :accepted-fields="$includedAcceptedFields" :mismatch-details="$includedColorMismatchDetails" />
+                                    {{ $unitColor }}<x-accepted-document-mismatch field="color" :accepted-fields="$includedAcceptedFields" :mismatch-details="$includedColorMismatchDetails" :ignore-url="$includedColorIgnoreUrl" />
                                 @endif
                                 @if(filled($unitColor) && filled($unit->branch ?? null)) · @endif
                                 {{ $unit->branch ?? '' }}

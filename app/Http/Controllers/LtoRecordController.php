@@ -3,10 +3,13 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\DuplicateVehicleImport;
+use App\Models\CustomerTransmittal;
 use App\Models\LtoRecord;
 use App\Models\User;
 use App\Services\CustomerTransmittalWorkflow;
+use App\Services\EmergencyUploadBackup;
 use App\Services\ExcelTheme;
+use App\Services\ImportedRegistrationWorkflow;
 use App\Services\LtoRequestDraft;
 use App\Services\LtoRequestWorkflow;
 use App\Services\PendingVehicleImport;
@@ -68,21 +71,22 @@ class LtoRecordController extends Controller
         $values['transmittal_type'] = $manualValues['transmittal_type'];
         $this->validateBranch($values['branch']);
 
-        $existing = LtoRecord::whereRaw('UPPER(TRIM(cs_no)) = ?', [strtoupper(trim($values['cs_no']))])->first();
-        if ($existing) {
-            if (($request->user()->isLTOStaff() || $request->user()->isLTOSupervisor())
-                && ! $this->visibleRecords()->whereKey($existing->id)->exists()) {
-                throw ValidationException::withMessages(['cs_no' => 'This CS No. is already in use and is not available to your account.']);
-            }
-            $existingArea = $existing->region ?: ($existing->branch ?: 'another');
-            throw ValidationException::withMessages([
-                'cs_no' => "Vehicle with CS No. {$values['cs_no']} already exists in {$existingArea} area.",
-            ]);
-        }
-
         $savedSource = null;
         try {
             $record = DB::transaction(function () use ($entries, $source, $values, $request, &$savedSource) {
+                $existing = LtoRecord::whereRaw('UPPER(TRIM(cs_no)) = ?', [strtoupper(trim($values['cs_no']))])
+                    ->lockForUpdate()
+                    ->first();
+                if ($existing) {
+                    if (($request->user()->isLTOStaff() || $request->user()->isLTOSupervisor())
+                        && ! $this->visibleRecords()->whereKey($existing->id)->exists()) {
+                        throw ValidationException::withMessages(['cs_no' => 'This CS No. is already in use and is not available to your account.']);
+                    }
+                    $existingArea = $existing->region ?: ($existing->branch ?: 'another');
+                    throw ValidationException::withMessages([
+                        'cs_no' => "Vehicle with CS No. {$values['cs_no']} already exists in {$existingArea} area.",
+                    ]);
+                }
                 $record = LtoRecord::create([
                     ...VehicleRecordDefaults::forNew($values, $request->user()),
                     ...$values,
@@ -90,7 +94,7 @@ class LtoRecordController extends Controller
                 $savedSource = $entries->attach($record, $source);
 
                 return $record;
-            });
+            }, \App\Services\RfpSeries::TRANSACTION_ATTEMPTS);
         } catch (\Throwable $exception) {
             if ($savedSource !== null) {
                 foreach ($savedSource as $copy) {
@@ -102,6 +106,20 @@ class LtoRecordController extends Controller
         }
         $entries->forget($request, $source);
 
+        \App\Services\UserActivityLogger::record(
+            module: 'Vehicle',
+            action: 'vehicle.created',
+            description: "Created vehicle record CS #{$record->cs_no} ({$record->brand} {$record->model}).",
+            subject: $record,
+            subjectLabel: (string) $record->cs_no,
+            beforeState: null,
+            afterState: $record->only(['id', 'cs_no', 'brand', 'model', 'branch', 'region', 'customer', 'status']),
+            undoHandler: 'undo_vehicle_created',
+            undoPayload: ['record_id' => $record->id],
+            actor: $request->user(),
+            request: $request,
+        );
+
         return redirect()->route('lto.index')->with('success', "Vehicle record for CS #{$record->cs_no} successfully encoded.");
     }
 
@@ -109,21 +127,66 @@ class LtoRecordController extends Controller
     {
         /** @var User $user */
         $user = Auth::user();
-        if (! $this->visibleRecords()->whereKey($record->id)->exists()) {
-            $transferId = (int) $request->query('transfer_id', 0);
-            if ($request->query('section') === 'transfer' && $transferId > 0 && $user->can('view-area-transfers')) {
-                $visibleTransfer = app(LtoRequestWorkflow::class)
-                    ->visibleTransfers($user)
-                    ->where('lto_record_id', $record->id)
-                    ->find($transferId);
-                if ($visibleTransfer) {
-                    return redirect()->route('transfers.show', $visibleTransfer);
+        $transmittals = app(CustomerTransmittalWorkflow::class);
+        $workflow = app(LtoRequestWorkflow::class);
+        $isRecordVisible = $this->visibleRecords()->whereKey($record->id)->exists();
+        if (! $isRecordVisible) {
+            $hasLinkedAccess = false;
+
+            if ($user->can('view-area-transfers')) {
+                $transferId = (int) $request->query('transfer_id', 0);
+                $transferQuery = $workflow->visibleTransfers($user, 'all')
+                    ->where(function ($query) use ($record) {
+                        $query->where('area_transfer_requests.lto_record_id', $record->id)
+                            ->orWhereHas('paymentRequest.items', fn ($q) => $q->where('lto_record_id', $record->id));
+                    });
+                $hasLinkedAccess = $transferId > 0
+                    ? $transferQuery->whereKey($transferId)->exists()
+                    : $transferQuery->exists();
+            }
+
+            if (! $hasLinkedAccess) {
+                $rfpId = (int) $request->query('rfp_id', 0);
+                if ($rfpId > 0) {
+                    $hasLinkedAccess = $workflow->visibleRequests($user)
+                        ->whereKey($rfpId)
+                        ->whereHas('items', fn ($q) => $q->where('lto_record_id', $record->id))
+                        ->exists();
                 }
             }
-            abort(404);
+
+            if (! $hasLinkedAccess && $user->can('view-customer-transmittals')) {
+                $transmittalId = (int) $request->query('transmittal_id', 0);
+                $linkedTransmittalIds = array_values(array_unique(array_filter([
+                    $record->customer_transmittal_id,
+                    $record->or_cr_transmittal_id,
+                    $record->original_cr_transmittal_id,
+                    $record->physical_plate_transmittal_id,
+                    $user->can('view-area-transfers') ? $record->transferred_transmittal_id : null,
+                    ...($user->can('view-area-transfers') ? $record->transferredTransmittals()->pluck('customer_transmittals.id')->all() : []),
+                ])));
+                if ($transmittalId > 0 && in_array($transmittalId, $linkedTransmittalIds, true)) {
+                    $hasLinkedAccess = $transmittals->visibleTransmittals($user)->whereKey($transmittalId)->exists();
+                }
+            }
+
+            if (! $hasLinkedAccess) {
+                abort(404);
+            }
         }
 
-        $record->loadMissing(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'dealerReceiptDocuments', 'originalCrConfirmedBy', 'bankTransmittalCompletedBy']);
+        $record->loadMissing([
+            'customerTransmittal.bankReceiptUploadedBy',
+            'orCrTransmittal',
+            'physicalPlateTransmittal.bankReceiptUploadedBy',
+            'originalCrTransmittal.bankReceiptUploadedBy',
+            'transferredTransmittal.uploadedBy',
+            'transferredTransmittals.uploadedBy',
+            'latestAcceptedTransferRequest',
+            'dealerReceiptDocuments',
+            'originalCrConfirmedBy',
+            'bankTransmittalCompletedBy',
+        ]);
 
         $timelineService ??= app(RequestTimelineService::class);
         $timelineSteps = $timelineService->getVehicleTimelineSteps($record, $user);
@@ -131,8 +194,10 @@ class LtoRecordController extends Controller
         $totalStepsCount = count($timelineSteps);
         $vehicleDisplayStatus = app(LtoRequestWorkflow::class)->vehicleDisplayStatus($record, $user);
         $isProcessedRequest = in_array(strtoupper($vehicleDisplayStatus), ['CLOSED', 'COMPLETED', 'REGISTERED', 'TRANSMITTED'], true);
-        $transmittalSelectable = ($user->isLTOStaff() || $user->isLTOSupervisor())
-            && app(CustomerTransmittalWorkflow::class)->eligible($record, $user);
+        $transmittalSelectable = $isRecordVisible
+            && ($user->isLTOStaff() || $user->isLTOSupervisor())
+            && $transmittals->eligible($record, $user);
+        $canPrepareTransferredTransmittal = $isRecordVisible && $user->isLTOSupervisor() && $transmittals->canPrepareTransferred($user, $record);
 
         $unifiedShow = app(\App\Services\UnifiedShowData::class)->forVehicle($record, $user, $request);
         $visibleRfps = $unifiedShow['linkedRfps'];
@@ -141,6 +206,14 @@ class LtoRecordController extends Controller
             ?? $visibleRfps->sortByDesc('id')->first();
         if ($primaryRfp) {
             $primaryRfp->loadMissing('items.registrationDocuments');
+        } elseif ($isRecordVisible && ($record->hasReturnedTransfer() || ($user->isDealers() && $record->hasActiveDestinationTransfer()))) {
+            // For a returned or actively transferred vehicle visible to the origin dealer, load only this vehicle's own registration item and OR/CR documents.
+            $primaryRfp = $record->paymentRequests()
+                ->where('request_type', LtoRequestWorkflow::REGISTRATION)
+                ->whereNotIn('payment_requests.status', ['Cancelled', 'Rejected'])
+                ->with(['items' => fn ($q) => $q->where('lto_record_id', $record->id)->with(['registrationDocuments.uploadedBy', 'registrationVerifiedBy'])])
+                ->latest('payment_requests.id')
+                ->first();
         }
         $primaryRfpResolved = true;
         $primaryRfpItem = $primaryRfp?->items->first(fn ($item) => (int) $item->lto_record_id === (int) $record->id);
@@ -149,23 +222,117 @@ class LtoRecordController extends Controller
         $acceptedMismatchDetails = app(\App\Services\RegistrationDocumentAcceptance::class)->acceptedMismatchDetails(
             $hintDocuments->all(), app(\App\Services\RegistrationDocumentContext::class)->forRecord($record));
         $acceptedMismatchFields = array_keys($acceptedMismatchDetails);
-        $canSubmitRegistrationRfp = $user->can('create-payment-requests')
+        $fieldEditHistories = \App\Services\LtoRecordEditHistoryService::groupedForRecord($record);
+        $activeSpDraft = $record->activeShortPaymentDrafts()->with('records:id')->latest('id')->first();
+        $canSubmitRegistrationRfp = $isRecordVisible
+            && $user->can('create-payment-requests')
             && ! $record->isAwaitingTransfer()
             && strtoupper(trim((string) $vehicleDisplayStatus)) === 'FOR REQUEST'
-            && app(LtoRequestWorkflow::class)->eligibleRecords(LtoRequestWorkflow::REGISTRATION, $user)
+            && $workflow->eligibleRecords(LtoRequestWorkflow::REGISTRATION, $user)
                 ->whereKey($record->id)->exists();
         $canViewDealerReceiptDocuments = ($user->can('upload-dealer-receipt-documents')
             || $user->isCNC()
             || $user->isDealerGM()
             || $user->isCentralAdmin()
+            || $user->isITAdmin()
             || $user->isLTOAdmin())
-            && ! $record->paymentRequests()->whereNotIn('payment_requests.id',
-                app(LtoRequestWorkflow::class)->visibleRequests($user)->select('payment_requests.id'))->exists();
+            && ! $workflow->hasInaccessiblePaymentRequests($record, $user);
         $canUploadDealerReceiptDocuments = $canViewDealerReceiptDocuments
             && $user->can('upload-dealer-receipt-documents')
             && app(VehicleReceipt::class)->eligible($record);
         if ($canViewDealerReceiptDocuments) {
             $record->loadMissing('dealerReceiptDocuments');
+        }
+
+        $isGroupTransmittalView = (bool) ($unifiedShow['isGroupTransmittalView'] ?? false);
+        $isGroupView = $request->boolean('group_view') || $isGroupTransmittalView;
+        $activeSectionRfp = $unifiedShow['rfpSection']['rfp'] ?? $primaryRfp;
+        $groupRfp = $activeSectionRfp ?? $primaryRfp;
+        $groupRecordIds = [];
+        $groupVehicleTimelines = [];
+        if ($isGroupTransmittalView && ! empty($unifiedShow['transmittalGroupRecordIds'])) {
+            $groupRecordIds = $unifiedShow['transmittalGroupRecordIds'];
+            $transmittalGroupRecords = $unifiedShow['transmittalGroupRecords'] ?? collect();
+            $activeTransmittalForm = $unifiedShow['transmittalSection']['transmittal'] ?? null;
+            $regItemByRecordId = collect($unifiedShow['rfpSections'] ?? [])
+                ->filter(fn (array $sec) => ($sec['rfp']?->request_type ?? null) === LtoRequestWorkflow::REGISTRATION)
+                ->flatMap(fn (array $sec) => $sec['rfp']->items)
+                ->keyBy('lto_record_id');
+            $groupSteps = $activeTransmittalForm
+                ? $timelineService->getCustomerTransmittalTimelineSteps($activeTransmittalForm, $user)
+                : $timelineSteps;
+            $groupVehicleTimelines[] = [
+                'key' => 'group',
+                'label' => 'All Vehicles ('.$transmittalGroupRecords->count().' units)',
+                'item_id' => null,
+                'record_id' => null,
+                'steps' => $groupSteps,
+                'completed' => collect($groupSteps)->filter(fn ($s) => $s['status'] === 'completed')->count(),
+                'total' => count($groupSteps),
+            ];
+            $timelineService->withPreloadedVehicleTimelines($transmittalGroupRecords, $user, function () use (
+                $transmittalGroupRecords, $regItemByRecordId, $record, $timelineSteps, $timelineService, $user, &$groupVehicleTimelines
+            ): void {
+                foreach ($transmittalGroupRecords as $idx => $itemRecord) {
+                    $regItemId = $regItemByRecordId->get($itemRecord->id)?->id;
+                    $itemSteps = (int) $itemRecord->id === (int) $record->id
+                        ? $timelineSteps
+                        : $timelineService->getVehicleTimelineSteps($itemRecord, $user);
+                    $csLabel = filled($itemRecord->cs_no) ? mb_strtoupper((string) $itemRecord->cs_no, 'UTF-8') : 'Not provided';
+                    $groupVehicleTimelines[] = [
+                        'key' => 'vehicle-'.($regItemId ?? $itemRecord->id),
+                        'label' => '#'.($idx + 1).' · CS '.$csLabel,
+                        'item_id' => $regItemId,
+                        'record_id' => $itemRecord->id,
+                        'steps' => $itemSteps,
+                        'completed' => collect($itemSteps)->filter(fn ($s) => $s['status'] === 'completed')->count(),
+                        'total' => count($itemSteps),
+                    ];
+                }
+            });
+        } elseif ($isGroupView && $groupRfp) {
+            $groupUniqueItems = $groupRfp->items
+                ->filter(fn ($rfpItem) => $rfpItem->record !== null)
+                ->unique('lto_record_id')
+                ->values();
+            if ($groupUniqueItems->count() > 1) {
+                $groupRecordIds = $groupUniqueItems->pluck('lto_record_id')->map(fn ($id) => (int) $id)->all();
+                $regItemByRecordId = $primaryRfp
+                    ? $primaryRfp->items->keyBy('lto_record_id')
+                    : collect();
+                $groupSteps = $timelineService->getTimelineSteps($groupRfp, $user);
+                $groupVehicleTimelines[] = [
+                    'key' => 'group',
+                    'label' => 'All Vehicles ('.$groupUniqueItems->count().' units)',
+                    'item_id' => null,
+                    'record_id' => null,
+                    'steps' => $groupSteps,
+                    'completed' => collect($groupSteps)->filter(fn ($s) => $s['status'] === 'completed')->count(),
+                    'total' => count($groupSteps),
+                ];
+                $groupRecordsForTimeline = $groupUniqueItems->pluck('record')->filter()->values();
+                $timelineService->withPreloadedVehicleTimelines($groupRecordsForTimeline, $user, function () use (
+                    $groupUniqueItems, $regItemByRecordId, $record, $timelineSteps, $timelineService, $user, &$groupVehicleTimelines
+                ): void {
+                    foreach ($groupUniqueItems as $idx => $rfpItem) {
+                        $itemRecord = $rfpItem->record;
+                        $regItemId = $regItemByRecordId->get($itemRecord->id)?->id ?? $rfpItem->id;
+                        $itemSteps = (int) $itemRecord->id === (int) $record->id
+                            ? $timelineSteps
+                            : $timelineService->getVehicleTimelineSteps($itemRecord, $user);
+                        $csLabel = filled($itemRecord->cs_no) ? mb_strtoupper((string) $itemRecord->cs_no, 'UTF-8') : 'Not provided';
+                        $groupVehicleTimelines[] = [
+                            'key' => 'vehicle-'.$regItemId,
+                            'label' => '#'.($idx + 1).' · CS '.$csLabel,
+                            'item_id' => $regItemId,
+                            'record_id' => $itemRecord->id,
+                            'steps' => $itemSteps,
+                            'completed' => collect($itemSteps)->filter(fn ($s) => $s['status'] === 'completed')->count(),
+                            'total' => count($itemSteps),
+                        ];
+                    }
+                });
+            }
         }
 
         return view('lto.show', [
@@ -174,22 +341,32 @@ class LtoRecordController extends Controller
                 'timelineSteps',
                 'completedStepsCount',
                 'totalStepsCount',
+                'isGroupView',
+                'groupRecordIds',
+                'groupVehicleTimelines',
                 'isProcessedRequest',
                 'vehicleDisplayStatus',
                 'primaryRfp',
                 'primaryRfpResolved',
                 'acceptedMismatchFields',
                 'acceptedMismatchDetails',
+                'fieldEditHistories',
+                'activeSpDraft',
                 'canSubmitRegistrationRfp',
                 'canViewDealerReceiptDocuments',
                 'canUploadDealerReceiptDocuments',
-                'transmittalSelectable'
+                'canPrepareTransferredTransmittal',
+                'transmittalSelectable',
+                'isRecordVisible'
             ),
             'dealerReceiptCompleted' => $request->boolean('modal') && $request->session()->has('success')
                 && $canUploadDealerReceiptDocuments
-                && app(LtoRequestWorkflow::class)->dealerCustomerTransmittalCompletedUnits(
+                && $workflow->dealerCustomerTransmittalCompletedUnits(
                     LtoRecord::query()->whereKey($record->id), $user
                 )->exists(),
+            'dealerReceiptAllStagesSaved' => $request->boolean('modal') && $request->session()->has('success')
+                && $canUploadDealerReceiptDocuments
+                && app(\App\Services\DealerReceivingStage::class)->allTransmittedStagesSaved($record),
             ...$unifiedShow,
         ]);
     }
@@ -211,8 +388,9 @@ class LtoRecordController extends Controller
         }
         $locationRegions = VehicleFields::areaBranches();
         $modelsByBrand = VehicleBrands::modelsByBrand($brands, $record->brand, $record->model, $record->color);
+        $fieldEditHistories = \App\Services\LtoRecordEditHistoryService::groupedForRecord($record);
 
-        return view('lto.edit', compact('record', 'branches', 'brands', 'modelsByBrand', 'branchCatalog', 'locationRegions', 'composerReturnParams'));
+        return view('lto.edit', compact('record', 'branches', 'brands', 'modelsByBrand', 'branchCatalog', 'locationRegions', 'composerReturnParams', 'fieldEditHistories'));
     }
 
     public function update(Request $request, LtoRecord $record)
@@ -222,8 +400,9 @@ class LtoRecordController extends Controller
             return redirect()->route('lto.show', $record)->with('error', 'Vehicle cannot be edited while a transfer request is awaiting approval.');
         }
         $composerContext = $this->composerEditContext($request, $record);
-        $record = app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'updating vehicle record', function () use ($request, $record) {
-            return DB::transaction(function () use ($request, $record) {
+        $editLogMeta = ['before' => [], 'after' => [], 'changes' => [], 'before_status' => null, 'before_updated_by' => null];
+        $record = app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'updating vehicle record', function () use ($request, $record, &$editLogMeta) {
+            return DB::transaction(function () use ($request, $record, &$editLogMeta) {
                 $lockedRecord = $this->lockVisibleRecord($record->id);
                 $values = $this->validateVehicle($request, $lockedRecord);
                 $this->validateBranch($values['branch']);
@@ -240,7 +419,33 @@ class LtoRecordController extends Controller
                         'has_physical_plate' => '',
                     ]);
                 }
+                $trackedKeys = array_values(array_intersect(
+                    \App\Services\LtoRecordEditHistoryService::trackedFields(),
+                    array_keys($values),
+                ));
+                $beforeSnapshot = $lockedRecord->only($trackedKeys);
+                $editLogMeta['before_status'] = $lockedRecord->status;
+                $editLogMeta['before_updated_by'] = $lockedRecord->updated_by;
                 $lockedRecord->update([...$values, 'updated_by' => $request->user()->id]);
+                $afterSnapshot = $lockedRecord->only($trackedKeys);
+                $changes = \App\Services\LtoRecordEditHistoryService::recordChanges(
+                    $lockedRecord,
+                    $beforeSnapshot,
+                    $afterSnapshot,
+                    $request->user(),
+                    'manual_edit',
+                    $trackedKeys,
+                );
+                $editLogMeta['changes'] = $changes;
+                foreach ($changes as $change) {
+                    $f = $change['field'];
+                    $editLogMeta['before'][$f] = $beforeSnapshot[$f] instanceof \DateTimeInterface
+                        ? $beforeSnapshot[$f]->format('Y-m-d')
+                        : $beforeSnapshot[$f];
+                    $editLogMeta['after'][$f] = $afterSnapshot[$f] instanceof \DateTimeInterface
+                        ? $afterSnapshot[$f]->format('Y-m-d')
+                        : $afterSnapshot[$f];
+                }
                 if ($lockedRecord->wasChanged('has_physical_plate')) {
                     app(VehicleRegistrationWorkflow::class)->syncRegistrationCompletion($lockedRecord, $request->user());
                 }
@@ -250,8 +455,30 @@ class LtoRecordController extends Controller
                 }
 
                 return $lockedRecord;
-            });
+            }, \App\Services\RfpSeries::TRANSACTION_ATTEMPTS);
         });
+
+        if ($editLogMeta['changes'] !== []) {
+            $changedLabels = implode(', ', array_column($editLogMeta['changes'], 'label'));
+            \App\Services\UserActivityLogger::record(
+                module: 'Vehicle',
+                action: 'vehicle.updated',
+                description: "Edited vehicle CS #{$record->cs_no} ({$changedLabels}).",
+                subject: $record,
+                subjectLabel: (string) $record->cs_no,
+                beforeState: $editLogMeta['before'],
+                afterState: $editLogMeta['after'],
+                undoHandler: 'undo_vehicle_updated',
+                undoPayload: [
+                    'record_id' => $record->id,
+                    'before' => $editLogMeta['before'],
+                    'before_status' => $editLogMeta['before_status'],
+                    'before_updated_by' => $editLogMeta['before_updated_by'],
+                ],
+                actor: $request->user(),
+                request: $request,
+            );
+        }
 
         if ($composerContext) {
             $params = $composerContext['params'];
@@ -318,15 +545,48 @@ class LtoRecordController extends Controller
                 if (! $request->boolean('has_physical_plate')
                     && (bool) $lockedRecord->has_physical_plate
                     && ($lockedRecord->physical_plate_transmittal_id !== null || $lockedRecord->dealer_received_plate_at !== null
-                        || ($lockedRecord->usesDocumentScopedTransmittal() && $lockedRecord->step1TransmittalIncludedPlate()))) {
+                        || ($lockedRecord->usesDocumentScopedTransmittal() && $lockedRecord->step1TransmittalIncludedPlate())
+                        || $lockedRecord->activeTransferReturnForms()->contains(fn ($form) => $form->isTransmitted() && $form->coversTransferredDocument('physical_plate', $lockedRecord)))) {
                     throw ValidationException::withMessages([
                         'has_physical_plate' => '',
                     ]);
                 }
+                $prevPlate = (bool) $lockedRecord->has_physical_plate;
+                $prevStatus = $lockedRecord->status;
+                $newPlate = $request->boolean('has_physical_plate');
                 $lockedRecord->update([
-                    'has_physical_plate' => $request->boolean('has_physical_plate'),
+                    'has_physical_plate' => $newPlate,
                     'updated_by' => $request->user()->id,
                 ]);
+                $lockedRecord->paymentRequestItems()->update(['has_physical_plate' => $newPlate]);
+                \App\Services\LtoRecordEditHistoryService::recordChanges(
+                    $lockedRecord,
+                    ['has_physical_plate' => $prevPlate],
+                    ['has_physical_plate' => $newPlate],
+                    $request->user(),
+                    'inline_update',
+                    ['has_physical_plate'],
+                );
+                if ($prevPlate !== $newPlate) {
+                    \App\Services\UserActivityLogger::record(
+                        module: 'Vehicle',
+                        action: 'vehicle.physical_plate.updated',
+                        description: ($newPlate ? 'Confirmed' : 'Unchecked')." physical plate for vehicle CS #{$lockedRecord->cs_no}.",
+                        subject: $lockedRecord,
+                        subjectLabel: (string) $lockedRecord->cs_no,
+                        beforeState: ['has_physical_plate' => $prevPlate, 'status' => $prevStatus],
+                        afterState: ['has_physical_plate' => $newPlate],
+                        undoHandler: 'undo_vehicle_updated',
+                        undoPayload: [
+                            'record_id' => $lockedRecord->id,
+                            'before' => ['has_physical_plate' => $prevPlate],
+                            'before_status' => $prevStatus,
+                            'sync_registration' => true,
+                        ],
+                        actor: $request->user(),
+                        request: $request,
+                    );
+                }
                 app(VehicleRegistrationWorkflow::class)->syncRegistrationCompletion($lockedRecord, $request->user());
                 if ($lockedRecord->wasImportedClosed()) {
                     $isComplete = $lockedRecord->importedRegistrationDocumentsComplete();
@@ -394,10 +654,39 @@ class LtoRecordController extends Controller
         return app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'confirming original CR copy', function () use ($request, $record) {
             $record = DB::transaction(function () use ($request, $record) {
                 $lockedRecord = $this->lockVisibleRecord($record->id);
-                app(VehicleRegistrationWorkflow::class)->setOriginalCrAvailability($lockedRecord, $request->user(), $request->boolean('has_original_cr'));
+                $prevCr = [
+                    'has_original_cr' => (bool) $lockedRecord->has_original_cr,
+                    'original_cr_confirmed_at' => $lockedRecord->original_cr_confirmed_at?->toDateTimeString(),
+                    'original_cr_confirmed_by' => $lockedRecord->original_cr_confirmed_by,
+                ];
+                $newCr = $request->boolean('has_original_cr');
+                app(VehicleRegistrationWorkflow::class)->setOriginalCrAvailability($lockedRecord, $request->user(), $newCr);
+                \App\Services\LtoRecordEditHistoryService::recordChanges(
+                    $lockedRecord,
+                    ['has_original_cr' => $prevCr['has_original_cr']],
+                    ['has_original_cr' => $newCr],
+                    $request->user(),
+                    'inline_update',
+                    ['has_original_cr'],
+                );
+                if ($prevCr['has_original_cr'] !== $newCr) {
+                    \App\Services\UserActivityLogger::record(
+                        module: 'Vehicle',
+                        action: 'vehicle.original_cr.updated',
+                        description: ($newCr ? 'Confirmed' : 'Undid')." Original CR copy for vehicle CS #{$lockedRecord->cs_no}.",
+                        subject: $lockedRecord,
+                        subjectLabel: (string) $lockedRecord->cs_no,
+                        beforeState: $prevCr,
+                        afterState: ['has_original_cr' => $newCr],
+                        undoHandler: 'undo_original_cr',
+                        undoPayload: ['record_id' => $lockedRecord->id, 'before' => $prevCr],
+                        actor: $request->user(),
+                        request: $request,
+                    );
+                }
 
                 return $lockedRecord;
-            }, 3);
+            }, \App\Services\RfpSeries::TRANSACTION_ATTEMPTS);
 
             $workflow = app(LtoRequestWorkflow::class);
             $record->load([
@@ -442,10 +731,10 @@ class LtoRecordController extends Controller
             'completed' => 'required|boolean',
             'confirmed' => 'accepted',
         ], [
-            'confirmed.accepted' => 'Confirm the Bank Transmittal change before saving.',
+            'confirmed.accepted' => 'Confirm the Bank/Company Transmittal change before saving.',
         ]);
 
-        return app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'updating bank transmittal', function () use ($request, $record) {
+        return app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'updating bank/company transmittal', function () use ($request, $record) {
             $record = DB::transaction(function () use ($request, $record) {
                 $lockedRecord = $this->lockVisibleRecord($record->id);
                 $lockedRecord->loadMissing(['customerTransmittal', 'orCrTransmittal', 'originalCrTransmittal', 'physicalPlateTransmittal']);
@@ -453,7 +742,7 @@ class LtoRecordController extends Controller
 
                 if ($completed && ! (bool) $lockedRecord->has_original_cr) {
                     throw ValidationException::withMessages([
-                        'completed' => 'Original CR copy must be confirmed by LTO before completing Bank Transmittal.',
+                        'completed' => 'Original CR copy must be confirmed by LTO before completing Bank/Company Transmittal.',
                     ]);
                 }
                 if ($completed && ! $lockedRecord->canConfirmCncTransmittalReceipt()) {
@@ -464,7 +753,7 @@ class LtoRecordController extends Controller
 
                 if (! $completed && $this->bankTransmittalUndoIsLocked($lockedRecord)) {
                     throw ValidationException::withMessages([
-                        'completed' => 'Bank Transmittal cannot be undone after a later transmittal has been prepared.',
+                        'completed' => 'Bank/Company Transmittal cannot be undone after a later transmittal has been created.',
                     ]);
                 }
 
@@ -473,11 +762,11 @@ class LtoRecordController extends Controller
                 return $lockedRecord;
             });
 
-            $record->load(['bankTransmittalCompletedBy', 'customerTransmittal', 'physicalPlateTransmittal', 'dealerReceiptDocuments']);
+            $record->load(['bankTransmittalCompletedBy', 'customerTransmittal', 'orCrTransmittal', 'originalCrTransmittal', 'physicalPlateTransmittal', 'dealerReceiptDocuments']);
             $displayStatus = app(LtoRequestWorkflow::class)->vehicleDisplayStatus($record, $request->user());
             $message = $record->hasBankTransmittalCompleted()
-                ? 'Bank Transmittal marked as Completed.'
-                : 'Bank Transmittal completion undone.';
+                ? 'Bank/Company Transmittal marked as Completed.'
+                : 'Bank/Company Transmittal completion undone.';
 
             if (! $request->expectsJson()) {
                 return back()->with('success', $message);
@@ -498,46 +787,172 @@ class LtoRecordController extends Controller
     {
         Gate::authorize('confirm-bank-transmittal');
 
-        $validated = $request->validate([
+        $completed = $request->boolean('completed');
+        $rules = [
             'record_ids' => 'required|array|max:100',
             'record_ids.*' => 'required|integer|distinct|min:1',
             'completed' => 'required|boolean',
             'confirmed' => 'accepted',
+        ];
+        if ($completed) {
+            $rules['bank_receipt'] = [
+                'required', 'file', 'mimes:pdf,jpg,jpeg,png',
+                'mimetypes:application/pdf,image/jpeg,image/png', 'extensions:pdf,jpg,jpeg,png', 'max:10240',
+            ];
+        }
+
+        $validated = $request->validate($rules, [
+            'bank_receipt.required' => '',
+            'confirmed.accepted' => '',
         ]);
+
         $user = $request->user();
-        $completed = $request->boolean('completed');
         $activityLock = app(RequestActivityLock::class);
+        $transmittalWorkflow = app(CustomerTransmittalWorkflow::class);
+        $uploadedFile = $completed ? $request->file('bank_receipt') : null;
+        $newFiles = [];
+        $filesToCleanupAfterCommit = [];
+        $updatedFormsCount = 0;
+        $receiptPayloadsByFormId = [];
+        $recordFormIds = [];
 
-        DB::transaction(function () use ($validated, $user, $completed, $activityLock) {
-            $records = $this->lockVisibleRecords($validated['record_ids']);
-            abort_unless($records->count() === count($validated['record_ids']), 404);
+        try {
+            DB::transaction(function () use ($validated, $user, $completed, $activityLock, $transmittalWorkflow, $uploadedFile, &$newFiles, &$filesToCleanupAfterCommit, &$updatedFormsCount, &$receiptPayloadsByFormId, &$recordFormIds) {
+                $records = $this->lockVisibleRecords($validated['record_ids']);
+                abort_unless($records->count() === count($validated['record_ids']), 404);
 
-            $records->load(['customerTransmittal', 'orCrTransmittal', 'originalCrTransmittal', 'physicalPlateTransmittal']);
-            foreach ($records as $record) {
-                /** @var LtoRecord $record */
-                if ($record->hasBankTransmittalCompleted() === $completed) {
-                    continue;
+                $records->load(['customerTransmittal', 'orCrTransmittal', 'originalCrTransmittal', 'physicalPlateTransmittal']);
+                $affectedFormIds = [];
+
+                foreach ($records as $record) {
+                    /** @var LtoRecord $record */
+                    if ($completed) {
+                        if (! (bool) $record->has_original_cr) {
+                            throw ValidationException::withMessages([
+                                'record_ids' => "Vehicle {$record->cs_no}: Original CR copy must be confirmed by LTO before completing Bank/Company Transmittal.",
+                            ]);
+                        }
+                        if (! $record->canConfirmCncTransmittalReceipt()) {
+                            throw ValidationException::withMessages([
+                                'record_ids' => "Vehicle {$record->cs_no}: ".$this->bankTransmittalBlocker($record),
+                            ]);
+                        }
+
+                        $cncForm = $record->cncSignedTransmittal();
+                        if (! $cncForm || ! $transmittalWorkflow->canAccessBankTransmittal($user, $cncForm)) {
+                            throw ValidationException::withMessages([
+                                'record_ids' => "Vehicle {$record->cs_no}: Bank/Company Transmittal Receipt is restricted to CNC users with access to this area.",
+                            ]);
+                        }
+                        $affectedFormIds[$cncForm->id] = true;
+                        $recordFormIds[(string) $record->id] = $cncForm->id;
+                    } else {
+                        if (! $record->hasBankTransmittalCompleted()) {
+                            continue;
+                        }
+                        if ($this->bankTransmittalUndoIsLocked($record)) {
+                            throw ValidationException::withMessages([
+                                'record_ids' => "Bank/Company Transmittal cannot be undone for vehicle {$record->cs_no} after a later transmittal has been created.",
+                            ]);
+                        }
+                        $cncForm = $record->cncSignedTransmittal();
+                        if ($cncForm) {
+                            $affectedFormIds[$cncForm->id] = true;
+                        }
+                    }
                 }
 
-                if ($completed && ! $record->canConfirmCncTransmittalReceipt()) {
-                    throw ValidationException::withMessages([
-                        'record_ids' => "Vehicle {$record->cs_no}: ".$this->bankTransmittalBlocker($record),
-                    ]);
+                $now = now();
+
+                if ($completed && $uploadedFile !== null && $affectedFormIds !== []) {
+                    $lockedForms = CustomerTransmittal::query()
+                        ->whereKey(array_keys($affectedFormIds))
+                        ->orderBy('id')
+                        ->lockForUpdate()
+                        ->get();
+
+                    foreach ($lockedForms as $lockedForm) {
+                        abort_unless($transmittalWorkflow->canAccessBankTransmittal($user, $lockedForm), 403, 'Bank/Company Transmittal Receipt is restricted to CNC users with access to this area.');
+                        $transmittalWorkflow->storeBankReceiptOnForm(
+                            $lockedForm,
+                            $user,
+                            $uploadedFile,
+                            $now,
+                            $newFiles,
+                            $filesToCleanupAfterCommit
+                        );
+                        $receiptPayloadsByFormId[$lockedForm->id] = [
+                            'transmittal_id' => $lockedForm->id,
+                            'transmittal_ref' => $lockedForm->reference(),
+                            'preview_url' => route('customer-transmittals.bank-receipt.preview', $lockedForm),
+                            'download_url' => route('customer-transmittals.bank-receipt.preview', [$lockedForm, 'download' => 1]),
+                            'filename' => $lockedForm->bank_receipt_original_name ?: 'bank-transmittal-receipt.pdf',
+                            'mime_type' => $lockedForm->bank_receipt_mime_type ?: '',
+                            'audit' => 'Uploaded by '.($user->name ?: 'CNC team').' on '.$now->copy()->timezone('Asia/Manila')->format('M d, Y, g:i A').' PHT',
+                        ];
+                        $updatedFormsCount++;
+                    }
                 }
 
-                if (! $completed && $this->bankTransmittalUndoIsLocked($record)) {
-                    throw ValidationException::withMessages([
-                        'record_ids' => "Bank Transmittal cannot be undone for vehicle {$record->cs_no} after a later transmittal has been prepared.",
-                    ]);
+                foreach ($records as $record) {
+                    /** @var LtoRecord $record */
+                    if ($record->hasBankTransmittalCompleted() === $completed) {
+                        continue;
+                    }
+
+                    $activityLock->runWithRecordLock($record, $user, 'updating bank/company transmittal', function () use ($record, $completed, $user) {
+                        $this->saveBankTransmittal($record, $completed, $user->id);
+                    });
                 }
 
-                $activityLock->runWithRecordLock($record, $user, 'updating bank transmittal', function () use ($record, $completed, $user) {
-                    $this->saveBankTransmittal($record, $completed, $user->id);
-                });
+                if (! $completed && $affectedFormIds !== []) {
+                    $lockedForms = CustomerTransmittal::query()
+                        ->whereKey(array_keys($affectedFormIds))
+                        ->orderBy('id')
+                        ->lockForUpdate()
+                        ->get();
+
+                    foreach ($lockedForms as $lockedForm) {
+                        $transmittalWorkflow->clearBankReceiptIfUnconfirmed($lockedForm, $filesToCleanupAfterCommit);
+                    }
+                }
+
+                if ($filesToCleanupAfterCommit !== []) {
+                    $cleanupList = $filesToCleanupAfterCommit;
+                    DB::afterCommit(fn () => app(ImportedRegistrationWorkflow::class)->cleanup($cleanupList));
+                }
+            }, 3);
+        } catch (\Throwable $exception) {
+            app(ImportedRegistrationWorkflow::class)->cleanup($newFiles);
+            throw $exception;
+        }
+
+        $message = $completed
+            ? 'Bank/Company Transmittal Receipt uploaded and Bank/Company Transmittal marked as Completed.'
+            : 'Bank/Company Transmittal completion undone.';
+
+        if (! $request->expectsJson()) {
+            return back()->with('success', $message);
+        }
+
+        $responsePayload = [
+            'completed' => $completed,
+            'uploaded_forms' => $updatedFormsCount,
+            'message' => $message,
+        ];
+
+        if ($completed && $receiptPayloadsByFormId !== []) {
+            $receiptsByRecord = [];
+            foreach ($recordFormIds as $recordId => $formId) {
+                if (isset($receiptPayloadsByFormId[$formId])) {
+                    $receiptsByRecord[$recordId] = $receiptPayloadsByFormId[$formId];
+                }
             }
-        }, 3);
+            $responsePayload['receipt'] = reset($receiptPayloadsByFormId);
+            $responsePayload['receipts_by_record'] = $receiptsByRecord;
+        }
 
-        return response()->json(['completed' => $completed]);
+        return response()->json($responsePayload);
     }
 
     private function bankTransmittalBlocker(LtoRecord $record): string
@@ -553,10 +968,10 @@ class LtoRecordController extends Controller
         }
 
         if ($form && ! $form->isTransmitted()) {
-            return 'Bank Transmittal confirmation is locked. LTO must upload the signed transmittal file first.';
+            return 'Bank/Company Transmittal confirmation is locked. LTO must upload the signed transmittal file first.';
         }
 
-        return 'Original CR must be transmitted to CNC with a signed transmittal file uploaded by LTO before confirming Bank Transmittal.';
+        return 'Original CR must be transmitted to CNC with a signed transmittal file uploaded by LTO before confirming Bank/Company Transmittal.';
     }
 
     private function bankTransmittalUndoIsLocked(LtoRecord $record): bool
@@ -575,11 +990,26 @@ class LtoRecordController extends Controller
 
     private function saveBankTransmittal(LtoRecord $record, bool $completed, int $userId): void
     {
+        $before = [
+            'bank_transmittal_completed_at' => $record->bank_transmittal_completed_at?->toDateTimeString(),
+            'bank_transmittal_completed_by' => $record->bank_transmittal_completed_by,
+        ];
         $record->update([
             'bank_transmittal_completed_at' => $completed ? now() : null,
             'bank_transmittal_completed_by' => $completed ? $userId : null,
             'updated_by' => $userId,
         ]);
+        \App\Services\UserActivityLogger::record(
+            module: 'Transmittal',
+            action: 'vehicle.bank_transmittal.updated',
+            description: ($completed ? 'Confirmed' : 'Undid')." Bank/Company Transmittal for vehicle CS #{$record->cs_no}.",
+            subject: $record,
+            subjectLabel: (string) $record->cs_no,
+            beforeState: $before,
+            afterState: ['completed' => $completed],
+            undoHandler: 'undo_bank_transmittal',
+            undoPayload: ['records' => [$record->id => $before]],
+        );
     }
 
     public function destroy(Request $request, LtoRecord $record)
@@ -591,9 +1021,32 @@ class LtoRecordController extends Controller
             return redirect()->route('lto.show', $record)->with('error', 'Vehicle cannot be deleted while a transfer request is awaiting approval.');
         }
         $cs = $record->cs_no;
-        app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'deleting vehicle record', function () use ($record) {
-            DB::transaction(fn () => $this->lockVisibleRecord($record->id)->delete());
+        $deletedRow = null;
+        $linkedItemIds = [];
+        app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'deleting vehicle record', function () use ($record, &$deletedRow, &$linkedItemIds) {
+            DB::transaction(function () use ($record, &$deletedRow, &$linkedItemIds) {
+                $locked = $this->lockVisibleRecord($record->id);
+                $deletedRow = $locked->getAttributes();
+                $linkedItemIds = $locked->paymentRequestItems()->pluck('id')->all();
+                $locked->delete();
+            }, \App\Services\RfpSeries::TRANSACTION_ATTEMPTS);
         });
+
+        if ($deletedRow !== null) {
+            \App\Services\UserActivityLogger::record(
+                module: 'Vehicle',
+                action: 'vehicle.deleted',
+                description: "Deleted vehicle record CS #{$cs}.",
+                subject: null,
+                subjectLabel: (string) $cs,
+                beforeState: array_intersect_key($deletedRow, array_flip(['id', 'cs_no', 'brand', 'model', 'branch', 'region', 'customer', 'status'])),
+                afterState: null,
+                undoHandler: 'undo_vehicle_deleted',
+                undoPayload: ['row' => $deletedRow, 'item_ids' => $linkedItemIds],
+                actor: $request->user(),
+                request: $request,
+            );
+        }
 
         return redirect()->route('lto.index')->with('success', "Record CS #{$cs} was removed.");
     }
@@ -630,13 +1083,13 @@ class LtoRecordController extends Controller
         return back()->with('success', "Status updated to {$validated['status']}.");
     }
 
-    public function import(Request $request, VehicleSpreadsheet $importer, PendingVehicleImport $pending)
+    public function import(Request $request, VehicleSpreadsheet $importer, PendingVehicleImport $pending, EmergencyUploadBackup $backup)
     {
         try {
             $lockService = app(RequestActivityLock::class);
             $conflict = $lockService->checkAreaImport($request->user());
             if ($conflict) {
-                $area = $lockService->userArea($request->user());
+                $area = $conflict['area'] ?? $lockService->userArea($request->user());
                 return $this->failedImportResponse(["Another user ({$conflict['user_name']}) in your area ({$area}) is currently {$conflict['action']} vehicle records. Please wait until they finish to avoid conflicts."]);
             }
 
@@ -647,10 +1100,11 @@ class LtoRecordController extends Controller
                 'file.mimes' => 'Upload a valid Excel (.xlsx) workbook.',
                 'file.extensions' => 'Upload an Excel (.xlsx) file.',
             ]);
-            if ($draft = $pending->findByFilename($request, $request->file('file')->getClientOriginalName())) {
+            $file = $request->file('file');
+            if ($draft = $pending->findByFilename($request, $file->getClientOriginalName())) {
                 return redirect()->route('lto.index')->with('existing_vehicle_import', $draft['token']);
             }
-            $preview = $importer->preview($request->file('file'), $request->user());
+            $preview = $importer->preview($file, $request->user());
             if (! empty($preview['errors']) || ! empty($preview['rejected'])) {
                 $messages = array_values($preview['errors'] ?? []);
                 $csSpaceCount = (int) ($preview['cs_space_count'] ?? 0);
@@ -667,6 +1121,13 @@ class LtoRecordController extends Controller
                 }
 
                 return $this->failedImportResponse($messages, $preview['rejected']);
+            }
+            try {
+                $backup->capture($file, 'vehicle-imports');
+            } catch (\Throwable $exception) {
+                report($exception);
+
+                return $this->failedImportResponse(['The workbook backup could not be saved. Try uploading the workbook again.']);
             }
             $hasUnmatchedVariants = collect($preview['rows'] ?? [])->contains(fn ($row) => ! empty($row['variant_unmatched']) || ! empty($row['model_needs_selection']));
             if ($preview['warnings'] || $hasUnmatchedVariants || $request->boolean('save_as_draft')) {
@@ -1050,14 +1511,71 @@ class LtoRecordController extends Controller
             throw ValidationException::withMessages(['yana_status' => 'This vehicle was Imported as Registered and must retain its Registered status.']);
         }
         $user = $request->user();
-        if (($user->isLTOStaff() || $user->isLTOSupervisor())
-            && (! $user->assignedArea() || $values['region'] !== $user->assignedArea())) {
-            throw ValidationException::withMessages(['region' => $user->assignedArea()
-                ? 'AREA REGION must match your assigned area: '.$user->assignedArea().'.'
-                : 'Your account must have a valid assigned area before you can save vehicle records.']);
+        if ($user->isLTOStaff() || $user->isLTOSupervisor()) {
+            $accessible = $user->accessibleAreas();
+            if ($accessible === [] || ! in_array($values['region'], $accessible, true)) {
+                throw ValidationException::withMessages(['region' => $accessible !== []
+                    ? 'AREA REGION must match your assigned area: '.implode(', ', $accessible).'.'
+                    : 'Your account must have a valid assigned area before you can save vehicle records.']);
+            }
+        } elseif (($user->isLTOAdmin() || $user->isITAdmin()) && ! $unchangedLocation && ! $user->hasAllAreaAccess()) {
+            $accessible = $user->accessibleAreas();
+            if ($accessible === [] || ! in_array($values['region'], $accessible, true)) {
+                throw ValidationException::withMessages(['region' => $accessible !== []
+                    ? 'AREA REGION must be within your accessible area(s): '.implode(', ', $accessible).'.'
+                    : 'Your account must have a valid assigned area before you can save vehicle records.']);
+            }
         }
 
         return $values;
+    }
+
+    public function ignoreAcceptedMismatch(Request $request, LtoRecord $record): \Illuminate\Http\JsonResponse
+    {
+        if (! $this->visibleRecords()->whereKey($record->id)->exists()) {
+            abort(404);
+        }
+
+        $validated = $request->validate([
+            'field' => ['required', 'string', Rule::in(array_keys(\App\Services\RegistrationDocumentVerification::FIELDS))],
+        ]);
+        $field = $validated['field'];
+
+        $savedValue = DB::transaction(function () use ($record, $field): ?string {
+            /** @var LtoRecord $lockedRecord */
+            $lockedRecord = LtoRecord::query()->whereKey($record->id)->lockForUpdate()->firstOrFail();
+
+            $importedDocuments = $lockedRecord->importedRegistrationDocuments()->lockForUpdate()->get();
+            $registrationDocuments = \App\Models\VehicleRegistrationDocument::query()
+                ->whereHas('paymentRequestItem', fn ($query) => $query->where('lto_record_id', $lockedRecord->id))
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($importedDocuments->concat($registrationDocuments) as $document) {
+                $mismatches = $document->accepted_mismatches;
+                if (! is_array($mismatches) || $mismatches === []) {
+                    continue;
+                }
+                $remaining = array_values(array_filter(
+                    $mismatches,
+                    static fn ($mismatch): bool => is_array($mismatch) && ($mismatch['field'] ?? null) !== $field
+                ));
+                if (count($remaining) !== count($mismatches)) {
+                    $document->update(['accepted_mismatches' => $remaining]);
+                }
+            }
+
+            // Never modify the vehicle record or its saved system value when ignoring a mismatch.
+            $value = $lockedRecord->{$field};
+
+            return $value === null ? null : (string) $value;
+        });
+
+        return response()->json([
+            'ignored' => true,
+            'field' => $field,
+            'saved_value' => $savedValue,
+        ]);
     }
 
     private function validateBranch(string $branch): void

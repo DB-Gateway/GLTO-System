@@ -32,9 +32,8 @@
 <section class="rfp-section rfp-vehicle-details" data-rfp-fee-summary>
     <div class="rfp-section-body">
         <h2 class="rfp-section-title" style="margin-bottom:4px">{{ $feeSummaryTitle ?? 'Vehicle fees saved with this request' }}</h2>
-        <p class="rfp-hint">{{ $rfp->request_series_code ?: $rfp->rfp_number }} &middot; Amounts cover the entire request.</p>
     </div>
-    <div class="table-responsive" tabindex="0" role="region" aria-label="Saved vehicle fees">
+    <div class="table-responsive" data-table-compact="true" tabindex="0" role="region" aria-label="Saved vehicle fees">
         <table class="gls-table lto-style-table rfp-fee-summary-table">
             <thead>
                 <tr>

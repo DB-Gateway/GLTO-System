@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Models\CustomerTransmittal;
-use App\Models\DealerReceiptDocument;
 use App\Models\LtoRecord;
 use App\Models\PaymentRequest;
 use App\Models\PaymentRequestItem;
@@ -14,6 +13,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
@@ -27,14 +27,168 @@ class CustomerTransmittalWorkflow
             && ($user->isLTOStaff() || $user->isLTOSupervisor());
     }
 
+    public function canMutateForm(User $user, CustomerTransmittal $form): bool
+    {
+        if (! $this->canManage($user)) {
+            return false;
+        }
+        if ($form->isTransferred()) {
+            $fromArea = (string) ($form->document_plan['from_area'] ?? '');
+
+            return $user->isLTOSupervisor() && $fromArea !== '' && $user->canAccessArea($fromArea);
+        }
+
+        return true;
+    }
+
+    public function canPrepareTransferred(User $user, LtoRecord $record): bool
+    {
+        $transfer = $record->latestAcceptedTransferRequest;
+        $toArea = $transfer ? RfpRates::canonicalArea((string) $transfer->to_area) : '';
+        $fromArea = $transfer ? RfpRates::canonicalArea((string) $transfer->from_area) : '';
+        $recordArea = RfpRates::canonicalArea((string) $record->region);
+        $regionValid = $transfer !== null && (! $transfer->isReturnAccepted()
+            ? ($recordArea === $toArea && $record->customer_transmittal_id === null)
+            : ($recordArea === $fromArea));
+
+        return $this->canManage($user) && $user->isLTOSupervisor()
+            && $transfer !== null
+            && $toArea !== ''
+            && $fromArea !== ''
+            && $toArea !== $fromArea
+            && $user->canAccessArea($toArea)
+            && $regionValid
+            && $this->pendingTransferredDocuments($record) !== []
+            && $this->readyUnits(LtoRecord::query(), $user)->whereKey($record->id)->exists();
+    }
+
+    /**
+     * Confirmed documents that can be included in the next Other LTO Dept. return transmittal for this vehicle.
+     *
+     * @return array<int, string>
+     */
+    public function pendingTransferredDocuments(LtoRecord $record, ?int $excludeFormId = null): array
+    {
+        $existingForms = $record->activeTransferReturnForms($excludeFormId);
+
+        if ($existingForms->isEmpty()) {
+            $documents = ['or', 'cr_copy'];
+            if ((bool) $record->has_original_cr) {
+                $documents[] = 'original_cr';
+            }
+            if ((bool) $record->has_physical_plate) {
+                $documents[] = 'physical_plate';
+            }
+
+            return $documents;
+        }
+
+        if ($existingForms->contains(fn (CustomerTransmittal $form) => ! $form->isTransmitted())) {
+            return [];
+        }
+
+        $documents = [];
+        if ((bool) $record->has_original_cr
+            && ! $existingForms->contains(fn (CustomerTransmittal $form) => $form->coversTransferredDocument('original_cr', $record))) {
+            $documents[] = 'original_cr';
+        }
+        if ((bool) $record->has_physical_plate
+            && ! $existingForms->contains(fn (CustomerTransmittal $form) => $form->coversTransferredDocument('physical_plate', $record))) {
+            $documents[] = 'physical_plate';
+        }
+
+        return $documents;
+    }
+
+    private function signedTransferredTo(Builder $form, array|string $areas): Builder
+    {
+        $areaList = is_array($areas) ? $areas : [$areas];
+
+        return $form->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+            ->whereIn('customer_transmittals.document_plan->to_area', $areaList)
+            ->where('customer_transmittals.status', 'Transmitted')->whereNotNull('customer_transmittals.transmitted_at')
+            ->whereNotNull('customer_transmittals.path')->where('customer_transmittals.path', '!=', '');
+    }
+
     public function eligibleUnits(Builder $query, ?User $user = null): Builder
     {
-        return $this->readyUnits($query, $user)->where(function (Builder $eligible) {
-            $eligible->whereNull('lto_records.customer_transmittal_id')
-                ->orWhere(fn (Builder $plateReady) => $this->applyPhysicalPlateEligibility($plateReady))
-                ->orWhere(fn (Builder $originalCrReady) => $this->applyOriginalCrEligibility($originalCrReady))
-                ->orWhere(fn (Builder $orCrReady) => $this->applyOrCrEligibility($orCrReady));
+        $localAreaAliases = ($user !== null && ! $user->hasAllAreaAccess() && $user->accessibleAreas() !== [])
+            ? $this->workflow->areasAliases($user->accessibleAreas())
+            : null;
+
+        $local = $this->readyUnits(LtoRecord::query(), $user)->where(function (Builder $eligible) use ($user, $localAreaAliases) {
+            $eligible->where(function (Builder $localTracks) use ($localAreaAliases) {
+                if ($localAreaAliases !== null) {
+                    $localTracks->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $localAreaAliases);
+                }
+                $localTracks->where(function (Builder $tracks) {
+                    $tracks->where(fn (Builder $initial) => $initial->whereNull('lto_records.customer_transmittal_id')
+                        ->withoutActiveDestinationTransfer())
+                        ->orWhere(fn (Builder $plateReady) => $this->applyPhysicalPlateEligibility($plateReady))
+                        ->orWhere(fn (Builder $originalCrReady) => $this->applyOriginalCrEligibility($originalCrReady))
+                        ->orWhere(fn (Builder $orCrReady) => $this->applyOrCrEligibility($orCrReady));
+                });
+            });
+
+            if ($user?->isLTOSupervisor() && $user->accessibleAreas() !== []) {
+                $eligible->orWhere(fn (Builder $transfer) => $this->scopeTransferredPreparation($transfer, $user->accessibleAreas()));
+            }
         });
+
+        return $query->whereIn('lto_records.id', $local->select('lto_records.id'));
+    }
+
+    public function eligibleTransferredUnits(Builder $query, User $user): Builder
+    {
+        if (! $this->canManage($user) || ! $user->isLTOSupervisor() || $user->accessibleAreas() === []) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $this->scopeTransferredPreparation($this->readyUnits($query, $user), $user->accessibleAreas());
+    }
+
+    private function scopeTransferredPreparation(Builder $query, array|string $areas): Builder
+    {
+        $aliases = is_array($areas) ? $this->workflow->areasAliases($areas) : $this->workflow->areaAliases($areas);
+
+        return $query
+            ->where(function (Builder $transferContext) use ($aliases) {
+                $transferContext->where(function (Builder $active) use ($aliases) {
+                    $active->whereNull('lto_records.customer_transmittal_id')
+                        ->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases)
+                        ->whereHas('latestAcceptedTransferRequest', fn (Builder $accepted) => $accepted
+                            ->whereNull('area_transfer_requests.return_accepted_at')
+                            ->whereIn(DB::raw('UPPER(TRIM(area_transfer_requests.to_area))'), $aliases)
+                            ->whereRaw('UPPER(TRIM(area_transfer_requests.from_area)) != UPPER(TRIM(area_transfer_requests.to_area))'));
+                })->orWhere(function (Builder $returned) use ($aliases) {
+                    $returned->whereHas('latestAcceptedTransferRequest', fn (Builder $accepted) => $accepted
+                        ->whereNotNull('area_transfer_requests.return_accepted_at')
+                        ->whereIn(DB::raw('UPPER(TRIM(area_transfer_requests.to_area))'), $aliases)
+                        ->whereRaw('UPPER(TRIM(area_transfer_requests.from_area)) != UPPER(TRIM(area_transfer_requests.to_area))')
+                        ->whereRaw('UPPER(TRIM(lto_records.region)) = UPPER(TRIM(area_transfer_requests.from_area))'));
+                });
+            })
+            ->whereDoesntHave('transferredTransmittals', fn (Builder $form) => $form
+                ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                ->where(fn (Builder $unsigned) => $unsigned
+                    ->where('customer_transmittals.status', '!=', CustomerTransmittal::STATUS_TRANSMITTED)
+                    ->orWhereNull('customer_transmittals.transmitted_at')
+                    ->orWhereNull('customer_transmittals.path')
+                    ->orWhere('customer_transmittals.path', '')))
+            ->where(function (Builder $remaining) {
+                $remaining->whereDoesntHave('transferredTransmittals', fn (Builder $form) => $form
+                    ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED))
+                    ->orWhere(fn (Builder $plate) => $plate
+                        ->where('lto_records.has_physical_plate', true)
+                        ->whereDoesntHave('transferredTransmittals', fn (Builder $form) => $form
+                            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                            ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate')))
+                    ->orWhere(fn (Builder $originalCr) => $originalCr
+                        ->where('lto_records.has_original_cr', true)
+                        ->whereDoesntHave('transferredTransmittals', fn (Builder $form) => $form
+                            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                            ->whereJsonContains('customer_transmittals.document_plan->documents', 'original_cr')));
+            });
     }
 
     public function eligiblePhysicalPlateUnits(Builder $query, ?User $user = null): Builder
@@ -45,8 +199,7 @@ class CustomerTransmittalWorkflow
 
     public function eligibleOriginalCrUnits(Builder $query, ?User $user = null): Builder
     {
-        return $this->readyUnits($query, $user)
-            ->where(fn (Builder $originalCrReady) => $this->applyOriginalCrEligibility($originalCrReady));
+        return $this->applyOriginalCrEligibility($this->readyUnits($query, $user));
     }
 
     public function eligibleOrCrUnits(Builder $query, ?User $user = null): Builder
@@ -63,6 +216,10 @@ class CustomerTransmittalWorkflow
 
         if (! $this->eligibleUnits(LtoRecord::query(), $user)->whereKey($record->id)->exists()) {
             return false;
+        }
+
+        if ($record->hasActiveDestinationTransfer() || $record->isDestinationFollowUpReturnFor($user)) {
+            return $user !== null && $this->canPrepareTransferred($user, $record);
         }
 
         if ($record->customer_transmittal_id !== null && $record->usesDocumentScopedTransmittal()) {
@@ -87,10 +244,60 @@ class CustomerTransmittalWorkflow
     {
         $visible = $this->workflow->visibleRecords($user)->select('lto_records.id');
 
-        $query = CustomerTransmittal::query()->where(fn (Builder $forms) => $this->forRecordLinks($forms,
-            fn (Builder $form, string $relation, string $column) => $form->whereHas($relation)
-                ->whereDoesntHave($relation, fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
-                ->whereRaw("(SELECT COUNT(*) FROM lto_records WHERE lto_records.{$column} = customer_transmittals.id) = customer_transmittals.records_count")));
+        $query = CustomerTransmittal::query()->where(function (Builder $forms) use ($user, $visible) {
+            $this->forRecordLinks($forms, function (Builder $form, string $relation, string $column) use ($visible) {
+                $countSql = $relation === 'transferredRecords'
+                    ? '(SELECT COUNT(*) FROM transferred_transmittal_records WHERE transferred_transmittal_records.customer_transmittal_id = customer_transmittals.id) = customer_transmittals.records_count'
+                    : "(SELECT COUNT(*) FROM lto_records WHERE lto_records.{$column} = customer_transmittals.id) = customer_transmittals.records_count";
+
+                return $form->whereHas($relation)
+                    ->whereDoesntHave($relation, fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
+                    ->whereRaw($countSql);
+            });
+
+            $forms->orWhere(function (Builder $mixed) use ($visible) {
+                $mixed->where('customer_transmittals.document_plan->mixed_follow_up', true)
+                    ->where(fn (Builder $has) => $has
+                        ->whereHas('orCrRecords')
+                        ->orWhereHas('plateRecords')
+                        ->orWhereHas('originalCrRecords'))
+                    ->whereDoesntHave('orCrRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
+                    ->whereDoesntHave('plateRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
+                    ->whereDoesntHave('originalCrRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
+                    ->whereRaw('(SELECT COUNT(*) FROM lto_records WHERE lto_records.or_cr_transmittal_id = customer_transmittals.id OR lto_records.physical_plate_transmittal_id = customer_transmittals.id OR lto_records.original_cr_transmittal_id = customer_transmittals.id) = customer_transmittals.records_count');
+            });
+
+            if ($user->can('view-area-transfers')) {
+                if (($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess()) {
+                    $forms->orWhere(fn (Builder $transferred) => $transferred
+                        ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                        ->whereHas('transferredRecords')
+                        ->whereDoesntHave('transferredRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
+                        ->whereRaw('(SELECT COUNT(*) FROM transferred_transmittal_records WHERE transferred_transmittal_records.customer_transmittal_id = customer_transmittals.id) = customer_transmittals.records_count'));
+                } elseif ($user->accessibleAreas() !== []) {
+                    $areas = $user->accessibleAreas();
+                    // Destination LTO can always view the return transmittals it created/uploaded (even after origin accepts).
+                    $forms->orWhere(function (Builder $sentReturn) use ($areas, $user) {
+                        $sentReturn->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                            ->whereIn('customer_transmittals.document_plan->from_area', $areas)
+                            ->whereHas('transferredRecords')
+                            ->whereRaw('(SELECT COUNT(*) FROM transferred_transmittal_records WHERE transferred_transmittal_records.customer_transmittal_id = customer_transmittals.id) = customer_transmittals.records_count');
+                        if ($user->isLTOStaff()) {
+                            $sentReturn->whereDoesntHave('transferredRecords', fn (Builder $records) => $records
+                                ->whereDoesntHave('latestAcceptedTransferRequest', fn (Builder $tr) => $tr->where('assigned_to', $user->id)));
+                        }
+                    });
+                    // Origin LTO can view signed return transmittals sent back to their area (both before and after accepting).
+                    $forms->orWhere(fn (Builder $receivedReturn) => $this->signedTransferredTo($receivedReturn, $areas)
+                        ->whereHas('transferredRecords')
+                        ->whereRaw('(SELECT COUNT(*) FROM transferred_transmittal_records WHERE transferred_transmittal_records.customer_transmittal_id = customer_transmittals.id) = customer_transmittals.records_count'));
+                }
+            }
+        });
+
+        if (! $user->can('view-area-transfers')) {
+            $query->where('customer_transmittals.type', '!=', CustomerTransmittal::TYPE_TRANSFERRED);
+        }
 
         if ($user->isCNC()) {
             $query->where(function (Builder $cnc) {
@@ -133,6 +340,7 @@ class CustomerTransmittalWorkflow
             'orCrRecords' => [CustomerTransmittal::TYPE_OR_CR],
             'plateRecords' => [CustomerTransmittal::TYPE_PHYSICAL_PLATE],
             'originalCrRecords' => [CustomerTransmittal::TYPE_ORIGINAL_CR],
+            'transferredRecords' => [CustomerTransmittal::TYPE_TRANSFERRED],
         ];
         foreach (CustomerTransmittal::recordLinks() as $relation => $column) {
             $forms->orWhere(fn (Builder $form) => $filter($form->whereIn('customer_transmittals.type', $types[$relation]), $relation, $column));
@@ -143,9 +351,9 @@ class CustomerTransmittalWorkflow
     {
         abort_unless($this->canManage($user), 403);
         $ids = $this->normalizeIds($recordIds);
-        $records = $this->workflow->visibleRecords($user)
+        $records = $this->selectionRecords($user)
             ->whereKey($ids)
-            ->with(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'importedRegistrationDocuments', 'paymentRequests.items.registrationDocuments'])
+            ->with(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'transferredTransmittal', 'transferredTransmittals', 'latestAcceptedTransferRequest', 'importedRegistrationDocuments', 'paymentRequests.items.registrationDocuments'])
             ->orderBy('id')
             ->get();
         $options = $this->documentOptions($records);
@@ -160,7 +368,7 @@ class CustomerTransmittalWorkflow
                 : ['destination' => 'dealer', 'original_cr' => $options['canIncludeOriginalCrForDealer'], 'physical_plate' => $options['canIncludePhysicalPlate']];
         }
         [$type, $plan] = $this->resolveSelection($user, $ids, $records, $requestedType, $include);
-        $isPartial = $plan ? $plan['step'] === 1 && count($plan['documents']) < 4
+        $isPartial = $plan ? $type !== CustomerTransmittal::TYPE_TRANSFERRED && $plan['step'] === 1 && count($plan['documents']) < 4
             : $records->contains(fn (LtoRecord $record) => ! (bool) $record->has_physical_plate);
         $header = $plan ? (new CustomerTransmittal(['type' => $type, 'document_plan' => $plan]))->header()
             : CustomerTransmittal::headerFor($type, $isPartial, $records->first()?->customerTransmittal?->type);
@@ -179,6 +387,9 @@ class CustomerTransmittalWorkflow
             'can_choose_cnc' => $canChooseCnc,
             'vehicles' => $records->map(fn (LtoRecord $record) => $this->previewSnapshot($record, $type, $plan))->all(),
             'documentScoped' => $plan !== null,
+            'isMixedFollowUp' => (bool) ($plan['mixed_follow_up'] ?? false),
+            'transferFromArea' => $plan['from_area'] ?? null,
+            'transferToArea' => $plan['to_area'] ?? null,
             'stepDestination' => $stepDestination,
             'includeOriginalCr' => in_array('original_cr', $plan['documents'] ?? [], true),
             'includePhysicalPlate' => in_array('physical_plate', $plan['documents'] ?? [], true),
@@ -193,28 +404,57 @@ class CustomerTransmittalWorkflow
 
         return DB::transaction(function () use ($user, $ids, $requestedType, $receivedBy, $preparedBy, $include) {
             $records = $this->lockRegistrationRecords($ids, $user);
-            $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'importedRegistrationDocuments', 'paymentRequests.items.registrationDocuments']);
+            $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'transferredTransmittal', 'transferredTransmittals', 'latestAcceptedTransferRequest', 'importedRegistrationDocuments', 'paymentRequests.items.registrationDocuments']);
             [$type, $plan] = $this->resolveSelection($user, $ids, $records, $requestedType, $include);
             $transmittal = CustomerTransmittal::create([
-                'type' => $type, 'status' => 'Pending', 'prepared_by' => $user->id,
+                'type' => $type, 'status' => CustomerTransmittal::STATUS_PENDING, 'prepared_by' => $user->id,
                 'prepared_by_name' => trim((string) $preparedBy) ?: $user->name,
                 'received_by' => trim((string) $receivedBy) ?: null,
                 'records_count' => $records->count(),
                 'vehicles' => $records->map(fn (LtoRecord $record) => $this->snapshot($record, $type, $plan))->all(),
                 'document_plan' => $plan,
             ]);
+            $isMixedFollowUp = (bool) ($plan['mixed_follow_up'] ?? false);
             $linkColumn = CustomerTransmittal::recordLinks()[$transmittal->recordLink()];
             foreach ($records as $record) {
-                $attributes = [$linkColumn => $transmittal->id, 'updated_by' => $user->id];
-                if ($linkColumn === 'customer_transmittal_id') {
-                    $attributes['customer_transmittal_includes_plate'] = $plan
-                        ? $transmittal->includesDocument('physical_plate') : (bool) $record->has_physical_plate;
-                    if ($plan !== null && $record->original_cr_transmittal_id === null) {
-                        $attributes['bank_transmittal_completed_at'] = null;
-                        $attributes['bank_transmittal_completed_by'] = null;
+                $attributes = ['updated_by' => $user->id];
+                if ($isMixedFollowUp) {
+                    $docs = $plan['record_documents'][$record->id] ?? [];
+                    if (in_array('physical_plate', $docs, true)) {
+                        $attributes['physical_plate_transmittal_id'] = $transmittal->id;
+                    }
+                    if (in_array('original_cr', $docs, true)) {
+                        $attributes['original_cr_transmittal_id'] = $transmittal->id;
+                    }
+                    if (in_array('or', $docs, true) || in_array('cr_copy', $docs, true)) {
+                        $attributes['or_cr_transmittal_id'] = $transmittal->id;
+                    }
+                } else {
+                    $attributes[$linkColumn] = $transmittal->id;
+                    if ($linkColumn === 'customer_transmittal_id') {
+                        $attributes['customer_transmittal_includes_plate'] = $plan
+                            ? $transmittal->includesDocument('physical_plate') : (bool) $record->has_physical_plate;
+                        if ($plan !== null && $record->original_cr_transmittal_id === null) {
+                            $attributes['bank_transmittal_completed_at'] = null;
+                            $attributes['bank_transmittal_completed_by'] = null;
+                        }
                     }
                 }
                 $record->update($attributes);
+                if ($transmittal->isTransferred()) {
+                    $activeTransfer = $record->latestAcceptedTransferRequest;
+                    $transferId = $activeTransfer?->id;
+                    DB::table('transferred_transmittal_records')->insert([
+                        'customer_transmittal_id' => $transmittal->id,
+                        'lto_record_id' => $record->id,
+                        'area_transfer_request_id' => $transferId,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                    if ($activeTransfer !== null && ! $activeTransfer->isReturnAccepted() && $activeTransfer->return_transmittal_id === null) {
+                        $activeTransfer->update(['return_transmittal_id' => $transmittal->id]);
+                    }
+                }
             }
 
             return $transmittal;
@@ -307,6 +547,21 @@ class CustomerTransmittalWorkflow
                 || ($include !== null && strtolower(trim((string) ($include['destination'] ?? ''))) === 'cnc'))
             && $records->isNotEmpty()
             && $records->every(fn (LtoRecord $record) => (float) ($record->outstanding_balance ?? 0) > 0);
+        $hasActiveTransfer = $records->contains(fn (LtoRecord $record) => $record->hasActiveDestinationTransfer()
+            || $record->isDestinationFollowUpReturnFor($user));
+        if ($normalizedRequested === CustomerTransmittal::TYPE_TRANSFERRED || $hasActiveTransfer) {
+            if ($records->count() !== count($ids) || ! $records->every(fn (LtoRecord $record) => $this->canPrepareTransferred($user, $record))) {
+                throw ValidationException::withMessages(['record_ids' => 'The processing area supervisor can create an Other LTO Dept. transmittal after OR and CR Copy are uploaded. Select eligible transferred vehicles.']);
+            }
+            if (! in_array($normalizedRequested, ['', CustomerTransmittal::TYPE_TRANSFERRED], true)) {
+                throw ValidationException::withMessages(['record_ids' => 'Use Other LTO Dept. to return these vehicles to their origin area.']);
+            }
+            foreach ($records as $record) {
+                $this->assertDocumentsStored($record);
+            }
+
+            return [CustomerTransmittal::TYPE_TRANSFERRED, $this->transferredPlan($records, $user, 'record_ids')];
+        }
         $hasDealerPrimary = $records->contains(fn (LtoRecord $record) => $record->customer_transmittal_id !== null);
         $followUp = in_array($requestedType, [CustomerTransmittal::TYPE_ORIGINAL_CR, CustomerTransmittal::TYPE_OR_CR], true)
             || ($hasDealerPrimary && $records->contains(fn (LtoRecord $record) => $record->customerTransmittal?->isDocumentScoped() ?? false));
@@ -314,8 +569,8 @@ class CustomerTransmittalWorkflow
             return [$this->validateEligibleSelection($user, $ids, $records, $requestedType), null];
         }
 
-        if ($records->count() !== count($ids)
-            || $this->readyUnits(LtoRecord::query(), $user)->whereKey($ids)->count() !== count($ids)) {
+        $ready = $this->readyUnits(LtoRecord::query(), $user);
+        if ($records->count() !== count($ids) || $ready->whereKey($ids)->count() !== count($ids)) {
             throw ValidationException::withMessages(['record_ids' => 'Select available vehicles with OR and CR and no pending transfer or unpaid short payments.']);
         }
         foreach ($records as $record) {
@@ -337,14 +592,31 @@ class CustomerTransmittalWorkflow
 
         if ($include !== null) {
             if ($hasDealerPrimary) {
-                throw ValidationException::withMessages(['record_ids' => 'The initial Dealer transmittal has already been prepared for at least one selected vehicle.']);
+                $includeDest = strtolower(trim((string) ($include['destination'] ?? 'dealer')));
+                if ($includeDest !== 'cnc' && $records->every(fn (LtoRecord $record) => $record->customer_transmittal_id !== null)) {
+                    $mixedPlan = $this->resolveMixedDealerFollowUpPlan($records);
+                    if ($mixedPlan !== null) {
+                        return $mixedPlan;
+                    }
+                }
+                throw ValidationException::withMessages(['record_ids' => 'The initial Dealer transmittal has already been created for at least one selected vehicle.']);
             }
 
             return $this->primaryPlan($records, $include, $requestedType);
         }
 
         if ($records->contains(fn (LtoRecord $record) => $record->customer_transmittal_id === null)) {
-            throw ValidationException::withMessages(['record_ids' => 'Unprepared vehicles and additional document transmittal vehicles require separate forms.']);
+            throw ValidationException::withMessages(['record_ids' => 'Vehicles without a transmittal and additional document transmittal vehicles require separate forms.']);
+        }
+
+        if (in_array($normalizedRequested, [CustomerTransmittal::TYPE_CASH, 'dealer'], true)) {
+            $mixedPlan = $this->resolveMixedDealerFollowUpPlan($records);
+            if ($mixedPlan !== null) {
+                return $mixedPlan;
+            }
+            throw ValidationException::withMessages([
+                'record_ids' => 'Vehicles with an outstanding balance require Original CR to be transmitted to CNC separately from Dealer follow-up transmittals.',
+            ]);
         }
 
         if ($requestedType === null) {
@@ -357,6 +629,10 @@ class CustomerTransmittalWorkflow
                 return collect($record->pendingDocumentFollowUps())->keys()->first();
             })->unique();
             if ($nextTypes->count() !== 1 || $nextTypes->first() === null) {
+                $mixedPlan = $this->resolveMixedDealerFollowUpPlan($records);
+                if ($mixedPlan !== null) {
+                    return $mixedPlan;
+                }
                 throw ValidationException::withMessages(['record_ids' => 'Select vehicles with the same pending transmittal document.']);
             }
             $requestedType = $nextTypes->first();
@@ -370,15 +646,136 @@ class CustomerTransmittalWorkflow
             default => fn () => false,
         };
         if (! $records->every($eligible)) {
-            throw ValidationException::withMessages(['record_ids' => 'Confirm the required document for every selected vehicle before preparing this transmittal.']);
+            throw ValidationException::withMessages(['record_ids' => 'Confirm the required document for every selected vehicle before creating this transmittal.']);
         }
 
         $plans = $records->map(fn (LtoRecord $record) => $record->resolvePendingFollowUpPlan($type))->unique();
         if ($plans->count() !== 1) {
-            throw ValidationException::withMessages(['record_ids' => 'Prepare vehicles with different transmittal documents separately.']);
+            $mixedPlan = $this->resolveMixedDealerFollowUpPlan($records);
+            if ($mixedPlan !== null) {
+                return $mixedPlan;
+            }
+            throw ValidationException::withMessages(['record_ids' => 'Create vehicles with different transmittal documents separately.']);
         }
 
         return [$type, $plans->first()];
+    }
+
+    private function resolveMixedDealerFollowUpPlan(Collection $records): ?array
+    {
+        $recordDocuments = [];
+        $allDocuments = [];
+        $steps = [];
+
+        foreach ($records as $record) {
+            $dealerPlans = array_filter(
+                $record->readyDocumentFollowUpPlans(),
+                fn (array $plan) => ($plan['destination'] ?? 'dealer') === 'dealer'
+            );
+            if ($dealerPlans === []) {
+                return null;
+            }
+
+            $docs = [];
+            foreach ($dealerPlans as $plan) {
+                $steps[] = (int) ($plan['step'] ?? 2);
+                foreach ($plan['documents'] ?? [] as $doc) {
+                    if ($doc === 'original_cr' && (float) ($record->outstanding_balance ?? 0) > 0) {
+                        continue;
+                    }
+                    $docs[] = $doc;
+                }
+            }
+            $docs = array_values(array_unique($docs));
+            if ($docs === []) {
+                return null;
+            }
+            $recordDocuments[$record->id] = $docs;
+            $allDocuments = array_values(array_unique([...$allDocuments, ...$docs]));
+        }
+
+        return [
+            CustomerTransmittal::TYPE_CASH,
+            [
+                'step' => $steps !== [] ? min($steps) : 2,
+                'destination' => 'dealer',
+                'documents' => $allDocuments,
+                'mixed_follow_up' => true,
+                'record_documents' => $recordDocuments,
+            ],
+        ];
+    }
+
+    private function transferredPlan(Collection $records, User $user, string $field, ?int $excludeFormId = null): array
+    {
+        $areas = $records->map(fn (LtoRecord $record) => RfpRates::canonicalArea((string) $record->latestAcceptedTransferRequest?->from_area))->unique();
+        $destAreas = $records->map(fn (LtoRecord $record) => RfpRates::canonicalArea((string) $record->latestAcceptedTransferRequest?->to_area))->unique();
+        $from = $destAreas->count() === 1 ? (string) $destAreas->first() : '';
+        if ($areas->count() !== 1 || ! $areas->first() || $from === '' || ! $user->canAccessArea($from) || $from === $areas->first()
+            || ! $records->every(function (LtoRecord $record) use ($from, $areas): bool {
+                $transfer = $record->latestAcceptedTransferRequest;
+                if ($transfer === null || RfpRates::canonicalArea((string) $transfer->to_area) !== $from) {
+                    return false;
+                }
+                $recordArea = RfpRates::canonicalArea((string) $record->region);
+
+                return $transfer->isReturnAccepted()
+                    ? $recordArea === $areas->first()
+                    : $recordArea === $from;
+            })) {
+            throw ValidationException::withMessages([$field => 'Select transferred vehicles from the same origin area.']);
+        }
+
+        $recordDocuments = [];
+        $hasInitial = false;
+        $hasFollowUp = false;
+        $maxExistingStep = 0;
+
+        foreach ($records as $record) {
+            $existingForms = $record->activeTransferReturnForms($excludeFormId);
+            if ($existingForms->isEmpty()) {
+                $hasInitial = true;
+            } else {
+                $hasFollowUp = true;
+                $maxExistingStep = max($maxExistingStep, (int) $existingForms->max(fn (CustomerTransmittal $form) => $form->stepNumber()));
+            }
+
+            $docs = $this->pendingTransferredDocuments($record, $excludeFormId);
+            if ($docs === []) {
+                throw ValidationException::withMessages([$field => 'Every selected vehicle must have confirmed documents ready to transmit to the origin area.']);
+            }
+            $recordDocuments[$record->id] = $docs;
+        }
+
+        if ($hasInitial && $hasFollowUp) {
+            throw ValidationException::withMessages([$field => 'Initial and follow-up Other LTO Dept. transmittals require separate forms.']);
+        }
+
+        $canonicalOrder = ['or', 'cr_copy', 'original_cr', 'physical_plate'];
+        $union = [];
+        foreach ($canonicalOrder as $doc) {
+            foreach ($recordDocuments as $docs) {
+                if (in_array($doc, $docs, true)) {
+                    $union[] = $doc;
+                    break;
+                }
+            }
+        }
+
+        $plan = [
+            'step' => $maxExistingStep + 1,
+            'destination' => 'origin_lto',
+            'from_area' => $from,
+            'to_area' => $areas->first(),
+            'documents' => $union,
+        ];
+
+        $uniqueDocSets = collect($recordDocuments)->map(fn (array $docs) => implode(',', $docs))->unique();
+        if ($uniqueDocSets->count() > 1) {
+            $plan['record_documents'] = $recordDocuments;
+        }
+
+        return $plan;
     }
 
     private function normalizeIds(array $recordIds): array
@@ -400,16 +797,16 @@ class CustomerTransmittalWorkflow
         foreach ($records as $record) {
             if ($record->hasPartialStep1Transmittal() && ! $record->step1TransmittalConfirmed()) {
                 $prerequisite = $record->customerTransmittal?->isFinancing()
-                    ? 'CNC must confirm Bank Transmittal for the first transmittal'
+                    ? 'CNC must confirm Bank/Company Transmittal for the first transmittal'
                     : 'The dealer must click Save Received Items for the first transmittal';
                 throw ValidationException::withMessages([
-                    'record_ids' => "Step 2 is locked for vehicle {$record->cs_no}. {$prerequisite} before preparing the Physical Plate transmittal.",
+                    'record_ids' => "Step 2 is locked for vehicle {$record->cs_no}. {$prerequisite} before creating the Physical Plate transmittal.",
                 ]);
             }
             if ($record->customer_transmittal_id && ! ($record->customerTransmittal?->isTransmitted() ?? false)) {
                 $ref = $record->customerTransmittal?->reference() ?: 'initial transmittal';
                 throw ValidationException::withMessages([
-                    'record_ids' => "Vehicle {$record->cs_no} has an ongoing {$transmittalLabel} ({$ref}) awaiting signed scan upload. Complete and confirm the first transmittal before preparing another.",
+                    'record_ids' => "Vehicle {$record->cs_no} has an ongoing {$transmittalLabel} ({$ref}) awaiting signed scan upload. Complete and confirm the first transmittal before creating another.",
                 ]);
             }
             if ($record->physical_plate_transmittal_id && ! ($record->physicalPlateTransmittal?->isTransmitted() ?? false)) {
@@ -514,14 +911,9 @@ class CustomerTransmittalWorkflow
         return $resolvedType;
     }
 
-    public function hasCompleteTransmittalDocuments(LtoRecord $record): bool
-    {
-        return (bool) $record->has_original_cr && (bool) $record->has_physical_plate;
-    }
-
     public function allowsDealerDestination(LtoRecord $record): bool
     {
-        return true;
+        return ! $record->hasActiveDestinationTransfer();
     }
 
     public function allowsCncDestination(LtoRecord $record): bool
@@ -537,9 +929,10 @@ class CustomerTransmittalWorkflow
             DB::transaction(function () use ($transmittal, $user, $file, &$newFiles) {
                 $recordIds = $transmittal->vehicles ? array_column($transmittal->vehicles, 'id') : [];
                 $records = $this->lockRegistrationRecords($recordIds);
-                $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal']);
+                $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'transferredTransmittal', 'transferredTransmittals', 'latestAcceptedTransferRequest']);
                 $current = CustomerTransmittal::query()->lockForUpdate()->findOrFail($transmittal->id);
                 abort_unless($this->visibleTransmittals($user)->whereKey($current->id)->exists(), 404);
+                abort_unless($this->canMutateForm($user, $current), 403);
                 abort_if($current->isTransmitted() || filled($current->path), 409, 'The signed transmittal has already been uploaded.');
 
                 if ($current->isDocumentScoped()) {
@@ -547,7 +940,7 @@ class CustomerTransmittalWorkflow
                 } elseif ($current->isPhysicalPlate()) {
                     if ($records->contains(fn (LtoRecord $record) => ! $record->step1TransmittalConfirmed())) {
                         $prerequisite = $current->isCncDestination()
-                            ? 'CNC must confirm Bank Transmittal for the first transmittal of every vehicle'
+                            ? 'CNC must confirm Bank/Company Transmittal for the first transmittal of every vehicle'
                             : 'The dealer must click Save Received Items for the first transmittal of every vehicle';
                         throw ValidationException::withMessages(['document' => "Step 2 is locked. {$prerequisite} before uploading the signed Physical Plate transmittal."]);
                     }
@@ -580,10 +973,11 @@ class CustomerTransmittalWorkflow
                     throw new \RuntimeException('The signed transmittal could not be saved.');
                 }
                 $newFiles[] = ['disk' => $disk, 'path' => $path];
+                app(EmergencyUploadBackup::class)->capture($file, 'customer-transmittals', $disk, $path);
                 $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
                 $name = mb_substr(preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?: 'signed-transmittal.'.$file->extension(), 0, 255);
                 $current->update([
-                    'status' => 'Transmitted', 'disk' => $disk, 'path' => $path,
+                    'status' => CustomerTransmittal::STATUS_TRANSMITTED, 'disk' => $disk, 'path' => $path,
                     'original_name' => $name, 'mime_type' => $file->getMimeType(), 'size' => $file->getSize(),
                     'uploaded_by' => $user->id, 'transmitted_at' => now(),
                 ]);
@@ -602,22 +996,50 @@ class CustomerTransmittalWorkflow
             $records = $this->lockRegistrationRecords(array_column($transmittal->vehicles ?? [], 'id'));
             $current = CustomerTransmittal::query()->lockForUpdate()->findOrFail($transmittal->id);
             abort_unless($this->visibleTransmittals($user)->whereKey($current->id)->exists(), 404);
+            abort_unless($this->canMutateForm($user, $current), 403);
             abort_unless($current->isTransmitted(), 409, 'There is no signed transmittal upload to undo.');
+            if ($current->hasBankReceipt()) {
+                throw ValidationException::withMessages(['document' => 'Undo the Bank/Company Transmittal Receipt upload before undoing this signed transmittal scan.']);
+            }
 
             if ($current->isDocumentScoped()) {
+                $isMixedFollowUp = (bool) ($current->document_plan['mixed_follow_up'] ?? false);
                 $link = CustomerTransmittal::recordLinks()[$current->recordLink()];
+                $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'transferredTransmittal', 'transferredTransmittals', 'latestAcceptedTransferRequest', 'dealerReceiptDocuments']);
                 abort_unless($records->count() === $current->records_count
-                    && $records->every(fn (LtoRecord $record) => (int) $record->{$link} === (int) $current->id), 409);
-                $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'dealerReceiptDocuments']);
+                    && $records->every(fn (LtoRecord $record) => $current->isTransferred()
+                        ? $record->transferredTransmittals->contains('id', $current->id)
+                        : ($isMixedFollowUp
+                            ? in_array((int) $current->id, array_map('intval', [
+                                $record->physical_plate_transmittal_id,
+                                $record->original_cr_transmittal_id,
+                                $record->or_cr_transmittal_id,
+                            ]), true)
+                            : (int) $record->{$link} === (int) $current->id)), 409);
                 $stages = app(DealerReceivingStage::class);
                 foreach ($records as $record) {
-                    if ($record->hasLaterPreparedTransmittal($current->stepNumber(), $current)) {
-                        throw ValidationException::withMessages(['document' => 'This transmittal has a later prepared step and cannot be undone.']);
+                    if ($current->isTransferred() && \App\Models\AreaTransferRequest::query()
+                        ->whereNotNull('return_accepted_at')
+                        ->where('return_accepted_at', '>=', $current->transmitted_at)
+                        ->where(fn (Builder $transferQuery) => $transferQuery
+                            ->where('return_transmittal_id', $current->id)
+                            ->orWhereHas('returnTransmittals', fn (Builder $rt) => $rt->whereKey($current->id)))
+                        ->exists()) {
+                        throw ValidationException::withMessages(['document' => 'Cannot undo this signed return transmittal because the origin area has already accepted the return.']);
                     }
-                    $stage = $stages->stageForForm($record, $current);
-                    if (($current->isCncDestination() && $record->hasBankTransmittalCompleted())
-                        || ($stage !== null && ($stages->saved($record, $stage) || $stages->documents($record, $stage)->isNotEmpty()))) {
-                        throw ValidationException::withMessages(['document' => 'Undo the receiving confirmation and receipt documents for this transmittal before undoing its signed scan.']);
+                    if ($current->isTransferred()
+                        && $record->activeTransferReturnForms()->contains(fn (CustomerTransmittal $form) => (int) $form->id !== (int) $current->id && $form->stepNumber() > $current->stepNumber())) {
+                        throw ValidationException::withMessages(['document' => 'This transmittal has a later created step and cannot be undone.']);
+                    }
+                    if ($record->hasLaterPreparedTransmittal($current->stepNumber(), $current)) {
+                        throw ValidationException::withMessages(['document' => 'This transmittal has a later created step and cannot be undone.']);
+                    }
+                    if (! $current->isTransferred()) {
+                        $stage = $stages->stageForForm($record, $current);
+                        if (($current->isCncDestination() && $record->hasBankTransmittalCompleted())
+                            || ($stage !== null && ($stages->saved($record, $stage) || $stages->documents($record, $stage)->isNotEmpty()))) {
+                            throw ValidationException::withMessages(['document' => 'Undo the receiving confirmation and receipt documents for this transmittal before undoing its signed scan.']);
+                        }
                     }
                 }
             } elseif ($current->isPhysicalPlate()) {
@@ -653,11 +1075,280 @@ class CustomerTransmittalWorkflow
 
             $file = $current->only(['disk', 'path']);
             $current->update([
-                'status' => 'Pending', 'disk' => null, 'path' => null, 'original_name' => null,
+                'status' => CustomerTransmittal::STATUS_PENDING, 'disk' => null, 'path' => null, 'original_name' => null,
                 'mime_type' => null, 'size' => null, 'uploaded_by' => null, 'transmitted_at' => null,
             ]);
             DB::afterCommit(fn () => app(ImportedRegistrationWorkflow::class)->cleanup([$file]));
         }, 3);
+    }
+
+    public function canAccessBankTransmittal(User $user, CustomerTransmittal $transmittal): bool
+    {
+        if (! $user->can('confirm-bank-transmittal') || ! $transmittal->isCncDestination()) {
+            return false;
+        }
+
+        $allowedAreas = $user->cncAreas();
+        if ($allowedAreas === []) {
+            return false;
+        }
+
+        $records = $transmittal->linkedRecords();
+        if ($records->isEmpty()) {
+            return false;
+        }
+
+        $originArea = $transmittal->document_plan['origin_area'] ?? null;
+
+        return $records->every(function (LtoRecord $record) use ($allowedAreas, $originArea): bool {
+            $area = RfpRates::canonicalArea((string) ($originArea ?: $record->region));
+
+            return $area !== '' && in_array($area, $allowedAreas, true);
+        });
+    }
+
+    public function canUploadBankReceipt(User $user, CustomerTransmittal $transmittal): bool
+    {
+        return $this->canAccessBankTransmittal($user, $transmittal)
+            && $transmittal->isTransmitted()
+            && ! $transmittal->hasBankReceipt();
+    }
+
+    public function canUndoBankReceipt(User $user, CustomerTransmittal $transmittal): bool
+    {
+        if (! $this->canAccessBankTransmittal($user, $transmittal) || ! $transmittal->hasBankReceipt()) {
+            return false;
+        }
+
+        return ! $this->bankReceiptUndoIsLocked($transmittal, $transmittal->linkedRecords());
+    }
+
+    public function uploadBankReceipt(CustomerTransmittal $transmittal, User $user, UploadedFile $file): void
+    {
+        abort_unless($user->can('confirm-bank-transmittal'), 403);
+        $newFiles = [];
+
+        try {
+            DB::transaction(function () use ($transmittal, $user, $file, &$newFiles) {
+                $recordIds = $transmittal->vehicles ? array_column($transmittal->vehicles, 'id') : [];
+                $records = $this->lockRegistrationRecords($recordIds);
+                $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'transferredTransmittal', 'transferredTransmittals', 'latestAcceptedTransferRequest']);
+                $current = CustomerTransmittal::query()->lockForUpdate()->findOrFail($transmittal->id);
+
+                abort_unless($this->visibleTransmittals($user)->whereKey($current->id)->exists(), 404);
+                abort_unless($this->canAccessBankTransmittal($user, $current), 403, 'Bank/Company Transmittal Receipt is restricted to CNC users with access to this area.');
+                abort_if($current->hasBankReceipt() || filled($current->bank_receipt_path), 409, 'The Bank/Company Transmittal Receipt has already been uploaded.');
+
+                if (! $current->isTransmitted()) {
+                    throw ValidationException::withMessages([
+                        'bank_receipt' => 'Bank/Company Transmittal Receipt upload is locked. LTO must upload the signed transmittal file first.',
+                    ]);
+                }
+
+                $link = CustomerTransmittal::recordLinks()[$current->recordLink()];
+                abort_unless(
+                    $records->count() === $current->records_count
+                    && $records->every(fn (LtoRecord $record) => (int) $record->{$link} === (int) $current->id),
+                    409,
+                    'The vehicles in this transmittal have changed.'
+                );
+
+                foreach ($records as $record) {
+                    if (! (bool) $record->has_original_cr) {
+                        throw ValidationException::withMessages([
+                            'bank_receipt' => "Vehicle {$record->cs_no}: Original CR copy must be confirmed by LTO before completing Bank/Company Transmittal.",
+                        ]);
+                    }
+                    if (! $record->canConfirmCncTransmittalReceipt()) {
+                        throw ValidationException::withMessages([
+                            'bank_receipt' => "Vehicle {$record->cs_no}: Original CR must be transmitted to CNC with a signed transmittal file uploaded by LTO before uploading the Bank/Company Transmittal Receipt.",
+                        ]);
+                    }
+                }
+
+                $disk = (string) config('registration-documents.disk', 'registration_documents');
+                $path = $file->store('customer-transmittals/'.$current->id.'/bank-receipt', $disk);
+                if (! is_string($path) || $path === '') {
+                    throw new \RuntimeException('The Bank/Company Transmittal Receipt could not be saved.');
+                }
+                $newFiles[] = ['disk' => $disk, 'path' => $path];
+                app(EmergencyUploadBackup::class)->capture($file, 'customer-transmittals', $disk, $path);
+
+                $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
+                $name = mb_substr(preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?: 'bank-transmittal-receipt.'.$file->extension(), 0, 255);
+                $now = now();
+
+                $current->update([
+                    'bank_receipt_disk' => $disk,
+                    'bank_receipt_path' => $path,
+                    'bank_receipt_original_name' => $name,
+                    'bank_receipt_mime_type' => $file->getMimeType(),
+                    'bank_receipt_size' => $file->getSize(),
+                    'bank_receipt_uploaded_by' => $user->id,
+                    'bank_receipt_uploaded_at' => $now,
+                ]);
+
+                foreach ($records as $record) {
+                    if (! $record->hasBankTransmittalCompleted()) {
+                        $record->update([
+                            'bank_transmittal_completed_at' => $now,
+                            'bank_transmittal_completed_by' => $user->id,
+                            'updated_by' => $user->id,
+                        ]);
+                    }
+                }
+            }, 3);
+        } catch (Throwable $exception) {
+            app(ImportedRegistrationWorkflow::class)->cleanup($newFiles);
+            throw $exception;
+        }
+    }
+
+    public function undoBankReceipt(CustomerTransmittal $transmittal, User $user): void
+    {
+        abort_unless($user->can('confirm-bank-transmittal'), 403);
+
+        DB::transaction(function () use ($transmittal, $user) {
+            $recordIds = $transmittal->vehicles ? array_column($transmittal->vehicles, 'id') : [];
+            $records = $this->lockRegistrationRecords($recordIds);
+            $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal']);
+            $current = CustomerTransmittal::query()->lockForUpdate()->findOrFail($transmittal->id);
+
+            abort_unless($this->visibleTransmittals($user)->whereKey($current->id)->exists(), 404);
+            abort_unless($this->canAccessBankTransmittal($user, $current), 403, 'Bank/Company Transmittal Receipt is restricted to CNC users with access to this area.');
+            abort_unless($current->hasBankReceipt(), 409, 'There is no Bank/Company Transmittal Receipt upload to undo.');
+
+            if ($this->bankReceiptUndoIsLocked($current, $records)) {
+                throw ValidationException::withMessages([
+                    'bank_receipt' => 'Bank/Company Transmittal Receipt cannot be undone after a later transmittal has been created.',
+                ]);
+            }
+
+            $file = [
+                'disk' => $current->bank_receipt_disk,
+                'path' => $current->bank_receipt_path,
+            ];
+
+            $current->update([
+                'bank_receipt_disk' => null,
+                'bank_receipt_path' => null,
+                'bank_receipt_original_name' => null,
+                'bank_receipt_mime_type' => null,
+                'bank_receipt_size' => null,
+                'bank_receipt_uploaded_by' => null,
+                'bank_receipt_uploaded_at' => null,
+            ]);
+
+            foreach ($records as $record) {
+                if ($record->bank_transmittal_completed_at !== null || $record->bank_transmittal_completed_by !== null) {
+                    $record->update([
+                        'bank_transmittal_completed_at' => null,
+                        'bank_transmittal_completed_by' => null,
+                        'updated_by' => $user->id,
+                    ]);
+                }
+            }
+
+            DB::afterCommit(fn () => app(ImportedRegistrationWorkflow::class)->cleanup([$file]));
+        }, 3);
+    }
+
+    /**
+     * Store a copy of the uploaded Bank Transmittal Receipt on a locked CNC transmittal form.
+     *
+     * @param  array<int, array{disk: string, path: string}>  $newFiles
+     * @param  array<int, array{disk: string, path: string}>  $replacedFiles
+     */
+    public function storeBankReceiptOnForm(
+        CustomerTransmittal $lockedForm,
+        User $user,
+        UploadedFile $file,
+        \DateTimeInterface $now,
+        array &$newFiles,
+        array &$replacedFiles = [],
+    ): void {
+        $disk = (string) config('registration-documents.disk', 'registration_documents');
+        $extension = strtolower($file->extension() ?: pathinfo($file->getClientOriginalName(), PATHINFO_EXTENSION) ?: 'pdf');
+        $path = 'customer-transmittals/'.$lockedForm->id.'/bank-receipt/'.Str::random(40).'.'.$extension;
+        $contents = file_get_contents($file->getRealPath());
+        if ($contents === false || ! Storage::disk($disk)->put($path, $contents)) {
+            throw new \RuntimeException('The Bank/Company Transmittal Receipt could not be saved.');
+        }
+
+        $newFiles[] = ['disk' => $disk, 'path' => $path];
+        app(EmergencyUploadBackup::class)->capture($file, 'customer-transmittals', $disk, $path);
+
+        if (filled($lockedForm->bank_receipt_disk) && filled($lockedForm->bank_receipt_path)) {
+            $replacedFiles[] = [
+                'disk' => $lockedForm->bank_receipt_disk,
+                'path' => $lockedForm->bank_receipt_path,
+            ];
+        }
+
+        $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
+        $name = mb_substr(preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?: 'bank-transmittal-receipt.'.$extension, 0, 255);
+
+        $lockedForm->update([
+            'bank_receipt_disk' => $disk,
+            'bank_receipt_path' => $path,
+            'bank_receipt_original_name' => $name,
+            'bank_receipt_mime_type' => $file->getMimeType(),
+            'bank_receipt_size' => $file->getSize(),
+            'bank_receipt_uploaded_by' => $user->id,
+            'bank_receipt_uploaded_at' => $now,
+        ]);
+    }
+
+    /**
+     * Clear the Bank Transmittal Receipt on a locked CNC transmittal form once none of its linked records remain completed.
+     *
+     * @param  array<int, array{disk: string, path: string}>  $removedFiles
+     */
+    public function clearBankReceiptIfUnconfirmed(CustomerTransmittal $lockedForm, array &$removedFiles): void
+    {
+        if (! $lockedForm->hasBankReceipt()) {
+            return;
+        }
+
+        $stillCompleted = $lockedForm->linkedRecordsQuery()
+            ->where('has_original_cr', true)
+            ->whereNotNull('bank_transmittal_completed_at')
+            ->exists();
+
+        if ($stillCompleted) {
+            return;
+        }
+
+        if (filled($lockedForm->bank_receipt_disk) && filled($lockedForm->bank_receipt_path)) {
+            $removedFiles[] = [
+                'disk' => $lockedForm->bank_receipt_disk,
+                'path' => $lockedForm->bank_receipt_path,
+            ];
+        }
+
+        $lockedForm->update([
+            'bank_receipt_disk' => null,
+            'bank_receipt_path' => null,
+            'bank_receipt_original_name' => null,
+            'bank_receipt_mime_type' => null,
+            'bank_receipt_size' => null,
+            'bank_receipt_uploaded_by' => null,
+            'bank_receipt_uploaded_at' => null,
+        ]);
+    }
+
+    private function bankReceiptUndoIsLocked(CustomerTransmittal $transmittal, Collection $records): bool
+    {
+        if ($transmittal->isIndependentCnc()) {
+            return false;
+        }
+
+        if (! $transmittal->isDocumentScoped()) {
+            return ! $transmittal->isPhysicalPlate()
+                && $records->contains(fn (LtoRecord $record) => $record->physical_plate_transmittal_id !== null);
+        }
+
+        return $records->contains(fn (LtoRecord $record) => $record->hasLaterPreparedTransmittal($transmittal->stepNumber(), $transmittal));
     }
 
     /** Refresh a pending printed form after vehicle corrections; it must be printed and signed again. */
@@ -666,13 +1357,20 @@ class CustomerTransmittalWorkflow
         abort_unless($this->canManage($user), 403);
         DB::transaction(function () use ($transmittal, $user, $include) {
             $records = $this->lockRegistrationRecords(array_column($transmittal->vehicles ?? [], 'id'));
-            $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal']);
+            $records->load(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'transferredTransmittal', 'transferredTransmittals', 'latestAcceptedTransferRequest']);
             $current = CustomerTransmittal::query()->lockForUpdate()->findOrFail($transmittal->id);
             abort_unless($this->visibleTransmittals($user)->whereKey($current->id)->exists(), 404);
+            abort_unless($this->canMutateForm($user, $current), 403);
             abort_if($current->isTransmitted() || filled($current->path), 409, 'A form with a completed transmittal cannot be refreshed.');
 
-            if ($include !== null) {
-                if ($current->recordLink() !== 'records' || $records->contains(fn (LtoRecord $record) => $record->or_cr_transmittal_id
+            if ($current->isTransferred()) {
+                foreach ($records as $record) {
+                    $this->assertDocumentsStored($record);
+                }
+                $current->document_plan = $this->transferredPlan($records, $user, 'transmittal', $current->id);
+                $this->validatePreparedPlan($current, $records, $user, 'transmittal');
+            } elseif ($include !== null) {
+                if ($current->recordLink() !== 'records' || $current->isMixedFollowUp() || $records->contains(fn (LtoRecord $record) => $record->or_cr_transmittal_id
                     || $record->physical_plate_transmittal_id
                     || ($record->original_cr_transmittal_id && ! ($record->originalCrTransmittal?->isIndependentCnc() ?? false))
                     || $record->dealerReceiptSaved())) {
@@ -690,7 +1388,7 @@ class CustomerTransmittalWorkflow
             } elseif ($current->isPhysicalPlate()) {
                 if ($records->contains(fn (LtoRecord $record) => ! $record->step1TransmittalConfirmed())) {
                     $prerequisite = $current->isCncDestination()
-                        ? 'CNC confirms Bank Transmittal'
+                        ? 'CNC confirms Bank/Company Transmittal'
                         : 'the dealer saves received items';
                     throw ValidationException::withMessages(['transmittal' => "Step 2 is locked until {$prerequisite} for the first transmittal of every vehicle."]);
                 }
@@ -736,9 +1434,25 @@ class CustomerTransmittalWorkflow
     private function validatePreparedPlan(CustomerTransmittal $form, Collection $records, User $user, string $field): void
     {
         $link = CustomerTransmittal::recordLinks()[$form->recordLink()];
-        if ($records->count() !== $form->records_count || $this->readyUnits(LtoRecord::query(), $user)
-            ->where('lto_records.'.$link, $form->id)->count() !== $form->records_count) {
+        $ready = $this->readyUnits(LtoRecord::query(), $user);
+        $linkedReadyCount = $form->isTransferred()
+            ? $ready->whereHas('transferredTransmittals', fn (Builder $linked) => $linked->whereKey($form->id))->count()
+            : ($form->isMixedFollowUp()
+                ? $ready->where(fn (Builder $linked) => $linked
+                    ->where('lto_records.or_cr_transmittal_id', $form->id)
+                    ->orWhere('lto_records.physical_plate_transmittal_id', $form->id)
+                    ->orWhere('lto_records.original_cr_transmittal_id', $form->id))->count()
+                : $ready->where('lto_records.'.$link, $form->id)->count());
+        if ($records->count() !== $form->records_count || $linkedReadyCount !== $form->records_count) {
             throw ValidationException::withMessages([$field => 'Every vehicle must still have OR and CR with no pending transfer or unpaid short payments.']);
+        }
+
+        if ($form->isTransferred()) {
+            if ($this->transferredPlan($records, $user, $field, $form->id) != $form->document_plan) {
+                throw ValidationException::withMessages([$field => 'The transfer or its document requirements changed. Refresh the form before uploading the signed scan.']);
+            }
+
+            return;
         }
 
         if ($form->isIndependentCnc()) {
@@ -768,7 +1482,7 @@ class CustomerTransmittalWorkflow
             $primary = $record->customerTransmittal;
             if (! $primary?->isDocumentScoped()
                 || ($form->includesDocumentFor('original_cr', $record) && ! $record->has_original_cr)
-                || ($form->includesDocument('physical_plate') && ! $record->has_physical_plate)) {
+                || ($form->includesDocumentFor('physical_plate', $record) && ! $record->has_physical_plate)) {
                 throw ValidationException::withMessages([$field => 'Confirm the required document before transmitting this form.']);
             }
             if ($form->includesDocumentFor('original_cr', $record) && ! $form->isCncDestination() && (float) ($record->outstanding_balance ?? 0) > 0) {
@@ -836,6 +1550,7 @@ class CustomerTransmittalWorkflow
                 // Independent CNC track: financing vehicles can transmit Original CR to CNC anytime regardless of Dealer transmittals.
                 $eligibility->where(fn (Builder $independentCnc) => $independentCnc
                     ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+                    ->withoutActiveDestinationTransfer()
                     ->where(fn (Builder $notLegacyCnc) => $notLegacyCnc
                         ->whereNull('lto_records.customer_transmittal_id')
                         ->orWhereHas('customerTransmittal', fn (Builder $form) => $form
@@ -876,6 +1591,11 @@ class CustomerTransmittalWorkflow
         return $this->workflow->transmittalReadyUnits($query);
     }
 
+    private function selectionRecords(User $user): Builder
+    {
+        return $this->workflow->visibleRecords($user);
+    }
+
     private function assertDocumentsStored(LtoRecord $record): void
     {
         if ($record->wasImportedClosed()) {
@@ -900,7 +1620,7 @@ class CustomerTransmittalWorkflow
     private function lockRegistrationRecords(array $ids, ?User $user = null): Collection
     {
         $visibleIds = $user
-            ? $this->workflow->visibleRecords($user)->whereKey($ids)->orderBy('id')->pluck('lto_records.id')->all()
+            ? $this->selectionRecords($user)->whereKey($ids)->orderBy('id')->pluck('lto_records.id')->all()
             : $ids;
         if ($visibleIds === []) {
             return (new LtoRecord)->newCollection();
@@ -910,7 +1630,7 @@ class CustomerTransmittalWorkflow
         PaymentRequestItem::query()->whereIn('payment_request_id', $requests->modelKeys())
             ->orderBy('id')->lockForUpdate()->get(['id']);
 
-        $recordsQuery = $user ? $this->workflow->visibleRecords($user) : LtoRecord::query();
+        $recordsQuery = $user ? $this->selectionRecords($user) : LtoRecord::query();
 
         return $recordsQuery->whereKey($visibleIds)->orderBy('id')->lockForUpdate()->get();
     }
@@ -922,12 +1642,15 @@ class CustomerTransmittalWorkflow
             // Legacy forms did not record Original CR confirmation.
             $stored = $snapshots->get($record->id, []) + ['has_original_cr' => false];
             $current = $this->snapshot($record, $transmittal->type, $transmittal->document_plan);
+            if ($transmittal->isTransferred() && ! array_key_exists('original_cr_for_cnc', $stored)) {
+                unset($current['original_cr_for_cnc']);
+            }
             if (! $transmittal->isDocumentScoped() && ! $transmittal->isFinancing()) {
                 unset($stored['has_original_cr'], $current['has_original_cr']);
             }
             // JSON object key ordering differs between database engines; compare by keys and values.
             if ($current != $stored) {
-                throw ValidationException::withMessages(['document' => 'Vehicle information changed after this form was prepared. Refresh the form, then print and sign the refreshed copy before uploading its scan.']);
+                throw ValidationException::withMessages(['document' => 'Vehicle information changed after this form was created. Refresh the form, then print and sign the refreshed copy before uploading its scan.']);
             }
         }
     }
@@ -944,6 +1667,12 @@ class CustomerTransmittalWorkflow
             || (($plan['destination'] ?? null) === null && in_array($type, [CustomerTransmittal::TYPE_FINANCING, CustomerTransmittal::TYPE_ORIGINAL_CR], true));
         if ($isCncPlan) {
             $vehicle['preview_documents'] = array_intersect($plan['documents'], ['original_cr']);
+
+            return $vehicle;
+        }
+
+        if ($type === CustomerTransmittal::TYPE_TRANSFERRED) {
+            $vehicle['preview_documents'] = $vehicle['transmitted_documents'] ?? $plan['documents'];
 
             return $vehicle;
         }
@@ -969,15 +1698,30 @@ class CustomerTransmittalWorkflow
         }
 
         if ($plan !== null) {
-            $documents = $plan['documents'];
+            $rawDocuments = isset($plan['record_documents'][$record->id]) && is_array($plan['record_documents'][$record->id])
+                ? $plan['record_documents'][$record->id]
+                : $plan['documents'];
+            $documents = $rawDocuments;
             $isCncPlan = ($plan['destination'] ?? null) === 'cnc'
                 || (($plan['destination'] ?? null) === null && in_array($resolvedType, [CustomerTransmittal::TYPE_FINANCING, CustomerTransmittal::TYPE_ORIGINAL_CR], true));
             if (! $isCncPlan && in_array('original_cr', $documents, true)
                 && ((float) ($record->outstanding_balance ?? 0) > 0 || ! (bool) $record->has_original_cr)) {
                 $documents = array_values(array_diff($documents, ['original_cr']));
             }
+            if ($resolvedType === CustomerTransmittal::TYPE_TRANSFERRED && in_array('physical_plate', $documents, true)
+                && ! (bool) $record->has_physical_plate) {
+                $documents = array_values(array_diff($documents, ['physical_plate']));
+            }
             if ($plan['step'] > 1) {
-                $vehicle['initial_transmittal_ref'] = $record->customerTransmittal?->reference();
+                $vehicle['initial_transmittal_ref'] = $resolvedType === CustomerTransmittal::TYPE_TRANSFERRED
+                    ? $record->activeTransferReturnForms()->first()?->reference()
+                    : $record->customerTransmittal?->reference();
+            }
+            if ($resolvedType === CustomerTransmittal::TYPE_TRANSFERRED) {
+                $vehicle['original_cr_for_cnc'] = in_array('original_cr', $rawDocuments, true)
+                    && (bool) $record->has_original_cr
+                    && (float) ($record->outstanding_balance ?? 0) > 0
+                    && ! $record->hasOriginalCrTransmittedToCnc();
             }
 
             return array_replace($vehicle, [

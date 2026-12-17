@@ -22,6 +22,17 @@
                             <span class="attachment-file-label"><x-attachment-icon :filename="$document->original_name" :mime="$document->mime_type" /><span>{{ $document->original_name }}</span></span>
                         </a>
                         <span>{{ number_format($document->size / 1024, 1) }} KB</span>
+                        @can('administer-processing-records')
+                            <form method="POST" action="{{ route('transfers.admin.undo-document', [$transfer, $document]) }}" style="margin:4px 0 0;"
+                                data-confirm="Remove uploaded transfer document ({{ $document->original_name }})? The file will be archived and can be restored from Activity Logs."
+                                data-confirm-title="Undo Uploaded Transfer Document?"
+                                data-confirm-accept="Undo upload"
+                                data-confirm-tone="warning"
+                                data-confirm-password>
+                                @csrf
+                                <button type="submit" class="btn btn-secondary btn-sm">Undo Upload</button>
+                            </form>
+                        @endcan
                     </div>
                 </article>
             @endforeach

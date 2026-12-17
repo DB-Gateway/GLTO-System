@@ -738,7 +738,7 @@ class DocumentScopedCustomerTransmittalTest extends TestCase
                 ->assertViewHas('stepDestination', 'dealer')
                 ->assertViewHas('includeOriginalCr', false)
                 ->assertViewHas('includePhysicalPlate', true)
-                ->assertViewHas('header', 'Transmittal OR + CR Copy + Physical Plate - Dealer');
+                ->assertViewHas('header', 'Transmittal to Dealer');
 
             $primary = $this->prepareInitial($record, false, true, 'dealer');
             $this->assertSame(['step' => 1, 'destination' => 'dealer', 'documents' => ['or', 'cr_copy', 'physical_plate']], $primary->document_plan);

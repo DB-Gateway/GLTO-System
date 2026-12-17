@@ -2,6 +2,7 @@
 
 namespace Tests;
 
+use App\Support\VehicleBranches;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use Illuminate\Support\Facades\Storage;
 
@@ -10,6 +11,8 @@ abstract class TestCase extends BaseTestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        VehicleBranches::clearCache();
 
         if (config('database.default') !== 'sqlite') {
             throw new \RuntimeException('Tests must only run on SQLite to protect the development database.');

@@ -49,6 +49,7 @@ class ManualVehicleEntry
                 $documents[$type] = ['disk' => $disk, 'path' => $path,
                     'original_name' => mb_substr(basename(str_replace('\\', '/', $file->getClientOriginalName())), 0, 255),
                     'mime_type' => $file->getMimeType(), 'size' => $file->getSize(), 'uploaded_by' => $request->user()->id];
+                app(EmergencyUploadBackup::class)->capture($file, 'manual-drafts', $disk, $path);
             }
         } catch (Throwable $exception) {
             foreach ($documents as $document) {
@@ -294,6 +295,7 @@ class ManualVehicleEntry
                     throw new \RuntimeException('The OR/CR source could not be saved.');
                 }
                 $copies[] = ['disk' => $document['disk'], 'path' => $path];
+                app(EmergencyUploadBackup::class)->copyStored($document['disk'], $path, 'manual-entries');
                 ManualVehicleDocument::create(['lto_record_id' => $record->id, ...array_intersect_key($document,
                     array_flip(['disk', 'original_name', 'mime_type', 'size', 'uploaded_by'])), 'path' => $path]);
             }

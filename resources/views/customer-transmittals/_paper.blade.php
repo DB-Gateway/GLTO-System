@@ -6,6 +6,7 @@
     $isOrCrPaper = $paperType === \App\Models\CustomerTransmittal::TYPE_OR_CR;
     $isPhysicalPlatePaper = $paperType === \App\Models\CustomerTransmittal::TYPE_PHYSICAL_PLATE;
     $isOriginalCrPaper = $paperType === \App\Models\CustomerTransmittal::TYPE_ORIGINAL_CR;
+    $isTransferReturnPaper = $paperType === \App\Models\CustomerTransmittal::TYPE_TRANSFERRED;
     $isDocumentPaper = $documentScoped ?? (isset($paperVehicles[0]['transmitted_documents']));
     $paperDestination = match ($stepDestination ?? null) {
         'cnc' => 'CNC',
@@ -25,8 +26,12 @@
     if ($isDocumentPaper) {
         $paperTypeLabel = $paperDestination;
         $paperSubtitle = $paperDestination === 'CNC'
-            ? 'CNC Bank Transmittal · Original CR'
+            ? 'CNC Transmittal · Original CR'
             : 'Dealer Document Transmittal';
+    }
+    if ($isTransferReturnPaper) {
+        $paperTypeLabel = $transferOriginArea ?? 'Origin LTO area';
+        $paperSubtitle = 'Registration documents returned to the origin LTO area';
     }
     $isPartialPaper = collect($paperVehicles)->contains(function ($v) {
         return is_array($v) && array_key_exists('has_physical_plate', $v) && !filter_var($v['has_physical_plate'], FILTER_VALIDATE_BOOLEAN);
@@ -86,7 +91,8 @@
                                         data-preview-dealer-value="{{ $dealerItems[$item] ? 'Yes' : 'No' }}"
                                     @endif
                                 @endif
-                            >{{ $items[$item] ? 'Yes' : 'No' }}</td>
+                            >{{ $isTransferReturnPaper && $item === 'received_cr' && !empty($vehicle['original_cr_for_cnc'])
+                                ? 'Yes (for CNC)' : ($items[$item] ? 'Yes' : 'No') }}</td>
                         @endforeach
                     </tr>
                 </tbody>
@@ -96,30 +102,42 @@
     <div class="transmittal-signatures">
         <div>
             <p>Prepared By:</p>
-            <div class="transmittal-signature-line" data-transmittal-preview-prepared>{{ $paperPreparedBy }}</div>
+            @if($isPreview)
+                <div class="transmittal-signature-line">
+                    <input type="text" class="rfp-preview-signature-input transmittal-signature-input" data-transmittal-preview-prepared value="{{ $paperPreparedBy }}" maxlength="255" aria-label="Prepared By">
+                </div>
+            @else
+                <div class="transmittal-signature-line" data-transmittal-preview-prepared>{{ $paperPreparedBy }}</div>
+            @endif
             <p><small>Signature over printed name · LTO Staff</small></p>
         </div>
         <div>
             <p>Received By:</p>
-            <div class="transmittal-signature-line" data-transmittal-preview-received>{{ $paperReceivedBy }}</div>
+            @if($isPreview)
+                <div class="transmittal-signature-line">
+                    <input type="text" class="rfp-preview-signature-input transmittal-signature-input" data-transmittal-preview-received value="{{ $paperReceivedBy }}" maxlength="255" aria-label="Received By">
+                </div>
+            @else
+                <div class="transmittal-signature-line" data-transmittal-preview-received>{{ $paperReceivedBy }}</div>
+            @endif
             <p><small>Signature over printed name / Date received</small></p>
         </div>
     </div>
     <footer class="transmittal-footer">
         <div>
             @if($isPreview)
-                Preview only · Reference number assigned when you submit · GATEWAY New Vehicle Registration System
+                Preview only · Reference number assigned when you generate · GATEWAY New Vehicle Registration System
                 @if($isDocumentPaper && $paperDestination === 'Dealer' && ($stepNumber ?? 1) > 1)
                     · Includes documents already transmitted to Dealer
                 @endif
             @elseif($isDocumentPaper)
                 {{ $paperReference }} · GATEWAY New Vehicle Registration System · Documents marked Yes are included in this form.
             @elseif($isFinancingPaper)
-                {{ $paperReference }} · GATEWAY New Vehicle Registration System · Original CR Copy only for CNC bank transmittal.
+                {{ $paperReference }} · GATEWAY New Vehicle Registration System · Original CR Copy only for CNC transmittal.
             @else
                 {{ $paperReference }} · GATEWAY New Vehicle Registration System · Physical Plate indicates inclusion in this form.
             @endif
         </div>
-        <div class="rfp-document-system-notice">This document has been electronically generated and verified through the Gateway New Vehicle Registration System.</div>
+        <div class="rfp-document-system-notice"></div>
     </footer>
 </article>

@@ -16,13 +16,9 @@
         batch.details.hidden = batch.row.hidden || !expanded;
     }
 
-    let initialExpanded = null;
     batches.forEach(batch => {
         const isInitiallyExpanded = batch.toggle.getAttribute('aria-expanded') === 'true';
         setExpanded(batch, isInitiallyExpanded);
-        if (isInitiallyExpanded && !batch.row.hidden && !initialExpanded) {
-            initialExpanded = batch;
-        }
         batch.toggle.hidden = false;
         batch.toggle.addEventListener('click', () => {
             const expanded = batch.toggle.getAttribute('aria-expanded') !== 'true';

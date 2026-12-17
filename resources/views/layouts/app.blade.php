@@ -11,10 +11,13 @@
     <link rel="icon" type="image/png" href="{{ asset('images/G-logo-no-bg.png') }}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"></noscript>
     <link rel="stylesheet" href="{{ asset('css/gls.css') }}?v={{ file_exists(public_path('css/gls.css')) ? filemtime(public_path('css/gls.css')) : time() }}">
     <link rel="stylesheet" href="{{ asset('css/gateway-shell.css') }}?v={{ filemtime(public_path('css/gateway-shell.css')) }}">
-    <link rel="stylesheet" href="{{ asset('css/notifications.css') }}?v={{ filemtime(public_path('css/notifications.css')) }}">
+    @unless($isModalEmbed)
+        <link rel="stylesheet" href="{{ asset('css/notifications.css') }}?v={{ filemtime(public_path('css/notifications.css')) }}">
+    @endunless
     <link rel="stylesheet" href="{{ asset('css/app-version.css') }}?v={{ filemtime(public_path('css/app-version.css')) }}">
     @unless($isModalEmbed)
         <script src="{{ asset('js/gateway-shell.js') }}?v={{ filemtime(public_path('js/gateway-shell.js')) }}" defer></script>
@@ -28,14 +31,17 @@
     @stack('styles')
     <link rel="stylesheet" href="{{ asset('css/table-system.css') }}?v={{ filemtime(public_path('css/table-system.css')) }}">
     <link rel="stylesheet" href="{{ asset('css/view-snap.css') }}?v={{ filemtime(public_path('css/view-snap.css')) }}">
-    <script src="{{ asset('js/view-snap.js') }}?v={{ filemtime(public_path('js/view-snap.js')) }}"></script>
+    <script src="{{ asset('js/view-snap.js') }}?v={{ filemtime(public_path('js/view-snap.js')) }}" defer></script>
+    <script src="{{ asset('js/floating-save-all.js') }}?v={{ filemtime(public_path('js/floating-save-all.js')) }}" defer></script>
+    <script src="{{ asset('js/upload-drafts.js') }}?v={{ filemtime(public_path('js/upload-drafts.js')) }}" data-upload-drafts-user="{{ auth()->id() }}" defer></script>
 </head>
 <body @if($isModalEmbed) class="gls-modal-embed" @endif>
     @php
         $user = auth()->user();
         $currentRoute = request()->route()?->getName();
+        $activeRfpForAlert = $rfp ?? ($rfpSection['rfp'] ?? null);
         $showSuccessAlert = session('success')
-            && ! ($currentRoute === 'rfp.show' && isset($rfp) && $rfp->isFinished());
+            && ! ($currentRoute === 'rfp.show' && $activeRfpForAlert && $activeRfpForAlert->isFinished());
         $topbarTitle = match ($currentRoute) {
             'dashboard' => 'Overview & Operations Status',
             'lto.index' => 'Vehicles and Payment Requests',
@@ -44,15 +50,16 @@
             'lto.show' => 'CS #' . ($record->cs_no ?? ''),
             'lto.import.review' => 'Review Importing Record(s)',
             'customer-transmittals.index' => 'Transmittals',
-            'customer-transmittals.create' => 'Prepare Transmittal',
+            'customer-transmittals.create' => 'Create Transmittal',
+        'admin.activity-logs.index' => 'Activity Logs',
             'customer-transmittals.show', 'customer-transmittals.print' => 'Transmittal Form',
             'rfp.timeline' => 'Processing Timeline',
-            'rfp.create' => ($isRegistration ?? true) ? 'New Request for Payment' : 'New Short Payment RFP',
-            'rfp.show' => $rfp->request_series_code ?? 'Request Details',
+            'rfp.create' => ($isRegistration ?? true) ? 'New RFP Registration' : 'New RFP Short Payment',
+            'rfp.show' => ($rfp ?? ($rfpSection['rfp'] ?? null))?->request_series_code ?? 'Request Details',
             'rfp.import' => 'Import a payment request PDF',
             'transfers.index' => 'Area Transfer Processing',
-            'transfers.show' => 'Transfer Details'.(isset($record) ? ' - CS #'.$record->cs_no : ''),
-            'fees.index' => 'LTO / PNP / MISC Rates',
+            'transfers.show' => 'Transfer Details'.(isset($record) && $record ? ' - CS #'.$record->cs_no : ''),
+            'fees.index' => 'Schedule of Fees',
             'users.index' => 'User Accounts & Role Permissions',
             'admin.lto-data-reset.index' => 'Reset LTO Data',
             'profile.edit' => 'My Profile',
@@ -83,7 +90,7 @@
                         </div>
                         <div>
                             <p class="gateway-user-name">{{ $user->name }}</p>
-                            <p class="gateway-user-role">{{ $user->role }}</p>
+                            <p class="gateway-user-role">{{ $user->roleLabel() }}</p>
                         </div>
                     </a>
                 </div>
@@ -147,6 +154,9 @@
     <script src="{{ asset('js/clickable-rows.js') }}?v={{ filemtime(public_path('js/clickable-rows.js')) }}" defer></script>
     @unless($isModalEmbed)
         @include('layouts.browser-push')
+        @if(PHP_SAPI !== 'cli-server')
+        <script type="speculationrules">{"prefetch":[{"where":{"selector_matches":"a.gateway-menu-link, a.unified-stat, .pagination a, a.page-link"},"eagerness":"conservative"}]}</script>
+        @endif
     @endunless
     @stack('scripts')
 </body>

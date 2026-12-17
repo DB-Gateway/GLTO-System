@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="{{ asset('css/login-des.css') }}?v={{ filemtime(public_path('css/login-des.css')) }}">
     <link rel="stylesheet" href="{{ asset('css/app-version.css') }}?v={{ filemtime(public_path('css/app-version.css')) }}">
     @include('layouts.system-dialogs')
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
+    @vite(['resources/css/app.css'])
 </head>
 <body>
     <div class="ambient-lines" aria-hidden="true">
@@ -28,7 +28,7 @@
         <section class="login-card" style="width: min(440px, 100%);">
             <header class="login-header">
                 <a class="brand-wordmark" href="{{ url('/') }}" aria-label="Gateway New Vehicle Registration System home">
-                    <img src="{{ asset('images/no-bg-gateway-logo.png') }}" alt="Gateway">
+                    <img src="{{ asset('images/no-bg-gateway-logo-black.png') }}" alt="Gateway">
                 </a>
                 <p class="brand-kicker">Gateway New Vehicle Registration System</p>
             </header>

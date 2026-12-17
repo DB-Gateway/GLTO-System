@@ -174,7 +174,8 @@ class DealerReceiptBalanceCompletionTest extends TestCase
             ->assertSee('data-requires-cr="false"', false)
             ->assertSee('data-financing="true"', false)
             ->assertSee('data-outstanding-balance="125,000.00"', false)
-            ->assertSeeInOrder(['<span class="dealer-receipt-check-label">CR Original Copy</span>', 'data-state-badge>For submission to bank</span>'], false);
+            ->assertSeeInOrder(['<span class="dealer-receipt-check-label">CR Original Copy</span>', 'data-state-badge>Pending</span>'], false)
+            ->assertDontSee('For submission to bank');
 
         $cncTransmittalRecord = $this->record(['outstanding_balance' => '80000.00']);
         $cncTransmittalRecord->customerTransmittal->update(['type' => 'financing']);
@@ -182,7 +183,8 @@ class DealerReceiptBalanceCompletionTest extends TestCase
             ->assertSee('data-requires-cr="false"', false)
             ->assertSee('data-financing="true"', false)
             ->assertSee('data-outstanding-balance="80,000.00"', false)
-            ->assertSeeInOrder(['<span class="dealer-receipt-check-label">CR Original Copy</span>', 'data-state-badge>For submission to bank</span>'], false);
+            ->assertSeeInOrder(['<span class="dealer-receipt-check-label">CR Original Copy</span>', 'data-state-badge>Pending</span>'], false)
+            ->assertDontSee('For submission to bank');
 
         $cashRecord = $this->record([
             'transmittal_type' => 'Cash',

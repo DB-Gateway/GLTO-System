@@ -76,12 +76,19 @@ table.lto-style-table:not([data-table-reference="true"]) {
 }
 .unified-row-composer .lto-table-scroll,
 .unified-row-composer .table-responsive:has(> table.lto-style-table),
+.unified-row-composer-fees .lto-table-scroll,
+.unified-row-composer-fees .table-responsive:has(> table.lto-style-table),
+.unified-composer-fee-scroll.lto-table-scroll,
+.unified-composer-fee-scroll.table-responsive:has(> table.lto-style-table),
 .gls-modal .lto-table-scroll,
 .gls-modal .table-responsive:has(> table.lto-style-table),
 .import-review-modal-table.lto-table-scroll,
 .import-review-modal-table:has(> table.lto-style-table),
 .fee-edit-table-card .table-responsive,
-.lto-table-scroll[data-table-compact="true"] {
+.rfp-vehicle-details .lto-table-scroll:not(.is-table-height-resized),
+.rfp-vehicle-details .table-responsive:not(.is-table-height-resized):has(> table.lto-style-table),
+.table-responsive[data-table-compact="true"]:not(.is-table-height-resized):has(> table.lto-style-table),
+.lto-table-scroll[data-table-compact="true"]:not(.is-table-height-resized) {
     height: auto;
     min-height: 0;
     max-height: none;
@@ -216,7 +223,17 @@ table.lto-style-table:not([data-table-reference="true"])[data-table-fill-width="
 table.lto-style-table:not([data-table-reference="true"]).is-resizable > thead > tr > th,
 table.lto-style-table:not([data-table-reference="true"]).is-resizable > tbody > tr.lto-table-data-row > td,
 table.lto-style-table:not([data-table-reference="true"]).is-resizable > tbody > tr.lto-table-data-row > th { min-width: 0; max-width: none; }
-table.lto-style-table:not([data-table-reference="true"]).is-resizable > thead > tr > th:is([data-column-key], [data-sort-field]) { padding-left: 32px; padding-right: 22px; }
+table.lto-style-table:not([data-table-reference="true"]).is-resizable > thead > tr > th:has(> .unified-column-mover) { padding-left: 32px; }
+table.lto-style-table:not([data-table-reference="true"]).is-resizable > thead > tr > th:has(> .unified-column-resizer) { padding-right: 22px; }
+table.lto-style-table:not([data-table-reference="true"]) > thead > tr > th:has(input[type="checkbox"]) { padding-left: 26px; padding-right: 8px; }
+table.lto-style-table:not([data-table-reference="true"]) > thead > tr > th:has(input[type="checkbox"]) > .lto-table-header-label { overflow: visible; display: flex; align-items: center; }
+table.lto-style-table:not([data-table-reference="true"]) > tbody > tr.lto-table-data-row > td:first-child:has(input[type="checkbox"]),
+table.lto-style-table:not([data-table-reference="true"]) > tbody > tr.lto-table-data-row > td[data-unit-selection-cell]:has(input[type="checkbox"]) { padding-left: 26px; padding-right: 8px; }
+table.lto-style-table:not([data-table-reference="true"]) > tbody > tr.lto-table-data-row > td:first-child:has(input[type="checkbox"]) > .unified-cell-content,
+table.lto-style-table:not([data-table-reference="true"]) > tbody > tr.lto-table-data-row > td[data-unit-selection-cell]:has(input[type="checkbox"]) > .unified-cell-content { overflow: visible; }
+table.lto-style-table:not([data-table-reference="true"]) > thead > tr > th:has(input[type="checkbox"]) input[type="checkbox"],
+table.lto-style-table:not([data-table-reference="true"]) > tbody > tr.lto-table-data-row > td:first-child:has(input[type="checkbox"]) input[type="checkbox"],
+table.lto-style-table:not([data-table-reference="true"]) > tbody > tr.lto-table-data-row > td[data-unit-selection-cell]:has(input[type="checkbox"]) input[type="checkbox"] { margin: 0; }
 table.lto-style-table:not([data-table-reference="true"]).is-resizable .unified-sort-link > span:first-child,
 table.lto-style-table:not([data-table-reference="true"]) .lto-table-header-label { overflow: hidden; text-overflow: ellipsis; }
 table.lto-style-table:not([data-table-reference="true"]) .lto-table-header-label { display: block; white-space: nowrap; }
@@ -266,10 +283,9 @@ table.lto-style-table:not([data-table-reference="true"])[data-table-natural-rows
 table.lto-style-table:not([data-table-reference="true"])[data-table-natural-rows="true"] > tbody > tr.lto-table-data-row:not(.lto-row-custom-height) > th { height: auto; }
 table.lto-style-table:not([data-table-reference="true"])[data-table-natural-rows="true"] > tbody > tr.lto-table-data-row:not(.lto-row-custom-height) > td > .unified-cell-content,
 table.lto-style-table:not([data-table-reference="true"])[data-table-natural-rows="true"] > tbody > tr.lto-table-data-row:not(.lto-row-custom-height) > th > .unified-cell-content { height: auto; overflow: visible; }
+table.lto-style-table:not([data-table-reference="true"])[data-table-auto-width="true"] > tbody > tr.lto-table-data-row > td > .unified-cell-content,
+table.lto-style-table:not([data-table-reference="true"])[data-table-auto-width="true"] > tbody > tr.lto-table-data-row > th > .unified-cell-content { white-space: normal; overflow-wrap: break-word; overflow-x: hidden; }
 table.lto-style-table:not([data-table-reference="true"]) > tbody > tr.lto-table-detail-row > td { white-space: normal; }
-
-/* Transfer density stays compact; its edit handles still need the LTO spacing. */
-#transferHistoryTableCard #unifiedProcessingTable.lto-style-table:not([data-table-reference="true"]).is-resizable > thead > tr > th:is([data-column-key], [data-sort-field]) { padding-left: 32px; padding-right: 22px; }
 
 html.is-reordering-columns, html.is-reordering-columns * { cursor: grabbing !important; user-select: none !important; }
 html.is-resizing-columns, html.is-resizing-columns * { cursor: col-resize !important; user-select: none !important; }

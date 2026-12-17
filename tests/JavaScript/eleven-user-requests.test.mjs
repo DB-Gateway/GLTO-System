@@ -537,19 +537,27 @@ test('Dealer transmittals vehicle selection and Confirm Received by Customer mod
     updateReceipt(202, false);
     assert.equal(boxes[1].disabled, false);
     assert.equal(countEl.textContent, ' (2)');
+    assert.equal(counter.textContent, '2 / 2');
 
+    // Saving CS202 when CS201 is still unsaved automatically advances to CS201
     updateReceipt(202, true);
     assert.equal(boxes[1].disabled, true);
     assert.equal(boxes[1].checked, false);
     assert.equal(countEl.textContent, ' (1)');
+    assert.equal(counter.textContent, '1 / 2');
+    assert.equal(frame.getAttribute('src'), 'http://localhost/lto/201?section=vehicle&from=transmittals&modal=1');
+    assert.equal(subtitle.textContent, 'CS #CS201 · Alice');
     const tabs = [...modal.querySelectorAll('[data-dealer-receipt-tab-index]')];
     assert.equal(tabs[1].classList.contains('is-updated'), true);
     assert.equal(tabs[1].textContent, '✓ CS202');
 
+    // Saving the last remaining vehicle (CS201) stays on CS201
     updateReceipt(201, true);
     assert.equal(openBtn.disabled, true);
     assert.equal(selectAll.disabled, true);
     assert.equal(countEl.textContent, '');
+    assert.equal(counter.textContent, '1 / 2');
+    assert.equal(frame.getAttribute('src'), 'http://localhost/lto/201?section=vehicle&from=transmittals&modal=1');
 
     updateReceipt(202, false);
     assert.equal(boxes[1].disabled, false);

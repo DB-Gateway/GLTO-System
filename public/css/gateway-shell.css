@@ -65,13 +65,16 @@
     text-decoration: none;
 }
 
-.gateway-brand-name {
+.gateway-brand-badge {
     display: block;
-    width: 100%;
-    height: auto;
-    /* Crop the transparent space at the sides of the wordmark. */
-    aspect-ratio: 6 / 1;
-    object-fit: cover;
+    box-sizing: border-box;
+    width: 66px;
+    height: 66px;
+    margin: 0 auto 10px;
+    border: 2.5px solid #f21f3a;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 4px 15px rgba(242, 31, 58, .25);
 }
 
 .gateway-brand-system {
@@ -267,6 +270,12 @@
 
 .gateway-shell.is-collapsed .gateway-brand-panel {
     padding: 54px 6px 16px;
+}
+
+.gateway-shell.is-collapsed .gateway-brand-badge {
+    width: 48px;
+    height: 48px;
+    margin-bottom: 0;
 }
 
 .gateway-shell.is-collapsed .gateway-brand-system {

@@ -22,8 +22,8 @@ class DealerReceiptWorkflow
     {
         if ($user?->isDealerPortalViewer()) {
             $query->whereIn('lto_records.id', $this->workflow->visibleRecords($user)->select('lto_records.id'))
-                ->whereDoesntHave('paymentRequests', fn (Builder $requests) => $requests
-                    ->whereNotIn('payment_requests.id', $this->workflow->visibleRequests($user)->select('payment_requests.id')));
+                ->withoutActiveDestinationTransfer();
+            $this->workflow->withoutInaccessiblePaymentRequests($query, $user);
         }
 
         $signed = fn (Builder $form) => $form
@@ -58,18 +58,31 @@ class DealerReceiptWorkflow
         $signed = fn (Builder $form) => $form->where('status', 'Transmitted')
             ->whereNotNull('transmitted_at')->whereNotNull('path')->where('path', '!=', '');
 
-        $awaitingScopedReceipt = fn (Builder $form) => $signed($form)
+        $notMixed = fn (Builder $form) => $form
+            ->whereNull('customer_transmittals.document_plan->mixed_follow_up')
+            ->orWhere('customer_transmittals.document_plan->mixed_follow_up', false);
+
+        $awaitingScopedReceipt = fn (Builder $form, array $allowedDocs) => $signed($form)
             ->where('customer_transmittals.document_plan->destination', 'dealer')
-            ->where(fn (Builder $receipt) => $receipt
-                ->where(fn (Builder $unsaved) => $unsaved->whereNull('lto_records.dealer_receipt_saved_at')
-                    ->whereNull('lto_records.dealer_receipt_completed_at'))
-                ->orWhere(fn (Builder $or) => $or->whereJsonContains('customer_transmittals.document_plan->documents', 'or')
-                    ->whereNull('lto_records.dealer_received_or_at'))
-                ->orWhere(fn (Builder $cr) => $cr->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
-                    ->whereJsonContains('customer_transmittals.document_plan->documents', 'original_cr')
-                    ->whereNull('lto_records.dealer_received_cr_at'))
-                ->orWhere(fn (Builder $plate) => $plate->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate')
-                    ->whereNull('lto_records.dealer_received_plate_at')));
+            ->where(function (Builder $receipt) use ($allowedDocs, $notMixed) {
+                $receipt->where(fn (Builder $unsaved) => $unsaved->whereNull('lto_records.dealer_receipt_saved_at')
+                    ->whereNull('lto_records.dealer_receipt_completed_at'));
+                if (in_array('or', $allowedDocs, true)) {
+                    $receipt->orWhere(fn (Builder $or) => $or->whereJsonContains('customer_transmittals.document_plan->documents', 'or')
+                        ->whereNull('lto_records.dealer_received_or_at')
+                        ->when(count($allowedDocs) > 1, fn (Builder $q) => $q->where($notMixed)));
+                }
+                if (in_array('original_cr', $allowedDocs, true)) {
+                    $receipt->orWhere(fn (Builder $cr) => $cr->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
+                        ->whereJsonContains('customer_transmittals.document_plan->documents', 'original_cr')
+                        ->whereNull('lto_records.dealer_received_cr_at')
+                        ->when(in_array('physical_plate', $allowedDocs, true), fn (Builder $q) => $q->where($notMixed)));
+                }
+                if (in_array('physical_plate', $allowedDocs, true)) {
+                    $receipt->orWhere(fn (Builder $plate) => $plate->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate')
+                        ->whereNull('lto_records.dealer_received_plate_at'));
+                }
+            });
 
         $awaitingLegacyReceipt = fn (Builder $record) => $record
             ->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
@@ -83,10 +96,10 @@ class DealerReceiptWorkflow
                         ->orWhereHas('physicalPlateTransmittal', $signed))));
 
         return $this->eligibleUnits($query, $user)->where(fn (Builder $records) => $records
-            ->whereHas('customerTransmittal', $awaitingScopedReceipt)
-            ->orWhereHas('orCrTransmittal', $awaitingScopedReceipt)
-            ->orWhereHas('physicalPlateTransmittal', $awaitingScopedReceipt)
-            ->orWhereHas('originalCrTransmittal', $awaitingScopedReceipt)
+            ->whereHas('customerTransmittal', fn (Builder $form) => $awaitingScopedReceipt($form, ['or', 'original_cr', 'physical_plate']))
+            ->orWhereHas('orCrTransmittal', fn (Builder $form) => $awaitingScopedReceipt($form, ['or']))
+            ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $awaitingScopedReceipt($form, ['or', 'original_cr', 'physical_plate']))
+            ->orWhereHas('originalCrTransmittal', fn (Builder $form) => $awaitingScopedReceipt($form, ['original_cr']))
             ->orWhere($awaitingLegacyReceipt));
     }
 

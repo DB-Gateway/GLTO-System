@@ -64,6 +64,26 @@ class ImportCleanupAndVariantRecommendationTest extends TestCase
         }
     }
 
+    public function test_yana_stock_code_and_model_year_suffixes_use_the_current_fees_variant(): void
+    {
+        $catalog = app(VehicleFeeCatalog::class);
+        $cases = [
+            ['L300 C/C 2.2D MT 2026 (L65NYT-000)', 'L300 C/C 2.2D MT 2026'],
+            ['XFORCE GT 1.5G 2WD CVT 2025 (GR2FRS-065)', 'XFORCE GT 1.5G 2WD CVT 2027'],
+            ['Xpander Cross 1.5G 2WD AT 2026 (NC1XRT-080)', 'Xpander Cross 1.5G 2WD AT 2027'],
+            ['Montero Spt GLS 2.4D 2WD AT 2026 (KR1AHT-074)', 'Montero Spt GLS 2.4D 2WD AT 2026'],
+            ['Xpander GLS 1.5G 2WD AT 2026 (NC1RHT-080)', 'Xpander GLS 1.5G 2WD AT 2026'],
+        ];
+
+        foreach ($cases as [$source, $expectedModel]) {
+            $this->assertSame(
+                $expectedModel,
+                $catalog->resolve('MITSUBISHI', $source, 'NCR')?->model,
+                $source
+            );
+        }
+    }
+
     public function test_optional_numbers_with_exact_letters_match_directly_and_proceed_normally_on_import(): void
     {
         $catalog = app(VehicleFeeCatalog::class);

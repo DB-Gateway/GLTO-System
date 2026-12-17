@@ -13,6 +13,7 @@
     let options = [];
     let selected = -1;
     let composing = false;
+    let lastRenderedQuery = null;
 
     const resetSelection = () => {
         selected = -1;
@@ -92,18 +93,33 @@
                 if (!response.ok || response.redirected) throw new Error('Search unavailable');
                 const data = await response.json();
                 if (currentRevision !== revision) return;
+                lastRenderedQuery = url.search;
                 render(data);
             } catch (error) {
                 if (currentRevision !== revision || error.name === 'AbortError') return;
+                lastRenderedQuery = null;
                 status.textContent = 'Search is unavailable. Type again to retry or use Filter to search the table.';
             } finally {
                 if (currentRevision === revision) results.removeAttribute('aria-busy');
             }
-        }, 250);
+        }, 130);
+    };
+
+    const reopenOrSchedule = () => {
+        if (composing || !input.value.trim()) {
+            close();
+            return;
+        }
+        const currentQuery = '?' + new URLSearchParams(new FormData(form)).toString();
+        if (lastRenderedQuery === currentQuery && options.length > 0) {
+            show();
+            return;
+        }
+        schedule();
     };
 
     input.addEventListener('input', schedule);
-    input.addEventListener('focus', schedule);
+    input.addEventListener('focus', reopenOrSchedule);
     input.addEventListener('compositionstart', () => { composing = true; close(); });
     input.addEventListener('compositionend', () => { composing = false; schedule(); });
     input.addEventListener('keydown', event => {

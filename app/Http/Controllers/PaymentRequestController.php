@@ -5,7 +5,9 @@ namespace App\Http\Controllers;
 use App\Models\LtoRecord;
 use App\Models\LtoReferenceOption;
 use App\Models\PaymentRequest;
+use App\Models\ShortPaymentDraft;
 use App\Rules\UppercaseCustomerName;
+use App\Services\EmergencyUploadBackup;
 use App\Services\ExcelTheme;
 use App\Services\LtoRequestDraft;
 use App\Services\LtoRequestWorkflow;
@@ -15,7 +17,12 @@ use App\Services\RfpPdf;
 use App\Services\RfpRates;
 use App\Services\RfpSeries;
 use App\Services\RegistrationFeeValidation;
+use App\Services\ShortPaymentDraftService;
+use App\Services\UserActivityLogger;
 use App\Support\ExportFilename;
+use App\Support\NavigationContext;
+use App\Support\UnifiedShowUrl;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -54,6 +61,7 @@ class PaymentRequestController extends Controller
         );
         $userTimelineArea = $this->timelineService->getUserArea($request->user());
         $isAreaLocked = $this->timelineService->isAreaLocked($request->user());
+        $timelineAreas = \App\Support\VehicleBranches::filterOptionsFor($request->user())['regions'];
         $selectedRfpId = (int) $request->input('selected_rfp', $timelineRequests->first()?->id ?? 0);
         $adminStateTokens = $request->user()->can('administer-processing-records')
             ? app(\App\Services\AdminRecordMaintenance::class)->stateTokensFor(
@@ -62,7 +70,7 @@ class PaymentRequestController extends Controller
             : [];
 
         return view('rfp.timeline', compact(
-            'timelineRequests', 'userTimelineArea', 'isAreaLocked', 'selectedRfpId', 'adminStateTokens'
+            'timelineRequests', 'userTimelineArea', 'isAreaLocked', 'timelineAreas', 'selectedRfpId', 'adminStateTokens'
         ));
     }
 
@@ -137,8 +145,10 @@ class PaymentRequestController extends Controller
             if ($sourceRfp) {
                 $this->ensureRfpVisible($sourceRfp, $request->user());
                 if (! $sourceRfp->canCreateShortPayment()) {
-                    return redirect()->route('rfp.show', $sourceRfp)
-                        ->with('error', 'Short payments cannot be requested for a cancelled or rejected registration request, or while its transfer is awaiting approval.');
+                    $msg = 'Short payments cannot be requested for a cancelled or rejected registration request, or while its transfer is awaiting approval.';
+
+                    return redirect(UnifiedShowUrl::forRfp($sourceRfp, user: $request->user()))
+                        ->with('error', $msg);
                 }
                 $sourceRecordIds = LtoRecord::query()->withoutPendingTransfer()
                     ->whereKey($sourceRfp->items->pluck('lto_record_id')->filter()->all())
@@ -147,12 +157,18 @@ class PaymentRequestController extends Controller
                     ->flip();
             }
         }
+        $user = $request->user();
+        $areaRates = RfpRates::all();
+        $accessibleAreas = $user->usesAreaCheckboxes() ? $user->accessibleAreas() : array_keys($areaRates);
+        $assignedArea = ($user->isLTOStaff() || $user->isLTOSupervisor()) && count($accessibleAreas) === 1 ? $accessibleAreas[0] : null;
+        $regions = array_values(array_intersect(array_keys($areaRates), $accessibleAreas));
+
         $requestType = old('request_type', $request->input('type', self::TYPES[0]));
         $processingChannel = old('processing_channel', $request->input('processing_channel')) === 'Rehistro PH' ? 'Rehistro PH' : 'Gateway Liason';
         $feePayee = old('check_pay_to', $request->input('check_pay_to'));
-        $prelimRegion = RfpRates::canonicalArea((string) old('from_region', $request->input('region', 'NCR')));
+        $prelimRegion = RfpRates::canonicalArea((string) old('from_region', $request->input('region', $assignedArea ?: ($regions[0] ?? 'NCR'))));
         $prelimBrand = strtoupper(trim((string) old('brand', $request->input('brand', ''))));
-        $isRehistroPayee = is_string($feePayee) && RfpRates::isThirdPartyPayee($feePayee, array_key_exists($prelimRegion, RfpRates::all()) ? $prelimRegion : '', $prelimBrand ?: null);
+        $isRehistroPayee = is_string($feePayee) && RfpRates::isThirdPartyPayee($feePayee, array_key_exists($prelimRegion, $areaRates) ? $prelimRegion : '', $prelimBrand ?: null);
         $usesRequestConvenienceFee = $isRehistroPayee
             && ($request->has('convenience_fee') || $request->session()->hasOldInput('convenience_fee'));
         if (! in_array($requestType, self::TYPES, true)) {
@@ -176,20 +192,16 @@ class PaymentRequestController extends Controller
         $eligibleSelectedRecords = $selectedRecords->where('rfp_selectable', true);
         if (! $hasOldSelection && $eligibleSelectedRecords->map(fn ($record) => $this->workflow->requestGroupKey($record))->unique()->count() > 1) {
             return redirect()->route('lto.index')->withErrors([
-                'record_ids' => 'Select vehicles with the same brand, branch and area for each request. Create a separate request for each group.',
+                'record_ids' => 'Select vehicles with the same brand and area for each request. Create a separate request for each group.',
             ])->withInput(['record_ids' => $requestedRecordIds->all()]);
         }
         $selected = $eligibleSelectedRecords->first() ?? $selectedRecords->first();
-        $areaRates = RfpRates::all();
-        $user = $request->user();
-        $assignedArea = ($user->isLTOStaff() || $user->isLTOSupervisor()) ? $user->assignedArea() : null;
-        $regions = $assignedArea !== null ? [$assignedArea] : array_keys($areaRates);
-        $defaultRegion = $assignedArea ?: ($selected?->region ?: 'NCR');
+        $defaultRegion = $assignedArea ?: ($selected?->region && in_array(RfpRates::canonicalArea((string) $selected->region), $regions, true) ? RfpRates::canonicalArea((string) $selected->region) : ($regions[0] ?? 'NCR'));
         $region = $assignedArea ?: RfpRates::canonicalArea((string) old('from_region', $request->input('region', $defaultRegion)));
-        if (! isset($areaRates[$region])) {
-            $region = $assignedArea ?: 'NCR';
+        if (! isset($areaRates[$region]) || ($regions !== [] && ! in_array($region, $regions, true))) {
+            $region = $assignedArea ?: ($regions[0] ?? 'NCR');
         }
-        $areaRate = $areaRates[$region];
+        $areaRate = $areaRates[$region] ?? ($areaRates['NCR'] ?? []);
         $defaultAreaConvenienceFee = number_format((float) ($areaRate['convenience_fee'] ?? 60.00), 2, '.', '');
         $defaultAreaServiceFee = number_format((float) ($areaRate['service_fee'] ?? 1399.00), 2, '.', '');
         if ($selected && $isRehistroPayee && $requestType === self::TYPES[0]) {
@@ -276,7 +288,7 @@ class PaymentRequestController extends Controller
         }
         $outsideGroupCount = $eligibleSelectedRecords->count() - count($selectedRecordIds);
         if ($outsideGroupCount > 0) {
-            $selectionWarnings[] = "{$outsideGroupCount} selected vehicle(s) belong to another brand, branch or area. Create a separate request for each group.";
+            $selectionWarnings[] = "{$outsideGroupCount} selected vehicle(s) belong to another brand or area. Create a separate request for each group.";
         }
         $currentChannel = $isRehistroPayee ? 'Rehistro PH' : 'Gateway Liason';
         $isRegistration = $requestType !== self::TYPES[1];
@@ -304,17 +316,9 @@ class PaymentRequestController extends Controller
             $record->rfp_service_fee = (float) $breakdown['service_fee'];
             $record->rfp_amount = (float) $breakdown['total'];
         }
-        $processors = RfpRates::composerPayees($region, $brand);
         $userFromArea = $request->user()->assignedArea();
-        if ($userFromArea && $userFromArea !== $region) {
-            $seenPayees = array_flip(array_map('strtoupper', $processors));
-            foreach (RfpRates::composerPayeesForArea($userFromArea, $brand) as $areaPayee) {
-                if (! isset($seenPayees[strtoupper($areaPayee)])) {
-                    $processors[] = $areaPayee;
-                    $seenPayees[strtoupper($areaPayee)] = true;
-                }
-            }
-        }
+        $payeeArea = $userFromArea ?: $region;
+        $processors = RfpRates::composerPayeesForArea($payeeArea, $brand);
         $thirdPartyPayees = RfpRates::thirdPartyPayees($region, $brand);
         $areaRate = $areaRates[$region];
         $dateParam = $request->input('requested_date') ?: old('requested_date');
@@ -324,6 +328,19 @@ class PaymentRequestController extends Controller
         }
         $suggestedSeriesCode = RfpSeries::code($brand, $region, $dateParam);
         $suggestedRfpNumber = RfpSeries::number($dateParam, false);
+        if (! empty($requestDraft['request_series_code'])) {
+            try {
+                $requestDraft['request_series_code'] = RfpSeries::validateCode(
+                    (string) $requestDraft['request_series_code'],
+                    $brand,
+                    $region,
+                    $dateParam ?? RfpSeries::date()->format('Y-m-d')
+                );
+            } catch (ValidationException) {
+                $requestDraft['request_series_code'] = $suggestedSeriesCode;
+                $requestDraft['request_series_code_manual'] = false;
+            }
+        }
 
         if ($request->expectsJson() || $request->ajax()) {
             $displayText = fn ($value) => trim(preg_replace('/\s+/', ' ', preg_replace('/\bLTMS\b/i', '', (string) ($value ?? ''))));
@@ -355,6 +372,60 @@ class PaymentRequestController extends Controller
             'processors', 'thirdPartyPayees', 'suggestedSeriesCode', 'suggestedRfpNumber', 'areaRate', 'areaRates', 'selectedRecordIds', 'selectionWarnings', 'sourceRfp', 'processingChannel', 'requestDraft', 'usesRequestConvenienceFee', 'requestConvenienceFee', 'requestServiceFee', 'liaisonConvenienceFee'));
     }
 
+    public function storeShortPaymentDraft(Request $request, ShortPaymentDraftService $spDrafts)
+    {
+        $data = $request->validate([
+            'record_ids' => 'required|array|min:1|max:1000',
+            'record_ids.*' => 'required|integer|min:1|distinct',
+            'source_rfp_id' => 'nullable|integer|min:1|exists:payment_requests,id',
+        ]);
+
+        $draft = $spDrafts->startOrResume(
+            $request->user(),
+            $data['record_ids'],
+            isset($data['source_rfp_id']) ? (int) $data['source_rfp_id'] : null,
+            $request->except(['_token', 'record_ids', 'source_rfp_id']),
+        );
+
+        if ($request->wantsJson() || $request->ajax()) {
+            return response()->json([
+                'id' => $draft->id,
+                'token' => $draft->token,
+                'status' => $draft->status,
+                'record_ids' => $draft->records->pluck('id')->values()->all(),
+                'update_url' => route('rfp.short-payment-draft.update', $draft->token),
+            ]);
+        }
+
+        return redirect()->route('lto.index', [
+            'rfp_type' => 'short_payment',
+            'compose_type' => 'short_payment',
+            'record_ids' => $draft->records->pluck('id')->values()->all(),
+            'sp_draft' => $draft->token,
+        ]);
+    }
+
+    public function updateShortPaymentDraft(Request $request, string $draft, ShortPaymentDraftService $spDrafts)
+    {
+        $model = ShortPaymentDraft::query()
+            ->with('records:id')
+            ->where('token', $draft)
+            ->firstOrFail();
+
+        $recordIds = $model->records->pluck('id')->all();
+        if ($recordIds !== [] && $this->workflow->visibleRecords($request->user())->whereKey($recordIds)->count() !== count($recordIds)) {
+            abort(403);
+        }
+
+        $updated = $spDrafts->savePayload($model, $request->except(['_token', '_method', 'record_ids', 'short_payment_draft_token']));
+
+        return response()->json([
+            'id' => $updated->id,
+            'token' => $updated->token,
+            'status' => $updated->status,
+        ]);
+    }
+
     public function previewDraft(Request $request, LtoRequestDraft $drafts)
     {
         try {
@@ -363,6 +434,8 @@ class PaymentRequestController extends Controller
                 'record_ids.*' => 'required|integer|min:1|distinct',
                 'requested_date' => 'required|date_format:Y-m-d|after_or_equal:2000-01-01|before_or_equal:2099-12-31',
                 'request_series_code' => 'required|string|max:120',
+                'request_series_code_manual' => 'sometimes|boolean',
+                'short_payment_draft_token' => ['nullable', 'string', 'max:64', 'regex:/\A[A-Za-z0-9-]+\z/'],
                 'to_department' => 'required|string|max:120',
                 'from_department' => ['required', 'string', Rule::in(array_map(fn ($area) => 'LTO '.$area.' Department', array_keys(RfpRates::all())))],
                 'liaison_officer_other' => 'required_if:check_pay_to,Others|nullable|string|max:100',
@@ -377,20 +450,59 @@ class PaymentRequestController extends Controller
                 throw ValidationException::withMessages(['from_region' => 'Branch, brand and area are set by the selected vehicles.']);
             }
             $this->validateComposerPayeeForFromArea($values);
+            $isManualSeries = ! $request->has('request_series_code_manual') || $request->boolean('request_series_code_manual');
             if (RfpSeries::exists($values['request_series_code'])) {
-                throw ValidationException::withMessages(['request_series_code' => 'This request series code is already in use. Choose another series number.']);
+                if ($isManualSeries) {
+                    throw ValidationException::withMessages(['request_series_code' => 'This request series code is already in use. Choose another series number.']);
+                }
+                // Refresh non-reserving preview suggestion when another user already claimed the old one.
+                $values['request_series_code'] = RfpSeries::nextAvailable($values['brand'], $values['from_region'], $values['requested_date']);
             }
+            $values['request_series_code_manual'] = $request->has('request_series_code_manual') ? $request->boolean('request_series_code_manual') : false;
             $values['branch'] = $context['branch'];
             $values['registration_plate_request_composer'] = $request->boolean('registration_plate_request_composer');
-            $values['record_ids'] = $context['records']->modelKeys();
+            $originalRecordIds = $context['records']->modelKeys();
+            $values['record_ids'] = $originalRecordIds;
             $values['source_rfp_id'] = $context['source_rfp']?->id;
             $values['processing_channel'] = RfpRates::processingChannelForPayee($values['check_pay_to'], $values['from_region'], $values['brand']);
+            if ($values['request_type'] === self::TYPES[1]) {
+                $valuedRecordIds = collect($values['short_payments'] ?? [])
+                    ->filter(fn (array $sp) => (float) ($sp['amount'] ?? 0) > 0)
+                    ->pluck('lto_record_id')
+                    ->filter()
+                    ->map(fn ($id) => (int) $id)
+                    ->unique()
+                    ->values()
+                    ->all();
+                if ($valuedRecordIds !== []) {
+                    $values['record_ids'] = $valuedRecordIds;
+                    $valuedBranch = $context['records']
+                        ->whereIn('id', $valuedRecordIds)
+                        ->pluck('branch')
+                        ->map(fn ($b) => trim((string) $b))
+                        ->filter()
+                        ->unique(fn ($b) => mb_strtoupper($b))
+                        ->implode(', ');
+                    if ($valuedBranch !== '') {
+                        $values['branch'] = $valuedBranch;
+                    }
+                }
+                $previewedDraft = DB::transaction(fn () => app(ShortPaymentDraftService::class)->markPreviewed(
+                    $originalRecordIds,
+                    $values['short_payment_draft_token'] ?? null,
+                    $values,
+                ), RfpSeries::TRANSACTION_ATTEMPTS);
+                if ($previewedDraft) {
+                    $values['short_payment_draft_token'] = $previewedDraft->token;
+                }
+            }
             $token = $drafts->stage($request, $values);
         } catch (ValidationException $exception) {
-            $exception->redirectTo(route('lto.index', [
+            $exception->redirectTo(route('lto.index', array_filter([
                 'compose_type' => $request->input('request_type') === self::TYPES[1] ? 'short_payment' : 'registration',
                 'record_ids' => array_values(array_filter((array) $request->input('record_ids', []), 'is_scalar')),
-            ]));
+                'sp_draft' => $request->input('short_payment_draft_token') ?: null,
+            ], fn ($v) => $v !== null && $v !== [])));
             throw $exception;
         }
 
@@ -407,6 +519,7 @@ class PaymentRequestController extends Controller
             'record_ids' => 'required|array|min:1|max:1000',
             'record_ids.*' => 'required|integer|distinct|exists:lto_records,id',
             'source_rfp_id' => 'nullable|integer|exists:payment_requests,id',
+            'short_payment_decision' => ['nullable', 'string', Rule::in(['allowed', 'none'])],
             'track_vehicle_paid' => 'nullable|boolean',
             'vehicle_paid' => 'nullable|array',
             ...$this->shortPaymentRules($request, $request->filled('draft_token')),
@@ -420,6 +533,8 @@ class PaymentRequestController extends Controller
             'registration_plate_request_composer' => 'sometimes|boolean',
             'requested_date' => ($request->filled('draft_token') ? 'required' : 'nullable').'|date_format:Y-m-d|after_or_equal:2000-01-01|before_or_equal:2099-12-31',
             'request_series_code' => ($request->filled('draft_token') ? 'required' : 'nullable').'|string|max:120',
+            'request_series_code_manual' => 'sometimes|boolean',
+            'short_payment_draft_token' => ['nullable', 'string', 'max:64', 'regex:/\A[A-Za-z0-9-]+\z/'],
             'to_department' => ($request->filled('draft_token') ? 'required' : 'nullable').'|string|max:120',
         ], $request->filled('draft_token'));
         if ($request->filled('draft_token')) {
@@ -430,7 +545,8 @@ class PaymentRequestController extends Controller
             if ($sourceRfp) {
                 $this->ensureRfpVisible($sourceRfp, $request->user());
                 if (! $sourceRfp->canCreateShortPayment()) {
-                    throw ValidationException::withMessages(['source_rfp_id' => 'Short payments cannot be requested for a cancelled or rejected registration RFP, or while its transfer is awaiting approval.']);
+                    $msg = 'Short payments cannot be requested for a cancelled or rejected RFP Registration, or while its transfer is awaiting approval.';
+                    throw ValidationException::withMessages(['source_rfp_id' => $msg]);
                 }
             }
         }
@@ -440,7 +556,15 @@ class PaymentRequestController extends Controller
             : (in_array($validated['check_pay_to'], RfpRates::composerPayees($validated['from_region'], $validated['brand']), true)
                 ? 'Gateway Liason'
                 : ($request->input('processing_channel') === 'Rehistro PH' ? 'Rehistro PH' : 'Gateway Liason'));
-        $rfp = DB::transaction(function () use ($validated, $request, $processingChannel, $isThirdPartySelected) {
+        $previewedSeriesCode = trim((string) ($validated['request_series_code'] ?? ''));
+        $seriesExplicitlyAuto = $request->has('request_series_code_manual') && ! $request->boolean('request_series_code_manual');
+        if ($seriesExplicitlyAuto) {
+            $validated['request_series_code'] = null;
+        }
+        $beforeVehicleStates = [];
+        $sourceRfpBeforeNotes = null;
+        $generatedDraftRefs = [];
+        $rfp = DB::transaction(function () use ($validated, $request, $processingChannel, $isThirdPartySelected, &$beforeVehicleStates, &$sourceRfpBeforeNotes, &$generatedDraftRefs) {
             $unitFeeChannel = $processingChannel;
             $unitServiceFee = null;
             $unitConvenienceFee = $validated['request_type'] === self::TYPES[0] && isset($validated['convenience_fee'])
@@ -476,7 +600,11 @@ class PaymentRequestController extends Controller
             if ($request->filled('draft_token')) {
                 app(LtoRequestDraft::class)->context($request->user(), $validated['record_ids'], $validated['request_type']);
             }
-            $validated['branch'] = $records->pluck('branch')->filter()->unique()->implode(', ');
+            $validated['branch'] = $records->pluck('branch')
+                ->map(fn ($b) => trim((string) $b))
+                ->filter()
+                ->unique(fn ($b) => mb_strtoupper($b))
+                ->implode(', ');
 
             $items = [];
             $rate = RfpRates::forArea($validated['from_region']);
@@ -622,7 +750,14 @@ class PaymentRequestController extends Controller
             }
             $rfp = $this->saveRequest($validated, $items, $request, $rate);
 
+            $beforeVehicleStates = [];
             foreach ($records as $index => $record) {
+                $beforeVehicleStates[$record->id] = $record->only([
+                    'status', 'request_series_code', 'processor_name', 'processor_type', 'check_pay_to',
+                    'lto_fee', 'pnp_fee', 'misc_fee', 'pnp_sop', 'lto_sop', 'convenience_fee',
+                    'service_fee', 'total_fee', 'short_payment_amount', 'short_payment_status',
+                    'plate_ending_fee', 'plate_ending_request', 'plate_assignment', 'updated_by',
+                ]);
                 $breakdown = RfpRates::feeBreakdownFor(
                     $record,
                     $validated['request_type'],
@@ -658,13 +793,12 @@ class PaymentRequestController extends Controller
                     }
                     $recAmount = $recordItems->isNotEmpty() ? $recordItems->sum('amount') : 0;
                     $plateEndingFee = $submittedShortPayments
-                        ->filter(fn ($sp) => (int) $sp['lto_record_id'] === $record->id && $sp['item_name'] === 'Plate Ending')
+                        ->filter(fn ($sp) => (int) $sp['lto_record_id'] === $record->id && in_array($sp['item_name'], ['Plate Ending', 'Regular Plate Request', 'Special Plate Request'], true))
                         ->sum('amount');
 
                     $changes += [
                         'short_payment_amount' => $recAmount,
-                        'short_payment_status' => PaymentRequest::STATUS_FOR_APPROVAL,
-                        'status' => LtoRequestWorkflow::FOR_SHORT_PAYMENT,
+                        'short_payment_status' => 'Paid',
                     ];
                     if ($plateEndingFee > 0) {
                         $changes['plate_ending_fee'] = $plateEndingFee;
@@ -689,32 +823,63 @@ class PaymentRequestController extends Controller
             if (! empty($validated['source_rfp_id'])) {
                 $sourceRfp = PaymentRequest::with(['items.registrationDocuments'])->lockForUpdate()->find($validated['source_rfp_id']);
                 if ($sourceRfp) {
-                    if ($sourceRfp->status === 'Finished') {
-                        $reopenedStatus = $sourceRfp->closed_at !== null
-                            ? 'Registered'
-                            : ($sourceRfp->registrationDocumentsComplete() ? 'To be verified' : 'Processing');
-                        $sourceRfp->update([
-                            'status' => $reopenedStatus,
-                            'finished_by' => null,
-                            'finished_at' => null,
-                            'notes' => trim(($sourceRfp->notes ? $sourceRfp->notes."\n" : '')."Reopened from REGISTERED to {$reopenedStatus} due to Short Payment RFP {$rfp->rfp_number} by {$request->user()->name} on ".now('Asia/Manila')->format('M d, Y · g:i A').' (Requires an LTO Supervisor to mark as REGISTERED once settled).'),
-                        ]);
-                    } elseif (in_array($sourceRfp->status, ['Closed', 'Completed', 'Registered'], true)) {
-                        $sourceRfp->update([
-                            'notes' => trim(($sourceRfp->notes ? $sourceRfp->notes."\n" : '')."Short Payment RFP {$rfp->rfp_number} requested by {$request->user()->name} on ".now('Asia/Manila')->format('M d, Y · g:i A').'.'),
-                        ]);
-                    }
+                    $sourceRfpBeforeNotes = $sourceRfp->notes;
+                    $sourceRfp->update([
+                        'notes' => trim(($sourceRfp->notes ? $sourceRfp->notes."\n" : '')."RFP Short Payment {$rfp->rfp_number} requested by {$request->user()->name} on ".now('Asia/Manila')->format('M d, Y · g:i A').'.'),
+                    ]);
                 }
             }
 
+            if ($validated['request_type'] === self::TYPES[1]) {
+                $generatedDraftRefs = app(ShortPaymentDraftService::class)->markGenerated(
+                    $records->modelKeys(),
+                    $rfp,
+                    $validated['short_payment_draft_token'] ?? null,
+                );
+            }
+
             return $rfp;
-        }, 3);
+        }, RfpSeries::TRANSACTION_ATTEMPTS);
 
         if ($request->filled('draft_token')) {
             app(LtoRequestDraft::class)->forget($request, $request->input('draft_token'));
         }
 
-        return redirect()->route('rfp.show', $rfp)->with('success', "Request for Payment {$rfp->rfp_number} created.");
+        UserActivityLogger::record(
+            module: 'RFP',
+            action: 'rfp.created',
+            description: "Generated {$rfp->request_type} ({$rfp->request_series_code} / {$rfp->rfp_number}) for ".count($beforeVehicleStates).' vehicle(s), total ₱'.number_format((float) $rfp->total_amount, 2).'.',
+            subject: $rfp,
+            subjectLabel: $rfp->request_series_code ?: $rfp->rfp_number,
+            beforeState: ['vehicles' => $beforeVehicleStates],
+            afterState: [
+                'id' => $rfp->id,
+                'rfp_number' => $rfp->rfp_number,
+                'request_series_code' => $rfp->request_series_code,
+                'request_type' => $rfp->request_type,
+                'status' => $rfp->status,
+                'total_amount' => (float) $rfp->total_amount,
+            ],
+            undoHandler: 'undo_rfp_created',
+            undoPayload: [
+                'rfp_id' => $rfp->id,
+                'vehicles' => $beforeVehicleStates,
+                'source_rfp_id' => $rfp->source_rfp_id,
+                'source_rfp_notes' => $sourceRfpBeforeNotes,
+                'short_payment_drafts' => $generatedDraftRefs,
+            ],
+            actor: $request->user(),
+            request: $request,
+        );
+
+        $seriesChangedNote = ($seriesExplicitlyAuto && $previewedSeriesCode !== '' && RfpSeries::canonicalCode($previewedSeriesCode) !== RfpSeries::canonicalCode($rfp->request_series_code))
+            ? " Series code updated to {$rfp->request_series_code} because {$previewedSeriesCode} was claimed by another user."
+            : '';
+
+        $selectedVehicleCount = $rfp->items()->pluck('lto_record_id')->filter()->unique()->count();
+        $redirectParams = $selectedVehicleCount >= 2 ? ['group_view' => 1] : [];
+
+        return redirect(UnifiedShowUrl::forRfp($rfp, user: auth()->user(), params: $redirectParams))->with('success', "Request for Payment {$rfp->rfp_number} created.{$seriesChangedNote}");
     }
 
     public function series(Request $request)
@@ -726,8 +891,8 @@ class PaymentRequestController extends Controller
         ]);
 
         $user = $request->user();
-        if (($user->isLTOStaff() || $user->isLTOSupervisor())
-            && RfpRates::canonicalArea($data['from_region']) !== $user->assignedArea()) {
+        if (($user->isLTOStaff() || $user->isLTOSupervisor() || ! $user->hasAllAreaAccess())
+            && ! $user->canAccessArea($data['from_region'])) {
             abort(403, 'You can only request series codes for your assigned area.');
         }
 
@@ -737,20 +902,47 @@ class PaymentRequestController extends Controller
         ]);
     }
 
-    public function show(PaymentRequest $rfp)
+    public function show(Request $request, PaymentRequest $rfp)
     {
-        $this->ensureRfpVisible($rfp, auth()->user());
+        $user = $request->user();
+        $this->ensureRfpVisible($rfp, $user);
 
-        return view('rfp.show', app(\App\Services\UnifiedShowData::class)->rfpSectionData($rfp, auth()->user()));
+        $recordId = filter_var($request->query('record_id'), FILTER_VALIDATE_INT);
+        $preferredRecord = $recordId !== false
+            ? $rfp->items()->where('lto_record_id', $recordId)->first()?->record
+            : null;
+        $record = $preferredRecord ?? UnifiedShowUrl::resolveRecordForRfp($rfp, $user);
+        if ($record !== null) {
+            $params = NavigationContext::queryParams($request, $user);
+            if ($recordId !== false) {
+                $params['record_id'] = $recordId;
+            }
+            if ($request->boolean('group_view')) {
+                $params['group_view'] = 1;
+            }
+
+            return redirect(UnifiedShowUrl::forRfp($rfp, $record, $user, $params));
+        }
+
+        $rfpSection = app(\App\Services\UnifiedShowData::class)->rfpSectionData($rfp, $user);
+
+        return view('lto.show', [
+            ...$rfpSection,
+            'record' => null,
+            'activeSection' => 'request',
+            'requestedSection' => 'request',
+            'rfpSection' => $rfpSection,
+        ]);
     }
 
-    public function export(PaymentRequest $rfp, RfpPdf $pdf)
+    public function export(Request $request, PaymentRequest $rfp, RfpPdf $pdf)
     {
         $this->ensureRfpVisible($rfp, auth()->user());
         abort_unless(auth()->user()->canViewRfpFees(), 403, 'You are not authorized to view payment request fees.');
         $rfp->load(['requestedBy', 'approvedBy', 'items.record']);
+        $orientation = $request->query('orientation') === 'landscape' ? 'landscape' : 'portrait';
 
-        return response($pdf->render($rfp), 200, ['Content-Type' => 'application/pdf',
+        return response($pdf->render($rfp, $orientation), 200, ['Content-Type' => 'application/pdf',
             'Content-Disposition' => 'attachment; filename="'.ExportFilename::make($rfp->rfp_number, auth()->user(), 'pdf').'"', 'X-Content-Type-Options' => 'nosniff']);
     }
 
@@ -875,13 +1067,14 @@ class PaymentRequestController extends Controller
         }, $filename, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
     }
 
-    public function print(PaymentRequest $rfp, RfpPdf $pdf)
+    public function print(Request $request, PaymentRequest $rfp, RfpPdf $pdf)
     {
         $this->ensureRfpVisible($rfp, auth()->user());
         abort_unless(auth()->user()->canViewRfpFees(), 403, 'You are not authorized to view payment request fees.');
         $rfp->load(['requestedBy', 'approvedBy', 'items.record']);
+        $orientation = $request->query('orientation') === 'landscape' ? 'landscape' : 'portrait';
 
-        return response($pdf->render($rfp), 200, ['Content-Type' => 'application/pdf',
+        return response($pdf->render($rfp, $orientation), 200, ['Content-Type' => 'application/pdf',
             'Content-Disposition' => 'inline; filename="'.$rfp->rfp_number.'.pdf"', 'X-Content-Type-Options' => 'nosniff']);
     }
 
@@ -892,19 +1085,27 @@ class PaymentRequestController extends Controller
         return view('rfp.import', $this->importOptions());
     }
 
-    public function importPreview(Request $request, RfpPdf $pdf)
+    public function importPreview(Request $request, RfpPdf $pdf, EmergencyUploadBackup $backup)
     {
         try {
             $request->validate(['pdf_file' => 'required|file|mimes:pdf|max:10240']);
         } catch (ValidationException $exception) {
             throw $exception->redirectTo(route('rfp.import'));
         }
+        $file = $request->file('pdf_file');
         try {
-            $draft = $pdf->parse($request->file('pdf_file')->getRealPath());
+            $draft = $pdf->parse($file->getRealPath());
         } catch (\Throwable $exception) {
             report($exception);
 
             return redirect()->route('rfp.import')->withErrors(['pdf_file' => 'This PDF could not be read. Upload an unencrypted, valid PDF file.'])->withInput();
+        }
+        try {
+            $backup->capture($file, 'rfp-imports');
+        } catch (\Throwable $exception) {
+            report($exception);
+
+            return redirect()->route('rfp.import')->withErrors(['pdf_file' => 'The PDF backup could not be saved. Try uploading the PDF again.'])->withInput();
         }
 
         return view('rfp.import', [...$this->importOptions(), 'draft' => $draft]);
@@ -957,7 +1158,22 @@ class PaymentRequestController extends Controller
         ], $validated['items']);
         $rfp = DB::transaction(fn () => $this->saveRequest($validated, $items, $request), 3);
 
-        return redirect()->route('rfp.show', $rfp)->with('success', 'PDF details imported as a new RFP awaiting approval. The source reference is kept separately.');
+        UserActivityLogger::record(
+            module: 'RFP',
+            action: 'rfp.created',
+            description: 'Imported PDF as Payment Request '.($rfp->request_series_code ?: $rfp->rfp_number)." ({$rfp->request_type}).",
+            subject: $rfp,
+            subjectLabel: $rfp->request_series_code ?: $rfp->rfp_number,
+            beforeState: null,
+            afterState: ['status' => $rfp->status, 'total_amount' => $rfp->total_amount],
+            undoHandler: 'undo_rfp_created',
+            undoPayload: ['rfp_id' => $rfp->id, 'vehicles' => []],
+            actor: $request->user(),
+            request: $request,
+            paymentRequestId: $rfp->id,
+        );
+
+        return redirect(UnifiedShowUrl::forRfp($rfp, user: auth()->user()))->with('success', 'PDF details imported as a new RFP awaiting approval. The source reference is kept separately.');
     }
 
     public function approve(Request $request, PaymentRequest $rfp)
@@ -988,12 +1204,27 @@ class PaymentRequestController extends Controller
             $decision = in_array($request->input('short_payment_decision'), ['allowed', 'none'], true)
                 ? $request->input('short_payment_decision')
                 : null;
+            $beforeApprove = $current->only(['status', 'approved_by', 'approved_date', 'short_payment_decision', 'short_payment_decided_by', 'short_payment_decided_at']);
             if ($decision !== null) {
                 $updates['short_payment_decision'] = $decision;
                 $updates['short_payment_decided_by'] = $request->user()->id;
                 $updates['short_payment_decided_at'] = now();
             }
             $current->update($updates);
+
+            UserActivityLogger::record(
+                module: 'RFP',
+                action: 'rfp.approved',
+                description: 'Approved request '.($current->request_series_code ?: $current->rfp_number).'.',
+                subject: $current,
+                subjectLabel: $current->request_series_code ?: $current->rfp_number,
+                beforeState: $beforeApprove,
+                afterState: ['status' => 'Approved', 'short_payment_decision' => $current->short_payment_decision],
+                undoHandler: 'undo_rfp_state',
+                undoPayload: ['rfp_id' => $current->id, 'before' => $beforeApprove],
+                actor: $request->user(),
+                request: $request,
+            );
 
             return true;
         });
@@ -1031,10 +1262,25 @@ class PaymentRequestController extends Controller
                 $note .= ": {$reason}";
             }
 
+            $beforeReject = $current->only(['status', 'notes']);
             $current->update([
                 'status' => 'Rejected',
                 'notes' => trim(($current->notes ? $current->notes."\n" : '').$note),
             ]);
+
+            UserActivityLogger::record(
+                module: 'RFP',
+                action: 'rfp.rejected',
+                description: 'Rejected request '.($current->request_series_code ?: $current->rfp_number).($reason !== '' ? ": {$reason}" : '.'),
+                subject: $current,
+                subjectLabel: $current->request_series_code ?: $current->rfp_number,
+                beforeState: ['status' => $beforeReject['status']],
+                afterState: ['status' => 'Rejected', 'reason' => $reason],
+                undoHandler: 'undo_rfp_state',
+                undoPayload: ['rfp_id' => $current->id, 'before' => $beforeReject],
+                actor: $request->user(),
+                request: $request,
+            );
 
             return true;
         });
@@ -1095,7 +1341,22 @@ class PaymentRequestController extends Controller
                     $updates['short_payment_decided_at'] = now();
                 }
 
+                $beforeRfp = $rfp->only(['status', 'approved_by', 'approved_date', 'short_payment_decision', 'short_payment_decided_by', 'short_payment_decided_at']);
                 $rfp->update($updates);
+                UserActivityLogger::record(
+                    module: 'RFP',
+                    action: 'rfp.approved',
+                    description: 'Approved Payment Request '.($rfp->request_series_code ?: $rfp->rfp_number).' (batch approval).',
+                    subject: $rfp,
+                    subjectLabel: $rfp->request_series_code ?: $rfp->rfp_number,
+                    beforeState: ['status' => $beforeRfp['status']],
+                    afterState: ['status' => 'Approved'],
+                    undoHandler: 'undo_rfp_state',
+                    undoPayload: ['rfp_id' => $rfp->id, 'before' => $beforeRfp],
+                    actor: $request->user(),
+                    request: $request,
+                    paymentRequestId: $rfp->id,
+                );
                 $approvedCount++;
                 $approvedSeries[] = $rfp->request_series_code ?: $rfp->rfp_number;
             }
@@ -1152,10 +1413,25 @@ class PaymentRequestController extends Controller
                     $note .= ": {$reason}";
                 }
 
+                $beforeRfp = $rfp->only(['status', 'notes']);
                 $rfp->update([
                     'status' => 'Rejected',
                     'notes' => trim(($rfp->notes ? $rfp->notes."\n" : '').$note),
                 ]);
+                UserActivityLogger::record(
+                    module: 'RFP',
+                    action: 'rfp.rejected',
+                    description: 'Rejected Payment Request '.($rfp->request_series_code ?: $rfp->rfp_number).' (batch rejection).',
+                    subject: $rfp,
+                    subjectLabel: $rfp->request_series_code ?: $rfp->rfp_number,
+                    beforeState: ['status' => $beforeRfp['status']],
+                    afterState: ['status' => 'Rejected', 'reason' => $reason !== '' ? $reason : null],
+                    undoHandler: 'undo_rfp_state',
+                    undoPayload: ['rfp_id' => $rfp->id, 'before' => $beforeRfp],
+                    actor: $request->user(),
+                    request: $request,
+                    paymentRequestId: $rfp->id,
+                );
 
                 $rejectedCount++;
                 $rejectedSeries[] = $rfp->request_series_code ?: $rfp->rfp_number;
@@ -1201,6 +1477,7 @@ class PaymentRequestController extends Controller
         $decision = $validated['decision'];
         $decisionLabel = $decision === 'allowed' ? 'Short payment(s) to be made' : 'No more short payments to be made';
 
+        $beforeDecision = $rfp->only(['short_payment_decision', 'short_payment_decided_by', 'short_payment_decided_at', 'short_payment_decision_notes', 'notes']);
         $rfp->update([
             'short_payment_decision' => $decision,
             'short_payment_decided_by' => $request->user()->id,
@@ -1208,6 +1485,20 @@ class PaymentRequestController extends Controller
             'short_payment_decision_notes' => $validated['notes'] ?? null,
             'notes' => trim(($rfp->notes ? $rfp->notes."\n" : '')."Short payment decision: {$decisionLabel} by {$request->user()->name} on ".now('Asia/Manila')->format('M d, Y · g:i A')),
         ]);
+        UserActivityLogger::record(
+            module: 'RFP',
+            action: 'rfp.short_payment_decision',
+            description: "Confirmed short payment decision ({$decisionLabel}) on ".($rfp->request_series_code ?: $rfp->rfp_number).'.',
+            subject: $rfp,
+            subjectLabel: $rfp->request_series_code ?: $rfp->rfp_number,
+            beforeState: ['short_payment_decision' => $beforeDecision['short_payment_decision']],
+            afterState: ['short_payment_decision' => $decision],
+            undoHandler: 'undo_rfp_state',
+            undoPayload: ['rfp_id' => $rfp->id, 'before' => $beforeDecision],
+            actor: $request->user(),
+            request: $request,
+            paymentRequestId: $rfp->id,
+        );
 
         if ($request->expectsJson() || $request->ajax()) {
             return response()->json([
@@ -1236,7 +1527,16 @@ class PaymentRequestController extends Controller
             return back()->with('error', $msg);
         }
 
-        $completionLabel = $rfp->request_type === self::TYPES[1] ? 'Accomplished' : 'Paid';
+        if ($rfp->request_type === self::TYPES[1]) {
+            $msg = 'Short payment requests do not require marking as accomplished.';
+            if ($request->expectsJson() || $request->ajax()) {
+                return response()->json(['error' => $msg], 422);
+            }
+
+            return back()->with('error', $msg);
+        }
+
+        $completionLabel = 'Paid';
 
         if (in_array($rfp->status, ['Closed', 'Completed', 'Registered', 'Cancelled', 'Finished', 'Rejected'], true)) {
             if ($request->expectsJson() || $request->ajax()) {
@@ -1246,19 +1546,11 @@ class PaymentRequestController extends Controller
             return back()->with('error', "Request cannot be marked as {$completionLabel} when {$rfp->status}.");
         }
 
-        if ($rfp->request_type === self::TYPES[1]) {
-            if (! $request->user()->isLTOStaff() && ! $request->user()->isLTOSupervisor() && ! $request->user()->isITAdmin()) {
-                if ($request->expectsJson() || $request->ajax()) {
-                    return response()->json(['error' => 'Only LTO Staff, LTO Supervisor, or ITAdmin can mark short payments as Accomplished.'], 403);
-                }
-
-                return back()->with('error', 'Only LTO Staff, LTO Supervisor, or ITAdmin can mark short payments as Accomplished.');
-            }
-        }
-
         DB::transaction(function () use ($rfp, $request, $completionLabel) {
             $current = PaymentRequest::query()->lockForUpdate()->findOrFail($rfp->id);
             $this->ensureRfpVisible($current, $request->user());
+            $beforePaidRfp = $current->only(['status', 'notes']);
+            $beforePaidVehicles = [];
             $current->update([
                 'status' => 'Paid',
                 'notes' => trim(($current->notes ? $current->notes."\n" : '').'Marked as '.$completionLabel.' by '.$request->user()->name.' on '.now('Asia/Manila')->format('M d, Y · g:i A')),
@@ -1269,6 +1561,7 @@ class PaymentRequestController extends Controller
                     ->with(['paymentRequestItems.registrationDocuments', 'paymentRequestItems.paymentRequest'])
                     ->orderBy('id')->lockForUpdate()->get();
                 foreach ($records as $record) {
+                    $beforePaidVehicles[$record->id] = $record->only(['status', 'short_payment_status', 'updated_by']);
                     $recordUpdates = [
                         'short_payment_status' => 'Paid',
                         'updated_by' => $request->user()->id,
@@ -1284,6 +1577,7 @@ class PaymentRequestController extends Controller
             } else {
                 foreach ($current->items as $item) {
                     if ($item->record && strtoupper(trim((string) $item->record->status)) === 'FUNDS REQUESTED') {
+                        $beforePaidVehicles[$item->record->id] = $item->record->only(['status', 'updated_by']);
                         $item->record->update([
                             'status' => 'Under Registration',
                             'updated_by' => $request->user()->id,
@@ -1291,7 +1585,21 @@ class PaymentRequestController extends Controller
                     }
                 }
             }
-        }, 3);
+
+            UserActivityLogger::record(
+                module: 'RFP',
+                action: 'rfp.paid',
+                description: 'Marked request '.($current->request_series_code ?: $current->rfp_number)." as {$completionLabel}.",
+                subject: $current,
+                subjectLabel: $current->request_series_code ?: $current->rfp_number,
+                beforeState: ['status' => $beforePaidRfp['status']],
+                afterState: ['status' => 'Paid'],
+                undoHandler: 'undo_rfp_state',
+                undoPayload: ['rfp_id' => $current->id, 'before' => $beforePaidRfp, 'vehicles' => $beforePaidVehicles],
+                actor: $request->user(),
+                request: $request,
+            );
+        }, RfpSeries::TRANSACTION_ATTEMPTS);
 
         if ($request->expectsJson() || $request->ajax()) {
             return response()->json([
@@ -1350,6 +1658,22 @@ class PaymentRequestController extends Controller
         if (! $isRehistroPayee) {
             $request->merge(['registration_fees' => []]);
         }
+        if ($request->input('request_type') === self::TYPES[1] && is_array($request->input('short_payments'))) {
+            $filteredShortPayments = array_values(array_filter(
+                $request->input('short_payments'),
+                function ($row): bool {
+                    if (! is_array($row)) {
+                        return true;
+                    }
+
+                    return trim((string) ($row['item_name'] ?? '')) !== ''
+                        || trim((string) ($row['amount'] ?? '')) !== ''
+                        || trim((string) ($row['plate_number'] ?? '')) !== ''
+                        || trim((string) ($row['item_description'] ?? '')) !== '';
+                }
+            ));
+            $request->merge(['short_payments' => $filteredShortPayments]);
+        }
         $validated = $request->validate([
             'request_type' => ['required', 'string', Rule::in(self::TYPES)],
             'from_region' => ['required', 'string', Rule::in(array_keys(RfpRates::all()))],
@@ -1376,8 +1700,8 @@ class PaymentRequestController extends Controller
             ...collect(['lto_fee', 'pnp_fee', 'misc_fee', 'pnp_sop', 'lto_sop', 'service_fee', 'convenience_fee'])->mapWithKeys(fn ($field) => ['registration_fees.*.'.$field => 'sometimes|required|numeric|decimal:0,2|min:0|max:99999999.99'])->all(),
             ...$extra,
         ]);
-        if (($request->user()->isLTOStaff() || $request->user()->isLTOSupervisor())
-            && (! $request->user()->assignedArea() || $validated['from_region'] !== $request->user()->assignedArea())) {
+        if (($request->user()->isLTOStaff() || $request->user()->isLTOSupervisor() || ! $request->user()->hasAllAreaAccess())
+            && ! $request->user()->canAccessArea($validated['from_region'])) {
             throw ValidationException::withMessages(['from_region' => 'The request area must match the valid area assigned to your account.']);
         }
         $expectedFromDepartment = 'LTO '.($request->user()->assignedArea() ?? $validated['from_region']).' Department';
@@ -1400,27 +1724,41 @@ class PaymentRequestController extends Controller
         if (isset($validated['short_payments'])) {
             $selectedIds = array_map('intval', $validated['record_ids']);
             $isPlateRequestComposer = $request->boolean('registration_plate_request_composer');
-            $plateRequestRecordIds = [];
+            $vehicleRequestSlots = [];
             foreach ($validated['short_payments'] as $key => &$shortPayment) {
                 $recordId = (int) ($shortPayment['lto_record_id'] ?? (count($selectedIds) === 1 ? $selectedIds[0] : 0));
                 if (! in_array($recordId, $selectedIds, true)) {
                     throw ValidationException::withMessages(["short_payments.{$key}.lto_record_id" => 'Choose one of the selected vehicles for this short payment.']);
                 }
-                if ($isPlateRequestComposer && in_array($recordId, $plateRequestRecordIds, true)) {
-                    throw ValidationException::withMessages(["short_payments.{$key}.lto_record_id" => 'Each selected vehicle can have only one plate request.']);
+                if ($isPlateRequestComposer && $request->input('request_type') !== self::TYPES[0]) {
+                    throw ValidationException::withMessages(['registration_plate_request_composer' => 'Plate request rows are only available for registration requests.']);
                 }
-                if ($isPlateRequestComposer) {
-                    $plateRequestRecordIds[] = $recordId;
+                $requestSlot = match ($shortPayment['item_name'] ?? '') {
+                    'Regular Plate Request', 'Special Plate Request' => 'plate',
+                    'Balance Plate' => 'balance_plate',
+                    'Penalty' => 'penalty',
+                    default => null,
+                };
+                if ($requestSlot !== null) {
+                    if (! empty($vehicleRequestSlots[$recordId][$requestSlot])) {
+                        $slotError = match ($requestSlot) {
+                            'plate' => 'Each vehicle can only have either a Plate Ending or Special Plate request (not both).',
+                            'balance_plate' => 'Balance Plate can only be added once per vehicle.',
+                            'penalty' => 'Penalty can only be added once per vehicle.',
+                        };
+                        throw ValidationException::withMessages(["short_payments.{$key}.item_name" => $slotError]);
+                    }
+                    $vehicleRequestSlots[$recordId][$requestSlot] = true;
                 }
                 $shortPayment['lto_record_id'] = $recordId;
-                if ($isPlateRequestComposer) {
-                    if ($request->input('request_type') !== self::TYPES[0]) {
-                        throw ValidationException::withMessages(['registration_plate_request_composer' => 'Plate request rows are only available for registration requests.']);
-                    }
-                    $plate = trim((string) ($shortPayment['plate_number'] ?? ''));
-                    if ($plate !== '' && $shortPayment['item_name'] === 'Regular Plate Request' && ! preg_match('/^[0-9]$/', $plate)) {
-                        throw ValidationException::withMessages(["short_payments.{$key}.plate_number" => 'Enter one plate-ending digit from 0 to 9 for a regular plate request.']);
-                    }
+                $plate = trim((string) ($shortPayment['plate_number'] ?? ''));
+                if ($plate !== '' && $shortPayment['item_name'] === 'Regular Plate Request' && ! preg_match('/^[0-9]$/', $plate)) {
+                    throw ValidationException::withMessages(["short_payments.{$key}.plate_number" => 'Enter one plate-ending digit from 0 to 9 for a regular plate request.']);
+                }
+                if ($shortPayment['item_name'] === 'Plate Ending' && ($plate === '' || mb_strlen($plate) > 30 || ! preg_match('/^[\pL\pN][\pL\pN -]*$/u', $plate))) {
+                    throw ValidationException::withMessages(["short_payments.{$key}.plate_number" => 'Enter a valid plate number.']);
+                }
+                if ($isPlateRequestComposer && in_array($shortPayment['item_name'], ['Regular Plate Request', 'Special Plate Request'], true)) {
                     $shortPayment['item_description'] = $shortPayment['item_name'];
                 }
                 $shortPayment['item_description'] = $this->clean($shortPayment['item_description'] ?? '') ?: $shortPayment['item_name'];
@@ -1444,14 +1782,16 @@ class PaymentRequestController extends Controller
             'short_payments.*' => 'required|array:lto_record_id,item_name,item_description,amount,plate_number,plate_ending_rule,percentage',
             // The percentage type remains accepted for older request forms.
             'short_payments.*.item_name' => ['required', 'string', Rule::in($isShortPayment
-                ? ['MVUC Fees', 'Penalty Fees', 'Fees & Penalties', 'Plate Ending', 'Additional Registration Percentage']
-                : ($isPlateRequestComposer ? ['Regular Plate Request', 'Special Plate Request'] : ['Fees & Penalties', 'Plate Ending']))],
+                ? ['MVUC Fees', 'Penalty Fees', 'Fees & Penalties', 'Plate Ending', 'Additional Registration Percentage', 'Regular Plate Request', 'Special Plate Request', 'Balance Plate', 'Penalty']
+                : ($isPlateRequestComposer
+                    ? ['Regular Plate Request', 'Special Plate Request', 'Balance Plate', 'Penalty']
+                    : ['Fees & Penalties', 'Plate Ending', 'Regular Plate Request', 'Special Plate Request', 'Balance Plate', 'Penalty']))],
             'short_payments.*.item_description' => 'nullable|string|max:255',
             'short_payments.*.amount' => 'required|numeric|decimal:0,2|min:0.01|max:99999999.99',
             'short_payments.*.lto_record_id' => 'nullable|integer|min:1',
             'short_payments.*.plate_number' => $isPlateRequestComposer
                 ? ['nullable', 'string', 'max:255']
-                : ['nullable', 'required_if:short_payments.*.item_name,Plate Ending', 'string', 'max:30', 'regex:/^[\pL\pN][\pL\pN -]*$/u'],
+                : ['nullable', 'required_if:short_payments.*.item_name,Plate Ending', 'string', 'max:255'],
             'short_payments.*.plate_ending_rule' => 'nullable|string|max:100',
             'short_payments.*.percentage' => 'nullable|numeric|min:0|max:1000',
         ];
@@ -1475,7 +1815,8 @@ class PaymentRequestController extends Controller
         if ($cents <= 0 || $cents > 999999999999) {
             throw ValidationException::withMessages(['items' => 'The total amount must be positive and within PHP 9,999,999,999.99.']);
         }
-        $series = RfpSeries::reserveCode($data['request_series_code'] ?? null, $data['brand'], $data['from_region'], $data['requested_date']);
+        $requestedSeries = $data['request_series_code'] ?? null;
+        $isCustomSeries = trim((string) $requestedSeries) !== '';
         $attributes = [];
         foreach (['request_type', 'from_region', 'brand', 'requested_date', 'batch_no', 'payment_mode', 'check_pay_to',
             'purpose', 'liaison_officer', 'payment_channel', 'prepared_by', 'checked_by', 'requesting_approver', 'finance_approver', 'source_reference'] as $field) {
@@ -1484,17 +1825,54 @@ class PaymentRequestController extends Controller
         if (! empty($data['source_rfp_id'])) {
             $attributes['source_rfp_id'] = (int) $data['source_rfp_id'];
         }
+        if ($data['request_type'] === self::TYPES[0] && in_array($data['short_payment_decision'] ?? null, ['allowed', 'none'], true)) {
+            $attributes['short_payment_decision'] = $data['short_payment_decision'];
+            $attributes['short_payment_decided_by'] = $request->user()->id;
+            $attributes['short_payment_decided_at'] = now();
+        }
         $attributes['purpose'] = $attributes['purpose'] ?: (count($items).' vehicle(s) '.$data['brand'].' - '.($data['request_type'] === self::TYPES[1] ? 'Short payment' : 'LTO registration, PNP and miscellaneous fees'));
         $attributes['liaison_officer'] ??= $rate['liaison'];
         $attributes['payment_channel'] ??= $rate['payment_channel'];
         $attributes['prepared_by'] ??= $request->user()->name;
-        $rfp = PaymentRequest::create([...$attributes,
-            'rfp_number' => RfpSeries::number($data['requested_date']), 'request_series_code' => $series,
-            'total_amount' => number_format($cents / 100, 2, '.', ''), 'amount_in_words' => RfpRates::amountInWords(number_format($cents / 100, 2, '.', '')),
-            'convenience_fee' => number_format($convenienceFee / 100, 2, '.', ''),
-            'rate_snapshot' => $rate, 'status' => PaymentRequest::STATUS_FOR_APPROVAL, 'requested_by' => $request->user()->id,
-        ]);
-        $rfp->items()->createMany($items);
+        $initialStatus = $data['request_type'] === self::TYPES[1] ? 'Paid' : PaymentRequest::STATUS_FOR_APPROVAL;
+
+        $rfp = null;
+        for ($attempt = 1; $attempt <= RfpSeries::TRANSACTION_ATTEMPTS; $attempt++) {
+            $series = RfpSeries::reserveCode($requestedSeries, $data['brand'], $data['from_region'], $data['requested_date']);
+            $rfpNumber = RfpSeries::number($data['requested_date']);
+            try {
+                $rfp = DB::transaction(function () use ($attributes, $rfpNumber, $series, $cents, $convenienceFee, $rate, $initialStatus, $request, $items) {
+                    $created = PaymentRequest::create([...$attributes,
+                        'rfp_number' => $rfpNumber,
+                        'request_series_code' => $series,
+                        'total_amount' => number_format($cents / 100, 2, '.', ''),
+                        'amount_in_words' => RfpRates::amountInWords(number_format($cents / 100, 2, '.', '')),
+                        'convenience_fee' => number_format($convenienceFee / 100, 2, '.', ''),
+                        'rate_snapshot' => $rate,
+                        'status' => $initialStatus,
+                        'requested_by' => $request->user()->id,
+                    ]);
+                    $created->items()->createMany($items);
+
+                    return $created;
+                });
+                break;
+            } catch (QueryException $exception) {
+                if (! RfpSeries::isDuplicateKeyException($exception)) {
+                    throw $exception;
+                }
+                if ($isCustomSeries && RfpSeries::exists($series)) {
+                    throw ValidationException::withMessages([
+                        'request_series_code' => 'This request series code is already in use. Choose another series number.',
+                    ]);
+                }
+                if ($attempt === RfpSeries::TRANSACTION_ATTEMPTS) {
+                    throw ValidationException::withMessages([
+                        'request_series_code' => 'Unable to reserve a unique request series code due to concurrent requests. Please try again.',
+                    ]);
+                }
+            }
+        }
 
         return $rfp;
     }
@@ -1503,13 +1881,23 @@ class PaymentRequestController extends Controller
     {
         $areaRates = RfpRates::all();
         $user = auth()->user();
-        $assignedArea = ($user && ($user->isLTOStaff() || $user->isLTOSupervisor())) ? $user->assignedArea() : null;
+        $accessible = ($user && $user->usesAreaCheckboxes()) ? $user->accessibleAreas() : array_keys($areaRates);
+        $regions = array_values(array_intersect(array_keys($areaRates), $accessible));
+        $assignedArea = ($user && ($user->isLTOStaff() || $user->isLTOSupervisor())) ? ($user->assignedArea() ?? ($regions[0] ?? null)) : ($regions[0] ?? null);
+        $payeesByArea = collect($regions)
+            ->mapWithKeys(fn (string $area) => [$area => RfpRates::payees($area)])
+            ->all();
+        $thirdPartyPayeesByArea = collect($regions)
+            ->mapWithKeys(fn (string $area) => [$area => RfpRates::thirdPartyPayees($area)])
+            ->all();
 
         return [
             'areaRates' => $areaRates,
-            'regions' => $assignedArea !== null ? [$assignedArea] : array_keys($areaRates),
+            'regions' => $regions,
             'brands' => LtoReferenceOption::optionsFor('brand'),
             'processors' => RfpRates::payees($assignedArea ?: 'NCR'),
+            'payeesByArea' => $payeesByArea,
+            'thirdPartyPayeesByArea' => $thirdPartyPayeesByArea,
         ];
     }
 

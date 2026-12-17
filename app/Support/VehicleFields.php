@@ -3,7 +3,6 @@
 namespace App\Support;
 
 use App\Models\AreaTransferRequest;
-use App\Models\CustomerTransmittal;
 use App\Models\LtoRecord;
 use App\Models\LtoReferenceOption;
 use App\Models\User;
@@ -54,13 +53,18 @@ class VehicleFields
     /** Keep the plate number beside the branch and brand in the LTO table. */
     public static function tableDefinitions(): array
     {
-        $definitions = self::definitions();
+        $definitions = self::definitions() + VehicleOtherRequestDetails::TABLE_COLUMNS;
         $definitions['region']['label'] = 'AREA';
         $definitions['branch']['label'] = 'BRANCH / BRAND';
         $definitions['chassis_no']['label'] = 'CHASSIS NO';
 
         return array_replace(array_flip([
-            'customer', 'cs_no', 'model', 'color', 'branch', 'plate_assignment', 'region',
+            'customer', 'cs_no', 'model', 'color', 'branch', 'plate_assignment',
+            VehicleOtherRequestDetails::BUCKET_PLATE_ENDING,
+            VehicleOtherRequestDetails::BUCKET_SPECIAL_PLATE,
+            VehicleOtherRequestDetails::BUCKET_BALANCE_PLATE,
+            VehicleOtherRequestDetails::BUCKET_PENALTY,
+            'region',
             'release_date', 'engine_no', 'chassis_no', 'mv_file_no', 'address', 'yana_status',
         ]), $definitions);
     }
@@ -327,14 +331,20 @@ class VehicleFields
             return [];
         }
 
-        $brands = [];
-        foreach ([...VehicleBrands::OPTIONS, ...array_keys(VehicleBrands::DEFAULT_MODELS), ...($supportedBrands ?? [])] as $brand) {
-            $brands = [...$brands, ...VehicleBrands::splitIndependent($brand)];
+        static $patternCache = [];
+        $cacheKey = $supportedBrands === null ? '__default__' : implode("\0", $supportedBrands);
+        if (! isset($patternCache[$cacheKey])) {
+            $brands = [];
+            foreach ([...VehicleBrands::OPTIONS, ...array_keys(VehicleBrands::DEFAULT_MODELS), ...($supportedBrands ?? [])] as $brand) {
+                $brands = [...$brands, ...VehicleBrands::splitIndependent($brand)];
+            }
+            $brands = array_unique($brands);
+            usort($brands, fn (string $left, string $right) => strlen($right) <=> strlen($left));
+            $brandPattern = implode('|', array_map(fn (string $brand) => preg_quote($brand, '~'), $brands));
+            $patternCache[$cacheKey] = '~^((?:'.$brandPattern.')(?:/(?:'.$brandPattern.'))*) ([\p{L}\p{N}][\p{L}\p{N} .\x{2019}\'()&/-]*)$~u';
         }
-        $brands = array_unique($brands);
-        usort($brands, fn (string $left, string $right) => strlen($right) <=> strlen($left));
-        $brandPattern = implode('|', array_map(fn (string $brand) => preg_quote($brand, '~'), $brands));
-        if (! preg_match('~^((?:'.$brandPattern.')(?:/(?:'.$brandPattern.'))*) ([\p{L}\p{N}][\p{L}\p{N} .\x{2019}\'()&/-]*)$~u', $branch, $matches)
+
+        if (! preg_match($patternCache[$cacheKey], $branch, $matches)
             || ! preg_match('/\p{L}/u', $matches[2])) {
             return [];
         }

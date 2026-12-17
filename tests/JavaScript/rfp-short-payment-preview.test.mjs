@@ -89,3 +89,18 @@ test('registration preview retains plate request charges without a plate number 
     fields['.sp-plate-number-input'] = 'ABC 1234';
     assert.equal(context.registrationPlateRequestLabel('1'), 'Regular Plate Request: ABC 1234 · Plate Ending Number is: 4');
 });
+
+test('registration preview includes Balance Plate and Penalty in the Other Request column and label', () => {
+    const cards = [
+        { '.sp-unit-select': '1', '.sp-item-name-select': 'Balance Plate', '.sp-desc-input': 'Remaining plate balance', '.sp-plate-number-input': '', '.sp-amount-input': '1500.50' },
+        { '.sp-unit-select': '2', '.sp-item-name-select': 'Penalty', '.sp-desc-input': 'Late renewal fee', '.sp-plate-number-input': '', '.sp-amount-input': '750.25' },
+    ].map(fields => ({ querySelector: selector => ({ value: fields[selector] ?? '' }) }));
+    const document = { querySelectorAll: () => cards };
+    const code = script.slice(script.indexOf('    function shortPaymentAmountCents('), script.indexOf('    function renderAdditionalFees('));
+    const context = vm.createContext({ document });
+    vm.runInContext(code, context);
+    assert.equal(context.registrationPlateRequestCents('1'), 150050);
+    assert.equal(context.registrationPlateRequestLabel('1'), 'Balance Plate: Remaining plate balance');
+    assert.equal(context.registrationPlateRequestCents('2'), 75025);
+    assert.equal(context.registrationPlateRequestLabel('2'), 'Penalty: Late renewal fee');
+});

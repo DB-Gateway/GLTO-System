@@ -15,7 +15,7 @@
             @endif
             @if($isDestinationSupervisor)
                 @if($activeTransfer->canBeAccepted())
-                    <a href="{{ route('transfers.show', $activeTransfer) }}#transfer-review" class="btn btn-primary" style="background: #059669; border-color: #059669;">Review and Assign Staff</a>
+                    <a href="{{ \App\Support\UnifiedShowUrl::forTransfer($activeTransfer, $record ?? null, auth()->user(), ['from' => 'transfers'], '#transfer-review') }}" class="btn btn-primary" style="background: #059669; border-color: #059669;">Review and Assign Staff</a>
                 @endif
                 <form method="POST" action="{{ route('transfers.reject', $activeTransfer) }}" style="display: inline;" data-confirm="Reject this transfer?" data-confirm-title="Reject transfer" data-confirm-accept="Reject transfer" data-confirm-tone="danger">
                     @csrf

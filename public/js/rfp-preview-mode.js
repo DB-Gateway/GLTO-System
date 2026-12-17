@@ -6,7 +6,9 @@
     const panel = document.getElementById('rfpEditPanel');
     const toggle = document.getElementById('editRfpDetailsButton');
     const preview = document.getElementById('rfpLivePreview');
-    if (!page || !form || !panel || !toggle || !preview) return;
+    const summarySection = page?.querySelector('.rfp-request-summary');
+    const inlineEdit = page?.dataset.rfpInlineEdit === 'true';
+    if (!page || !form || (!panel && !inlineEdit) || !toggle || !preview) return;
 
     const originalInputState = new WeakMap();
     const lockPreviewInputs = editing => {
@@ -27,7 +29,9 @@
 
     const setEditing = (editing, focus = false, snapView = false) => {
         page.dataset.rfpMode = editing ? 'edit' : 'preview';
-        panel.inert = !editing;
+        if (panel) {
+            panel.inert = inlineEdit ? true : !editing;
+        }
         toggle.textContent = editing ? 'Review preview' : 'Edit details';
         toggle.setAttribute('aria-expanded', String(editing));
         const modeLabel = document.getElementById('rfpModeLabel');
@@ -37,11 +41,12 @@
                 : (modeLabel.dataset.previewLabel || 'Request preview');
         }
         lockPreviewInputs(editing);
-        if (editing && focus) {
-            panel.querySelector('input:not([type="hidden"]):not([readonly]), select, textarea')?.focus({ preventScroll: true });
+        const editTarget = inlineEdit ? (summarySection || preview) : panel;
+        if (editing && focus && editTarget) {
+            editTarget.querySelector('input:not([type="hidden"]):not([readonly]):not([disabled]), select:not([disabled]), textarea:not([readonly]):not([disabled])')?.focus({ preventScroll: true });
         }
         if (snapView) {
-            globalThis.window?.GLSViewSnap?.snap?.(editing ? panel : preview, { block: 'start' });
+            globalThis.window?.GLSViewSnap?.snap?.(editing ? editTarget : preview, { block: 'start' });
         }
     };
 
@@ -49,9 +54,9 @@
         const editing = page.dataset.rfpMode !== 'edit';
         if (!editing) {
             const controls = [...(form.elements ?? form.querySelectorAll('input, select, textarea'))];
-            const invalid = controls.find(input => input.willValidate && !input.validity.valid);
+            const invalid = controls.find(input => (!inlineEdit || !panel?.contains(input)) && input.willValidate && !input.validity.valid);
             if (invalid) {
-                globalThis.window?.GLSViewSnap?.snap?.(invalid.closest?.('.rfp-field, .sp-item-card, .rfp-edit-card') || invalid, { block: 'center' });
+                globalThis.window?.GLSViewSnap?.snap?.(invalid.closest?.('.rfp-field, .sp-item-card, .rfp-edit-card, .rfp-request-summary') || invalid, { block: 'center' });
                 invalid.reportValidity();
                 return;
             }
@@ -61,7 +66,7 @@
     // Reveal invalid controls before native browser validation focuses them.
     form.addEventListener('invalid', event => {
         setEditing(true, false, false);
-        const invalidTarget = event.target?.closest?.('.rfp-field, .sp-item-card, .rfp-edit-card') || panel;
+        const invalidTarget = event.target?.closest?.('.rfp-field, .sp-item-card, .rfp-edit-card, .rfp-request-summary') || (inlineEdit ? (summarySection || preview) : panel);
         globalThis.window?.GLSViewSnap?.snap?.(invalidTarget, { block: 'center' });
     }, true);
     document.addEventListener('rfp:edit-required', () => setEditing(true, false, true));

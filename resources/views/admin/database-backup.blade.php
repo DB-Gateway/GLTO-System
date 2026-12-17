@@ -7,9 +7,82 @@
 @section('content')
 @php
     $backupScope = old('scope') === 'tables' ? 'tables' : 'full';
-    $selectedTables = (array) old('tables', []);
+    $selectedTables = array_filter((array) old('tables', []), 'is_string');
 @endphp
 <div class="database-backup">
+    <section class="table-card database-backup-card" id="recovery-snapshots" aria-labelledby="recovery-backup-heading">
+        <div class="database-backup-heading">
+            <span class="database-backup-icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3zM3 7V5h8l2 2h7M12 11v5m-2-2 2 2 2-2"/></svg>
+            </span>
+            <div>
+                <h2 id="recovery-backup-heading">Database and upload recovery</h2>
+                <p>Automatic ZIP snapshots every 4 hours (database and files).</p>
+            </div>
+        </div>
+
+        @if($pendingUploads === null)
+            <p class="database-backup-note">Backup storage status is unavailable. Check the server backup configuration.</p>
+        @else
+            <div class="database-backup-recovery-pending">
+                <div>
+                    <strong>Temporary upload copies</strong>
+                    <p class="database-backup-hint">{{ number_format($pendingUploads) }} {{ Str::plural('copy', $pendingUploads) }} waiting for the next snapshot.</p>
+                </div>
+                @if($pendingUploads > 0)
+                    <form method="POST" action="{{ route('admin.database-backup.pending-uploads') }}" data-loading-skip>
+                        @csrf
+                        <button type="submit" class="btn btn-secondary">Download Temporary Copies</button>
+                    </form>
+                @endif
+            </div>
+        @endif
+
+        @if($snapshots->isNotEmpty())
+            <div class="database-backup-snapshot-list" tabindex="0" role="region" aria-label="Recovery snapshot history">
+                <table>
+                    <thead>
+                        <tr><th scope="col">Snapshot created (Manila time)</th><th scope="col">Saved files</th><th scope="col">New upload copies</th><th scope="col">Recovery archive</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach($snapshots as $snapshot)
+                            @php($createdAt = \Illuminate\Support\Carbon::parse($snapshot['created_at'])->setTimezone('Asia/Manila')->format('M j, Y g:i A'))
+                            <tr>
+                                <th scope="row"><time datetime="{{ $snapshot['created_at'] }}">{{ $createdAt }}</time></th>
+                                <td>
+                                    {{ number_format($snapshot['file_count']) }}
+                                    @if(!empty($snapshot['missing_file_count']))
+                                        <span class="database-backup-missing-files">{{ number_format($snapshot['missing_file_count']) }} missing</span>
+                                    @endif
+                                </td>
+                                <td>{{ number_format($snapshot['upload_count']) }}</td>
+                                <td>
+                                    <form method="POST" action="{{ route('admin.database-backup.snapshot', $snapshot['id']) }}" data-loading-skip>
+                                        @csrf
+                                        <button type="submit" class="btn btn-secondary" aria-label="Download ZIP for {{ $createdAt }}">Download ZIP</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+            @if($snapshots->hasPages())
+                <nav class="database-backup-snapshot-pages" aria-label="Recovery snapshot pages">
+                    @if($snapshots->previousPageUrl())
+                        <a class="btn btn-secondary" href="{{ $snapshots->previousPageUrl() }}">Newer</a>
+                    @endif
+                    <span>Page {{ $snapshots->currentPage() }} of {{ $snapshots->lastPage() }}</span>
+                    @if($snapshots->nextPageUrl())
+                        <a class="btn btn-secondary" href="{{ $snapshots->nextPageUrl() }}">Older</a>
+                    @endif
+                </nav>
+            @endif
+        @elseif($pendingUploads !== null)
+            <p class="database-backup-note">Recovery snapshots will appear here after the first completed backup.</p>
+        @endif
+    </section>
+
     <section class="table-card database-backup-card" aria-labelledby="backup-heading">
         <div class="database-backup-heading">
             <span class="database-backup-icon" aria-hidden="true">
@@ -17,7 +90,7 @@
             </span>
             <div>
                 <h2 id="backup-heading">Download a database backup</h2>
-                <p>Save the database structure and records as an SQL file.</p>
+                <p>Export database as SQL.</p>
             </div>
         </div>
 
@@ -43,7 +116,7 @@
 
             <fieldset id="backup-table-selection" class="database-backup-selection">
                 <legend>Select tables</legend>
-                <p class="database-backup-hint">These selections apply when you choose Selected tables. Include related tables if you need their linked records.</p>
+                <p class="database-backup-hint">Applies to Selected tables.</p>
                 @if(count($tables))
                 <div class="database-backup-selection-toolbar">
                     <span id="backup-selection-count" role="status" aria-live="polite">{{ count(array_intersect($tables, $selectedTables)) }} of {{ count($tables) }} selected</span>
@@ -67,7 +140,7 @@
 
             <div class="database-backup-note">
                 <strong>Included in the SQL file</strong>
-                <p>Table structure and stored records. Uploaded documents and images are stored separately and are not included in this database backup.</p>
+                <p>SQL structure and records only.</p>
             </div>
 
             <div class="database-backup-footer">

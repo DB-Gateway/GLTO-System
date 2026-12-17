@@ -269,6 +269,12 @@
         };
         activeTimers.set(id, entry);
 
+        // Avoid spawning a Web Worker thread for immediate 0ms macrotasks on visible tabs.
+        if (kind === 'timeout' && normalizedDelay === 0 && !worker && !document.hidden) {
+            scheduleOnNative(entry);
+            return id;
+        }
+
         const targetWorker = ensureWorker();
         if (targetWorker) {
             try {

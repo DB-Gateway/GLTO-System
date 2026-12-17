@@ -149,21 +149,21 @@ class ElevenUserRequestsVerificationTest extends TestCase
         }
     }
 
-    public function test_req1_branding_name_and_wordmark_logo_without_circle(): void
+    public function test_req1_branding_name_and_circular_logo(): void
     {
         $login = $this->get(route('login'))->assertOk();
         $login->assertSee('Gateway New Vehicle Registration System')
             ->assertSee('NEW VEHICLE REGISTRATION SYSTEM')
-            ->assertSee('images/no-bg-gateway-logo.png')
-            ->assertSee('class="brand-wordmark"', false)
-            ->assertDontSee('class="brand-orb"', false)
-            ->assertDontSee('images/gateway-logo.png')
+            ->assertSee('class="brand-orb"', false)
+            ->assertSee('images/gateway-logo.png')
             ->assertDontSee('GATEWAY LTO SYSTEM');
 
         $staff = $this->makeUser(User::ROLE_LTO_STAFF);
         $dashboard = $this->actingAs($staff)->get(route('dashboard'))->assertOk();
         $dashboard->assertSee('Gateway New Vehicle Registration System')
             ->assertSee('NEW VEHICLE REGISTRATION SYSTEM')
+            ->assertSee('class="gateway-brand-badge"', false)
+            ->assertSee('images/gateway-logo.png')
             ->assertDontSee('Gateway LTO System');
 
         $this->assertStringContainsString('Gateway New Vehicle Registration System', config('registration-documents.footer_notice'));
@@ -498,7 +498,7 @@ class ElevenUserRequestsVerificationTest extends TestCase
             ->assertSee('rfp-registration-files--single', false)
             ->assertDontSee('rfp-registration-files--three-step', false)
             ->assertDontSee('transmittal-step-lock-overlay', false)
-            ->assertSee('OR + CR Copy + Physical Plate')
+            ->assertSee('Transmittal to Dealer')
             ->getContent();
         preg_match('/<section[^>]*id="signedTransmittal"[^>]*>.*?<\/section>/s', $plateOnlyHtml, $signedSectionMatch);
         $signedSection = $signedSectionMatch[0] ?? '';
@@ -509,7 +509,7 @@ class ElevenUserRequestsVerificationTest extends TestCase
         $this->assertStringNotContainsString('Original CR', $signedSection);
         $this->assertSame(1, substr_count($plateOnlyHtml, 'data-transmittal-document-step='));
 
-        // Case 2: OR + CR Copy prepared, Physical Plate MISSING, Original CR CONFIRMED -> 2 cards: Dealer then CNC (missing plate omitted, CNC in slot 2!)
+        // Case 2: OR + CR Copy prepared, Physical Plate MISSING, Original CR CONFIRMED -> only the prepared Dealer card is shown (unprepared CNC "Ready to Prepare" card is hidden until prepared for upload)
         $vNoPlateWithCr = $this->makeRegisteredVehicle($staff, [
             'cs_no' => 'SHOWCNC2',
             'transmittal_type' => 'Financing',
@@ -525,20 +525,18 @@ class ElevenUserRequestsVerificationTest extends TestCase
         ]);
         $noPlateHtml = $this->actingAs($staff)->get(route('customer-transmittals.show', $dealerOrCrForm))
             ->assertOk()
-            ->assertSee('rfp-registration-files--multi', false)
+            ->assertSee('rfp-registration-files--single', false)
             ->assertDontSee('rfp-registration-files--three-step', false)
             ->assertDontSee('transmittal-step-lock-overlay', false)
-            ->assertSee('Prepare Original CR Form')
+            ->assertDontSee('Ready to Prepare')
+            ->assertDontSee('Prepare Original CR Form')
             ->getContent();
         preg_match('/<section[^>]*id="signedTransmittal"[^>]*>.*?<\/section>/s', $noPlateHtml, $noPlateSectionMatch);
         $noPlateSignedSection = $noPlateSectionMatch[0] ?? '';
         $this->assertNotSame('', $noPlateSignedSection);
         $this->assertStringNotContainsString('Physical Plate', $noPlateSignedSection);
-        $this->assertSame(2, substr_count($noPlateHtml, 'data-transmittal-document-step='));
-        $this->assertLessThan(
-            strpos($noPlateHtml, 'data-transmittal-destination="CNC"'),
-            strpos($noPlateHtml, 'data-transmittal-destination="Dealer"')
-        );
+        $this->assertStringNotContainsString('data-transmittal-destination="CNC"', $noPlateSignedSection);
+        $this->assertSame(1, substr_count($noPlateHtml, 'data-transmittal-document-step='));
 
         // Case 3: Both Dealer (OR+CR+Plate) and CNC (Original CR) prepared -> both display side-by-side with active file inputs and can be uploaded at the same time!
         $vBothReady = $this->makeRegisteredVehicle($staff, [

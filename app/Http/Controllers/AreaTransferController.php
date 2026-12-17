@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\AreaTransferDocument;
 use App\Models\AreaTransferRequest;
+use App\Models\CustomerTransmittal;
 use App\Models\LtoRecord;
 use App\Models\PaymentRequest;
 use App\Models\User;
@@ -15,6 +16,8 @@ use App\Services\RfpRates;
 use App\Services\RfpSeries;
 use App\Services\TransferAssignment;
 use App\Support\ExportFilename;
+use App\Support\NavigationContext;
+use App\Support\UnifiedShowUrl;
 use App\Support\VehicleFields;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -39,7 +42,8 @@ class AreaTransferController extends Controller
         $user = $request->user();
         abort_unless($user->can('view-area-transfers'), 403);
 
-        $canonicalRegion = $user->region ? RfpRates::canonicalArea($user->region) : null;
+        $accessibleAreas = $user->accessibleAreas();
+        $isGlobalUser = ($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess();
 
         $historyStatus = is_string($request->input('status')) ? strtolower(trim((string) $request->input('status'))) : '';
         $transferType = strtolower(trim((string) $request->input('transfer_type', '')));
@@ -72,16 +76,22 @@ class AreaTransferController extends Controller
             : false;
         // The selected vehicle only anchors this page load.
         $request->query->remove('transfer_selected_record');
+        $request->query->remove('transfer_select_all');
 
         $searchTerm = trim((string) $request->input('search', ''));
-        $isGlobalUser = $user->isITAdmin() || $user->isLTOAdmin();
 
         $transferRelations = [
             'documents',
+            'returnTransmittal.uploadedBy',
+            'returnTransmittals.uploadedBy',
+            'returnAcceptedBy',
             'vehicle.paymentRequests',
             'vehicle.activeTransferRequest',
             'vehicle.transferRequests.requestedBy',
             'vehicle.transferRequests.respondedBy',
+            'vehicle.transferredTransmittal',
+            'vehicle.transferredTransmittals.uploadedBy',
+            'vehicle.customerTransmittal',
             'paymentRequest.records',
             'requestedBy',
             'respondedBy',
@@ -142,12 +152,12 @@ class AreaTransferController extends Controller
             ->withoutPendingTransfer();
 
         if (! $isGlobalUser) {
-            if ($canonicalRegion === null) {
+            if ($accessibleAreas === []) {
                 $availableVehiclesQuery->whereRaw('1 = 0');
             } else {
                 $availableVehiclesQuery->whereIn(
                     DB::raw('UPPER(TRIM(lto_records.region))'),
-                    $this->workflow->areaAliases($canonicalRegion)
+                    $this->workflow->areasAliases($accessibleAreas)
                 );
             }
         }
@@ -349,11 +359,15 @@ class AreaTransferController extends Controller
                 ->whereKey($pageRecordIds)
                 ->unprocessedForTransfer()
                 ->withoutPendingTransfer();
-            if (! $isGlobalUser && $canonicalRegion !== null) {
-                $pageTransferableQuery->whereIn(
-                    DB::raw('UPPER(TRIM(lto_records.region))'),
-                    $this->workflow->areaAliases($canonicalRegion)
-                );
+            if (! $isGlobalUser) {
+                if ($accessibleAreas === []) {
+                    $pageTransferableQuery->whereRaw('1 = 0');
+                } else {
+                    $pageTransferableQuery->whereIn(
+                        DB::raw('UPPER(TRIM(lto_records.region))'),
+                        $this->workflow->areasAliases($accessibleAreas)
+                    );
+                }
             }
             $transferableVehicleIds = $pageTransferableQuery
                 ->pluck('lto_records.id')
@@ -371,9 +385,47 @@ class AreaTransferController extends Controller
 
         $regions = User::getRegions();
         $assignees = $user->can('transfer-area-requests') ? $this->assignments->assignees($user) : collect();
+        $returnAcceptableTransferIds = $transferEntries->getCollection()
+            ->pluck('transfer')
+            ->filter(fn ($transfer) => $transfer instanceof AreaTransferRequest && $transfer->canAcceptReturnBy($user))
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+        $hasAnyReturnAcceptableTransfers = $user->can('finish-lto-requests')
+            && ($returnAcceptableTransferIds !== []
+                || $this->workflow->incomingReturnTransfers($user)->exists());
+        $incomingAcceptableTransferIds = $transferEntries->getCollection()
+            ->pluck('transfer')
+            ->filter(fn ($transfer) => $transfer instanceof AreaTransferRequest && $transfer->canBeDecidedBy($user))
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+        $hasAnyIncomingAcceptableTransfers = $user->can('transfer-area-requests')
+            && ($incomingAcceptableTransferIds !== []
+                || $this->workflow->incomingTransfers($user)
+                    ->where('requested_by', '!=', $user->id)
+                    ->exists());
+        $incomingBatchCandidates = $this->workflow->incomingTransfers($user)
+            ->where('requested_by', '!=', $user->id)
+            ->get(['id', 'request_series_code', 'to_area']);
+        $incomingBatchGroups = [];
+        foreach ($incomingBatchCandidates as $incomingCandidate) {
+            $seriesCode = strtoupper(trim((string) $incomingCandidate->request_series_code));
+            if ($seriesCode === '') {
+                continue;
+            }
+            $groupKey = $seriesCode.'|'.RfpRates::canonicalArea((string) $incomingCandidate->to_area);
+            $incomingBatchGroups[$groupKey] = ($incomingBatchGroups[$groupKey] ?? 0) + 1;
+        }
+        $hasAnyIncomingBatchTransfers = collect($incomingBatchGroups)->contains(fn (int $count) => $count > 1);
 
         return view('transfers.index', compact(
             'transferEntries', 'outgoingTransfers', 'historyTransfers', 'editableVehicleIds', 'transferableVehicleIds',
+            'returnAcceptableTransferIds', 'hasAnyReturnAcceptableTransfers',
+            'incomingAcceptableTransferIds', 'hasAnyIncomingAcceptableTransfers',
+            'hasAnyIncomingBatchTransfers',
             'regions', 'assignees', 'transferType', 'transferArea', 'activeStatusFilter', 'autoFilterTransferVehicleIds'
         ));
     }
@@ -387,22 +439,42 @@ class AreaTransferController extends Controller
         string $legacyFromArea = '',
         string $legacyToArea = '',
     ): void {
-        $canonicalRegion = $user->assignedArea();
-        $isGlobalUser = $user->isITAdmin() || $user->isLTOAdmin();
-        if (! $isGlobalUser && $canonicalRegion === null) {
+        $accessibleAreas = $user->accessibleAreas();
+        $isGlobalUser = ($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess();
+        if (! $isGlobalUser && $accessibleAreas === []) {
             $query->whereRaw('1 = 0');
 
             return;
         }
-        $userAliases = $canonicalRegion !== null ? $this->workflow->areaAliases($canonicalRegion) : [];
+        $userAliases = $accessibleAreas !== [] ? $this->workflow->areasAliases($accessibleAreas) : [];
         $areaAliases = $transferArea !== '' ? $this->workflow->areaAliases(RfpRates::canonicalArea($transferArea)) : [];
+
+        $signedReturnForm = fn (Builder $form) => $form
+            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+            ->where('customer_transmittals.status', CustomerTransmittal::STATUS_TRANSMITTED)
+            ->whereNotNull('customer_transmittals.transmitted_at')
+            ->whereNotNull('customer_transmittals.path')
+            ->where('customer_transmittals.path', '!=', '');
 
         if (! $isGlobalUser) {
             if ($transferType === 'in') {
-                $query->whereIn('to_area', $userAliases);
-                if ($areaAliases !== []) {
-                    $query->whereIn('from_area', $areaAliases);
-                }
+                $query->where(function (Builder $incoming) use ($userAliases, $areaAliases, $signedReturnForm) {
+                    $incoming->where(function (Builder $normalIn) use ($userAliases, $areaAliases) {
+                        $normalIn->whereIn('to_area', $userAliases);
+                        if ($areaAliases !== []) {
+                            $normalIn->whereIn('from_area', $areaAliases);
+                        }
+                    })->orWhere(function (Builder $returnedIn) use ($userAliases, $areaAliases, $signedReturnForm) {
+                        $returnedIn->whereIn('from_area', $userAliases)
+                            ->where('status', AreaTransferRequest::STATUS_ACCEPTED)
+                            ->where(fn (Builder $hasSigned) => $hasSigned
+                                ->whereHas('returnTransmittals', $signedReturnForm)
+                                ->orWhereHas('returnTransmittal', $signedReturnForm));
+                        if ($areaAliases !== []) {
+                            $returnedIn->whereIn('to_area', $areaAliases);
+                        }
+                    });
+                });
             } elseif ($transferType === 'out') {
                 $query->whereIn('from_area', $userAliases);
                 if ($areaAliases !== []) {
@@ -413,7 +485,15 @@ class AreaTransferController extends Controller
             }
         } else {
             if ($transferType === 'in' && $areaAliases !== []) {
-                $query->whereIn('to_area', $areaAliases);
+                $query->where(function (Builder $incoming) use ($areaAliases, $signedReturnForm) {
+                    $incoming->whereIn('to_area', $areaAliases)
+                        ->orWhere(fn (Builder $returnedIn) => $returnedIn
+                            ->whereIn('from_area', $areaAliases)
+                            ->where('status', AreaTransferRequest::STATUS_ACCEPTED)
+                            ->where(fn (Builder $hasSigned) => $hasSigned
+                                ->whereHas('returnTransmittals', $signedReturnForm)
+                                ->orWhereHas('returnTransmittal', $signedReturnForm)));
+                });
             } elseif ($transferType === 'out' && $areaAliases !== []) {
                 $query->whereIn('from_area', $areaAliases);
             } elseif ($areaAliases !== []) {
@@ -435,15 +515,32 @@ class AreaTransferController extends Controller
         }
 
         if ($statusFilter !== '' && $statusFilter !== 'all') {
-            $mappedStatus = match ($statusFilter) {
-                'accepted', 'transferred' => AreaTransferRequest::STATUS_ACCEPTED,
-                'rejected' => AreaTransferRequest::STATUS_REJECTED,
-                'canceled', 'cancelled' => AreaTransferRequest::STATUS_CANCELLED,
-                'awaiting-approval', 'incoming' => AreaTransferRequest::STATUS_AWAITING_APPROVAL,
-                default => null,
-            };
-            if ($mappedStatus !== null) {
-                $query->where('status', $mappedStatus);
+            if (in_array($statusFilter, ['awaiting-approval', 'incoming'], true)) {
+                $query->where(function (Builder $awaiting) use ($isGlobalUser, $userAliases, $transferType, $signedReturnForm) {
+                    $awaiting->where('status', AreaTransferRequest::STATUS_AWAITING_APPROVAL);
+                    if ($transferType !== 'out') {
+                        $awaiting->orWhere(function (Builder $awaitingReturn) use ($isGlobalUser, $userAliases, $signedReturnForm) {
+                            $awaitingReturn->where('status', AreaTransferRequest::STATUS_ACCEPTED)
+                                ->whereNull('return_accepted_at')
+                                ->where(fn (Builder $hasSigned) => $hasSigned
+                                    ->whereHas('returnTransmittals', $signedReturnForm)
+                                    ->orWhereHas('returnTransmittal', $signedReturnForm));
+                            if (! $isGlobalUser) {
+                                $awaitingReturn->whereIn('from_area', $userAliases);
+                            }
+                        });
+                    }
+                });
+            } else {
+                $mappedStatus = match ($statusFilter) {
+                    'accepted', 'transferred' => AreaTransferRequest::STATUS_ACCEPTED,
+                    'rejected' => AreaTransferRequest::STATUS_REJECTED,
+                    'canceled', 'cancelled' => AreaTransferRequest::STATUS_CANCELLED,
+                    default => null,
+                };
+                if ($mappedStatus !== null) {
+                    $query->where('status', $mappedStatus);
+                }
             }
         }
     }
@@ -454,7 +551,34 @@ class AreaTransferController extends Controller
         abort_unless($user->can('view-area-transfers'), 403);
         $transfer = $this->workflow->visibleTransfers($user)->findOrFail($transfer->id);
 
-        return view('transfers.show', app(\App\Services\UnifiedShowData::class)->transferSectionData($transfer, $user));
+        $record = UnifiedShowUrl::resolveRecordForTransfer($transfer);
+        if ($record !== null) {
+            $params = NavigationContext::queryParams($request, $user);
+            if (! isset($params['from'])) {
+                $params['from'] = NavigationContext::TRANSFERS;
+            }
+            if ($request->boolean('modal')) {
+                $params['modal'] = 1;
+            }
+            if ($request->filled('accept_mode')) {
+                $params['accept_mode'] = (string) $request->query('accept_mode');
+            }
+            if ($request->filled('selected_transfer_ids')) {
+                $params['selected_transfer_ids'] = (string) $request->query('selected_transfer_ids');
+            }
+
+            return redirect(UnifiedShowUrl::forTransfer($transfer, $record, $user, $params));
+        }
+
+        $transferSection = app(\App\Services\UnifiedShowData::class)->transferSectionData($transfer, $user);
+
+        return view('lto.show', [
+            ...$transferSection,
+            'record' => null,
+            'activeSection' => 'transfer',
+            'requestedSection' => 'transfer',
+            'transferSection' => $transferSection,
+        ]);
     }
 
     public function export(Request $request)
@@ -655,17 +779,25 @@ class AreaTransferController extends Controller
                 abort(404);
             }
 
+            $fallbackArea = $user->assignedArea() ?: ($user->accessibleAreas()[0] ?? 'NCR');
             foreach ($records as $record) {
-                $fromArea = RfpRates::canonicalArea($record->region ?: ($user->region ?: 'NCR'));
+                $fromArea = RfpRates::canonicalArea($record->region ?: $fallbackArea);
+                if (! $user->hasAllAreaAccess() && ! $user->canAccessArea($fromArea)) {
+                    abort(403);
+                }
                 if ($fromArea === $destArea) {
                     return back()->with('error', "Destination area must be different from current area ({$fromArea}).");
                 }
                 if ($record->isAwaitingTransfer()) {
                     $ongoing = $record->unresolvedTransferRequest();
                     $redirect = $ongoing
-                        ? redirect(route('transfers.show', $ongoing).($ongoing->isRejected() ? '#transfer-reason' : ''))
+                        ? redirect(UnifiedShowUrl::forTransfer($ongoing, $record, $user, ['from' => NavigationContext::TRANSFERS], $ongoing->isRejected() ? '#transfer-reason' : '#section-transfer'))
                         : back();
                     return $redirect->with('error', "Vehicle {$record->cs_no} has an ongoing transfer. Resolve the rejected transfer or cancel it from its transfer details before starting another request.");
+                }
+                if (in_array($record->transfer_status, ['Transferred', 'Returned'], true)
+                    || $record->transferRequests()->where('status', AreaTransferRequest::STATUS_ACCEPTED)->exists()) {
+                    return back()->with('error', "Vehicle {$record->cs_no} has already been transferred and cannot be transferred to another area.");
                 }
                 if (! $record->isUnprocessedForTransfer() || strtoupper(trim((string) $this->workflow->vehicleDisplayStatus($record, $user))) !== 'FOR REQUEST') {
                     return back()->with('error', "Vehicle {$record->cs_no} cannot be transferred. Only unprocessed vehicles can be transferred.");
@@ -674,75 +806,96 @@ class AreaTransferController extends Controller
 
             $firstRecord = $records->first();
             $brand = $firstRecord->brand ?: 'HONDA';
-            $seriesCode = trim((string) ($validated['request_series_code'] ?? ''));
-            if ($seriesCode === '') {
-                $seriesCode = RfpSeries::code($brand, $destArea);
-                if (RfpSeries::findDuplicate($seriesCode, excludeVehicleId: $firstRecord->id)) {
-                    $seriesCode = RfpSeries::nextAvailable($brand, $destArea, excludeVehicleId: $firstRecord->id);
-                }
-            } else {
-                $duplicate = RfpSeries::findDuplicate($seriesCode, excludeVehicleId: $firstRecord->id);
-                if ($duplicate) {
-                    if ($request->boolean('auto_assign_duplicate')) {
-                        $seriesCode = RfpSeries::nextAvailable($brand, $destArea, excludeVehicleId: $firstRecord->id);
-                    } else {
-                        $suggested = RfpSeries::nextAvailable($brand, $destArea, excludeVehicleId: $firstRecord->id);
-                        if ($request->wantsJson()) {
-                            return response()->json([
-                                'error' => 'duplicate_series',
-                                'message' => "Request series code '{$seriesCode}' is already in use ({$duplicate['description']}).",
-                                'suggested_code' => $suggested,
-                            ], 422);
-                        }
-
-                        return back()->withInput()->with('duplicate_series_error', [
-                            'code' => $seriesCode,
-                            'suggested' => $suggested,
-                            'message' => "Request series code '{$seriesCode}' is already in use ({$duplicate['description']}).",
-                        ]);
-                    }
-                }
-            }
-
-            $createdTransfers = [];
+            $requestedSeriesCode = trim((string) ($validated['request_series_code'] ?? ''));
             $files = $validated['documents'] ?? [];
+            $duplicateError = null;
+            $seriesCode = '';
+            $createdTransferIds = [];
+            $beforeVehicles = [];
 
-            foreach ($records as $index => $record) {
-                $fromArea = RfpRates::canonicalArea($record->region ?: ($user->region ?: 'NCR'));
-                $transfer = $this->submission->create([
-                    'lto_record_id' => $record->id,
-                    'from_area' => $fromArea,
-                    'to_area' => $destArea,
-                    'request_series_code' => $seriesCode,
-                    'status' => AreaTransferRequest::STATUS_AWAITING_APPROVAL,
-                    'requested_by' => $user->id,
-                    'transfer_notes' => $validated['transfer_notes'] ?? null,
-                ], $index === 0 ? $files : [], function () use ($record, $fromArea, $destArea) {
-                    $record->update([
-                        'transfer_status' => AreaTransferRequest::STATUS_AWAITING_APPROVAL,
-                        'transfer_from_area' => $fromArea,
-                        'transfer_to_area' => $destArea,
-                    ]);
-                });
+            DB::transaction(function () use ($records, $firstRecord, $brand, $destArea, $requestedSeriesCode, $request, $user, $validated, $files, &$duplicateError, &$seriesCode, &$createdTransferIds, &$beforeVehicles) {
+                RfpSeries::lockScope($brand, $destArea);
+                LtoRecord::query()->whereKey($records->modelKeys())->orderBy('id')->lockForUpdate()->get();
 
-                if ($index > 0 && ! empty($createdTransfers[0]) && $createdTransfers[0]->documents->isNotEmpty()) {
-                    foreach ($createdTransfers[0]->documents as $doc) {
-                        $newPath = 'transfer-documents/'.$transfer->id.'/'.\Illuminate\Support\Str::uuid().'.'.pathinfo($doc->path, PATHINFO_EXTENSION);
-                        if (\Illuminate\Support\Facades\Storage::disk('local')->copy($doc->path, $newPath)) {
-                            $transfer->documents()->create([
-                                'disk' => 'local',
-                                'path' => $newPath,
-                                'original_name' => $doc->original_name,
-                                'mime_type' => $doc->mime_type,
-                                'size' => $doc->size,
-                            ]);
+                $seriesCode = $requestedSeriesCode;
+                if ($seriesCode === '') {
+                    $seriesCode = RfpSeries::code($brand, $destArea);
+                    if (RfpSeries::findDuplicate($seriesCode, excludeVehicleId: $firstRecord->id)) {
+                        $seriesCode = RfpSeries::nextAvailable($brand, $destArea, excludeVehicleId: $firstRecord->id);
+                    }
+                } else {
+                    $duplicate = RfpSeries::findDuplicate($seriesCode, excludeVehicleId: $firstRecord->id);
+                    if ($duplicate) {
+                        if ($request->boolean('auto_assign_duplicate')) {
+                            $seriesCode = RfpSeries::nextAvailable($brand, $destArea, excludeVehicleId: $firstRecord->id);
+                        } else {
+                            $suggested = RfpSeries::nextAvailable($brand, $destArea, excludeVehicleId: $firstRecord->id);
+                            $duplicateError = [
+                                'code' => $seriesCode,
+                                'suggested' => $suggested,
+                                'message' => "Request series code '{$seriesCode}' is already in use ({$duplicate['description']}).",
+                            ];
+
+                            return;
                         }
                     }
                 }
-                $createdTransfers[] = $transfer;
+
+                $sharedDocuments = [];
+                $fallbackArea = $user->assignedArea() ?: ($user->accessibleAreas()[0] ?? 'NCR');
+                foreach ($records as $index => $record) {
+                    $beforeVehicles[$record->id] = $record->only(['transfer_status', 'transfer_from_area', 'transfer_to_area']);
+                    $fromArea = RfpRates::canonicalArea($record->region ?: $fallbackArea);
+                    $transfer = $this->submission->create([
+                        'lto_record_id' => $record->id,
+                        'from_area' => $fromArea,
+                        'to_area' => $destArea,
+                        'request_series_code' => $seriesCode,
+                        'status' => AreaTransferRequest::STATUS_AWAITING_APPROVAL,
+                        'requested_by' => $user->id,
+                        'transfer_notes' => $validated['transfer_notes'] ?? null,
+                    ], $index === 0 ? $files : [], function () use ($record, $fromArea, $destArea) {
+                        $record->update([
+                            'transfer_status' => AreaTransferRequest::STATUS_AWAITING_APPROVAL,
+                            'transfer_from_area' => $fromArea,
+                            'transfer_to_area' => $destArea,
+                        ]);
+                    }, $sharedDocuments);
+                    $createdTransferIds[] = $transfer->id;
+
+                    if ($index === 0 && $files !== []) {
+                        $sharedDocuments = $transfer->documents;
+                    }
+                }
+            }, RfpSeries::TRANSACTION_ATTEMPTS);
+
+            if ($duplicateError !== null) {
+                if ($request->wantsJson()) {
+                    return response()->json([
+                        'error' => 'duplicate_series',
+                        'message' => $duplicateError['message'],
+                        'suggested_code' => $duplicateError['suggested'],
+                    ], 422);
+                }
+
+                return back()->withInput()->with('duplicate_series_error', $duplicateError);
             }
 
             $csList = $records->pluck('cs_no')->join(', ');
+            \App\Services\UserActivityLogger::record(
+                module: 'Transfer',
+                action: 'transfer.created',
+                description: "Requested area transfer to {$destArea} ({$seriesCode}) for vehicle(s): {$csList}.",
+                subject: $firstRecord,
+                subjectLabel: $seriesCode ?: $csList,
+                beforeState: ['vehicles' => $beforeVehicles],
+                afterState: ['transfer_ids' => $createdTransferIds, 'to_area' => $destArea, 'series' => $seriesCode],
+                undoHandler: 'undo_transfer_created',
+                undoPayload: ['transfer_ids' => $createdTransferIds, 'vehicles' => $beforeVehicles],
+                actor: $user,
+                request: $request,
+            );
+
             $successMsg = $records->count() === 1
                 ? "Transfer of vehicle {$firstRecord->cs_no} to {$destArea} requested (Series: {$seriesCode}). Awaiting acceptance by {$destArea} supervisor."
                 : "Transfer of {$records->count()} vehicles ({$csList}) to {$destArea} requested (Series: {$seriesCode}). Awaiting acceptance by {$destArea} supervisor.";
@@ -753,7 +906,7 @@ class AreaTransferController extends Controller
         // Target is payment_request
         $rfpQuery = PaymentRequest::query();
         if ($user->isLTOStaff()) {
-            $rfpQuery->where('requested_by', $user->id)->whereIn('from_region', $this->workflow->areaAliases($user->assignedArea() ?? ''));
+            $rfpQuery->where('requested_by', $user->id)->whereIn('from_region', $this->workflow->areasAliases($user->accessibleAreas()));
         } elseif ($user->isDealers()) {
             $rfpQuery = $this->workflow->visibleRequests($user);
         }
@@ -778,18 +931,17 @@ class AreaTransferController extends Controller
         $user = $request->user();
         abort_unless($user->can('view-area-transfers'), 403);
         abort_unless((int) $document->area_transfer_request_id === (int) $transfer->id, 404);
-        $userArea = RfpRates::canonicalArea((string) $user->region);
-        abort_unless($user->isITAdmin() || $user->isLTOAdmin() || $user->isCNC() || ($userArea !== '' && in_array($userArea, [
-            RfpRates::canonicalArea($transfer->from_area),
-            RfpRates::canonicalArea($transfer->to_area),
-        ], true)), 403);
-        if (! $user->isITAdmin() && ! $user->isLTOAdmin() && ! $user->isCNC()
+        $isGlobalUser = ($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess();
+        $canAccessFrom = $user->canAccessArea((string) $transfer->from_area);
+        $canAccessTo = $user->canAccessArea((string) $transfer->to_area);
+        abort_unless($isGlobalUser || $user->isCNC() || $canAccessFrom || $canAccessTo, 403);
+        if (! $isGlobalUser && ! $user->isCNC()
             && $transfer->isCancelled()
-            && $userArea !== RfpRates::canonicalArea((string) $transfer->from_area)) {
+            && ! $canAccessFrom) {
             abort(403);
         }
         if ($user->isLTOStaff() && $transfer->isAccepted()
-            && $userArea === RfpRates::canonicalArea($transfer->to_area)) {
+            && $canAccessTo && ! $canAccessFrom) {
             abort_unless($this->workflow->visibleRecords($user)->whereKey($transfer->lto_record_id)->exists(), 403);
         }
 
@@ -817,9 +969,29 @@ class AreaTransferController extends Controller
     {
         abort_unless($transfer->canBeResubmittedBy($request->user()), 403);
         $validated = $this->validateRejectedDocuments($request, $transfer);
+        $existingDocIds = $transfer->documents()->pluck('id')->all();
+        $beforeTransfer = $transfer->getAttributes();
         $this->submission->reviseRejected($transfer, $request->user(), $validated['documents'] ?? [], $validated['remove_documents'] ?? []);
+        $addedDocIds = $transfer->documents()->whereNotIn('id', $existingDocIds)->pluck('id')->all();
+        \App\Services\UserActivityLogger::record(
+            module: 'Transfer',
+            action: 'transfer.documents_updated',
+            description: 'Updated attachments on transfer '.($transfer->request_series_code ?: "#{$transfer->id}").'.',
+            subject: $transfer,
+            subjectLabel: $transfer->request_series_code ?: "Transfer #{$transfer->id}",
+            beforeState: ['documents_count' => count($existingDocIds)],
+            afterState: ['added_documents' => count($addedDocIds)],
+            undoHandler: 'undo_transfer_state',
+            undoPayload: [
+                'transfer_id' => $transfer->id,
+                'transfer_before' => $beforeTransfer,
+                'added_document_ids' => $addedDocIds,
+            ],
+            actor: $request->user(),
+            request: $request,
+        );
 
-        return redirect(route('transfers.show', $transfer).'#transfer-attachments')
+        return redirect(UnifiedShowUrl::forTransfer($transfer, user: $request->user(), params: ['from' => NavigationContext::TRANSFERS], hash: '#transfer-attachments'))
             ->with('success', 'Transfer attachments saved. You can re-transfer this vehicle when it is ready.');
     }
 
@@ -827,12 +999,33 @@ class AreaTransferController extends Controller
     {
         abort_unless($transfer->canBeResubmittedBy($request->user()), 403);
         $validated = $this->validateRejectedDocuments($request, $transfer, true);
+        $beforeTransfer = $transfer->getAttributes();
+        $beforeRecord = $transfer->vehicle?->only(['transfer_status', 'transfer_from_area', 'transfer_to_area']);
         $retry = $this->submission->reviseRejected($transfer, $request->user(), $validated['documents'] ?? [], $validated['remove_documents'] ?? [], [
             'to_area' => RfpRates::canonicalArea($validated['to_area']),
             'transfer_notes' => $validated['transfer_notes'] ?? null,
         ]);
+        \App\Services\UserActivityLogger::record(
+            module: 'Transfer',
+            action: 'transfer.resubmitted',
+            description: "Resubmitted transfer #{$transfer->id} as #{$retry->id} to {$retry->to_area}.",
+            subject: $retry,
+            subjectLabel: $retry->request_series_code ?: "Transfer #{$retry->id}",
+            beforeState: ['previous_transfer_id' => $transfer->id],
+            afterState: ['retry_transfer_id' => $retry->id, 'to_area' => $retry->to_area],
+            undoHandler: 'undo_transfer_state',
+            undoPayload: [
+                'transfer_id' => $transfer->id,
+                'transfer_before' => $beforeTransfer,
+                'record_id' => $transfer->lto_record_id,
+                'record_before' => $beforeRecord,
+                'created_retry_id' => $retry->id,
+            ],
+            actor: $request->user(),
+            request: $request,
+        );
 
-        return redirect()->route('transfers.show', $retry)
+        return redirect(UnifiedShowUrl::forTransfer($retry, user: $request->user(), params: ['from' => NavigationContext::TRANSFERS]))
             ->with('success', "Vehicle re-transferred to {$retry->to_area}. Awaiting acceptance by the destination supervisor.");
     }
 
@@ -866,9 +1059,8 @@ class AreaTransferController extends Controller
             return back()->with('error', 'Only another LTO Supervisor from the destination area can accept this transfer request.');
         }
 
-        $userArea = RfpRates::canonicalArea((string) $user->region);
         $destArea = RfpRates::canonicalArea((string) $transfer->to_area);
-        if ($userArea !== $destArea) {
+        if ($destArea === '' || ! $user->canAccessArea($destArea)) {
             return back()->with('error', "Only an LTO Supervisor assigned to {$transfer->to_area} can accept this transfer request.");
         }
 
@@ -884,100 +1076,356 @@ class AreaTransferController extends Controller
             'response_notes' => 'nullable|string|max:1000',
             'assigned_to' => 'required|integer',
             'return_to' => ['nullable', Rule::in(['transfer'])],
+            'accept_mode' => ['nullable', Rule::in(['individual', 'batch'])],
+            'batch_transfer_ids' => ['nullable', 'array', 'max:200'],
+            'batch_transfer_ids.*' => ['required', 'integer', 'distinct', 'min:1'],
         ], ['assigned_to.required' => 'Choose an LTO Staff assignee before accepting this transfer.']);
         $assigneeId = (int) $validated['assigned_to'];
-        $this->assignments->validateAssignee($assigneeId, $user);
+        $this->assignments->validateAssignee($assigneeId, $user, $destArea);
 
-        DB::transaction(function () use ($transfer, $user, $destArea, $validated, $assigneeId) {
-            LtoRecord::whereKey($transfer->lto_record_id)->lockForUpdate()->firstOrFail();
-            $transfer = AreaTransferRequest::whereKey($transfer->id)->lockForUpdate()->firstOrFail();
-            if (! $transfer->canBeAccepted() || ! $transfer->canBeDecidedBy($user)) {
-                throw ValidationException::withMessages(['transfer' => 'This transfer has changed or its vehicle has entered processing. Refresh the page before trying again.']);
+        $acceptMode = ($validated['accept_mode'] ?? 'individual') === 'batch' ? 'batch' : 'individual';
+        $targetTransferIds = [(int) $transfer->id];
+        if ($acceptMode === 'batch') {
+            $requestedBatchIds = array_values(array_unique(array_filter(
+                array_map('intval', $validated['batch_transfer_ids'] ?? []),
+                fn (int $id) => $id > 0
+            )));
+            if ($requestedBatchIds !== []) {
+                $targetTransferIds = array_values(array_unique(array_merge([$transfer->id], $requestedBatchIds)));
+            } elseif (filled($transfer->request_series_code)) {
+                $siblingIds = $this->workflow->visibleTransfers($user, 'all')
+                    ->where('request_series_code', $transfer->request_series_code)
+                    ->where('status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
+                    ->with('vehicle')
+                    ->get()
+                    ->filter(fn (AreaTransferRequest $candidate) => RfpRates::canonicalArea((string) $candidate->to_area) === $destArea
+                        && $candidate->canBeDecidedBy($user)
+                        && $candidate->canBeAccepted())
+                    ->pluck('id')
+                    ->map(fn ($id) => (int) $id)
+                    ->all();
+                $targetTransferIds = array_values(array_unique(array_merge([$transfer->id], $siblingIds)));
             }
-            $this->assignments->validateAssignee($assigneeId, $user);
-            $finalSeriesCode = RfpSeries::reserveCode(
-                null,
-                $transfer->vehicle?->brand ?: 'HONDA',
-                $destArea,
-                now('Asia/Manila')->toDateString(),
-            );
-            $beforeAcceptance = $transfer->vehicle?->only(AdminTransferUndo::SNAPSHOT_FIELDS);
-            $beforeTransferSeries = $transfer->request_series_code;
-            $transfer->update([
-                'status' => AreaTransferRequest::STATUS_ACCEPTED,
-                'request_series_code' => $finalSeriesCode,
-                'responded_by' => $user->id,
-                'responded_at' => now(),
-                'response_notes' => $validated['response_notes'] ?? null,
-            ]);
+            sort($targetTransferIds);
+        }
 
+        $acceptedLogItems = [];
+        DB::transaction(function () use ($targetTransferIds, $user, $destArea, $validated, $assigneeId, &$acceptedLogItems) {
+            $lockedTransfers = AreaTransferRequest::query()
+                ->whereKey($targetTransferIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            if ($lockedTransfers->count() !== count($targetTransferIds)) {
+                throw ValidationException::withMessages(['transfer' => 'One or more transfers in this batch are no longer available. Refresh the page before trying again.']);
+            }
+
+            $vehicleIds = $lockedTransfers->pluck('lto_record_id')->filter()->map(fn ($id) => (int) $id)->unique()->sort()->values()->all();
+            $lockedVehicles = $vehicleIds !== []
+                ? LtoRecord::query()->whereKey($vehicleIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id')
+                : collect();
+
+            $lockedTransfers->load(['paymentRequest.records']);
+
+            foreach ($lockedTransfers as $item) {
+                if ($item->lto_record_id) {
+                    $vehicle = $lockedVehicles->get((int) $item->lto_record_id);
+                    if (! $vehicle) {
+                        throw ValidationException::withMessages(['transfer' => 'A vehicle in this batch could not be found. Refresh the page before trying again.']);
+                    }
+                    $item->setRelation('vehicle', $vehicle);
+                }
+
+                $itemDestArea = RfpRates::canonicalArea((string) $item->to_area);
+                if ($itemDestArea !== $destArea || ! $item->canBeAccepted() || ! $item->canBeDecidedBy($user)) {
+                    throw ValidationException::withMessages(['transfer' => 'This transfer has changed or its vehicle has entered processing. Refresh the page before trying again.']);
+                }
+            }
+
+            $this->assignments->validateAssignee($assigneeId, $user, $destArea);
             $rates = RfpRates::forArea($destArea);
+            $today = now('Asia/Manila')->toDateString();
+            $now = now();
+            $seriesByBrand = [];
 
-            if ($transfer->vehicle) {
-                $vehicle = $transfer->vehicle;
-                $vehicle->update([
-                    'region' => $destArea,
-                    'branch' => $destArea,
-                    // The receiving region must submit its own registration RFP after acceptance.
-                    'status' => 'For Request',
+            foreach ($lockedTransfers as $item) {
+                $beforeAcceptTransfer = $item->getAttributes();
+                $beforeAcceptRecord = $item->vehicle?->getAttributes();
+                $brand = $item->vehicle?->brand ?: 'HONDA';
+                $brandKey = strtoupper(trim($brand));
+                $finalSeriesCode = $seriesByBrand[$brandKey] ??= RfpSeries::reserveCode(
+                    null,
+                    $brand,
+                    $destArea,
+                    $today,
+                );
+                $beforeAcceptance = $item->vehicle?->only(AdminTransferUndo::SNAPSHOT_FIELDS);
+                $beforeTransferSeries = $item->request_series_code;
+                $item->update([
+                    'status' => AreaTransferRequest::STATUS_ACCEPTED,
                     'request_series_code' => $finalSeriesCode,
-                    'lto_fee' => $rates['lto_fee'] ?? $vehicle->lto_fee,
-                    'pnp_fee' => $rates['pnp_fee'] ?? $vehicle->pnp_fee,
-                    'misc_fee' => $rates['misc_fee'] ?? $vehicle->misc_fee,
-                    'total_fee' => ($rates['lto_fee'] ?? $vehicle->lto_fee) + ($rates['pnp_fee'] ?? $vehicle->pnp_fee) + ($rates['misc_fee'] ?? $vehicle->misc_fee),
-                    'check_pay_to' => $rates['payee'] ?? $vehicle->check_pay_to,
-                    'transfer_status' => 'Transferred',
-                    'transfer_from_area' => $transfer->from_area,
-                    'transfer_to_area' => $transfer->to_area,
-                    'transferred_at' => now(),
-                ]);
-                $transfer->update(['undo_snapshot' => [
-                    'before' => $beforeAcceptance,
-                    'after' => $vehicle->fresh()->only(AdminTransferUndo::SNAPSHOT_FIELDS),
-                    'transfer_series_before' => $beforeTransferSeries,
-                    'transfer_series_after' => $finalSeriesCode,
-                ]]);
-            }
-
-            if ($transfer->paymentRequest) {
-                $rfp = $transfer->paymentRequest;
-                $rfp->update([
-                    'from_region' => $destArea,
-                    'request_series_code' => $finalSeriesCode,
-                    'check_pay_to' => $rates['payee'] ?? $rfp->check_pay_to,
-                    'transfer_status' => 'Transferred',
-                    'transfer_from_area' => $transfer->from_area,
-                    'transfer_to_area' => $transfer->to_area,
-                    'transferred_at' => now(),
+                    'responded_by' => $user->id,
+                    'responded_at' => $now,
+                    'response_notes' => $validated['response_notes'] ?? null,
                 ]);
 
-                foreach ($rfp->records as $rec) {
-                    $rec->update([
+                if ($item->vehicle) {
+                    $vehicle = $item->vehicle;
+                    $vehicle->update([
                         'region' => $destArea,
                         'branch' => $destArea,
+                        // The receiving region must submit its own registration RFP after acceptance.
+                        'status' => 'For Request',
                         'request_series_code' => $finalSeriesCode,
-                        'lto_fee' => $rates['lto_fee'] ?? $rec->lto_fee,
-                        'pnp_fee' => $rates['pnp_fee'] ?? $rec->pnp_fee,
-                        'misc_fee' => $rates['misc_fee'] ?? $rec->misc_fee,
-                        'total_fee' => ($rates['lto_fee'] ?? $rec->lto_fee) + ($rates['pnp_fee'] ?? $rec->pnp_fee) + ($rates['misc_fee'] ?? $rec->misc_fee),
-                        'check_pay_to' => $rates['payee'] ?? $rec->check_pay_to,
+                        'lto_fee' => $rates['lto_fee'] ?? $vehicle->lto_fee,
+                        'pnp_fee' => $rates['pnp_fee'] ?? $vehicle->pnp_fee,
+                        'misc_fee' => $rates['misc_fee'] ?? $vehicle->misc_fee,
+                        'total_fee' => ($rates['lto_fee'] ?? $vehicle->lto_fee) + ($rates['pnp_fee'] ?? $vehicle->pnp_fee) + ($rates['misc_fee'] ?? $vehicle->misc_fee),
+                        'check_pay_to' => $rates['payee'] ?? $vehicle->check_pay_to,
                         'transfer_status' => 'Transferred',
-                        'transfer_from_area' => $transfer->from_area,
-                        'transfer_to_area' => $transfer->to_area,
-                        'transferred_at' => now(),
+                        'transfer_from_area' => $item->from_area,
+                        'transfer_to_area' => $item->to_area,
+                        'transferred_at' => $now,
+                    ]);
+                    $item->update(['undo_snapshot' => [
+                        'before' => $beforeAcceptance,
+                        'after' => $vehicle->fresh()->only(AdminTransferUndo::SNAPSHOT_FIELDS),
+                        'transfer_series_before' => $beforeTransferSeries,
+                        'transfer_series_after' => $finalSeriesCode,
+                    ]]);
+                }
+
+                if ($item->paymentRequest) {
+                    $rfp = $item->paymentRequest;
+                    $rfp->update([
+                        'from_region' => $destArea,
+                        'request_series_code' => $finalSeriesCode,
+                        'check_pay_to' => $rates['payee'] ?? $rfp->check_pay_to,
+                        'transfer_status' => 'Transferred',
+                        'transfer_from_area' => $item->from_area,
+                        'transfer_to_area' => $item->to_area,
+                        'transferred_at' => $now,
+                    ]);
+
+                    foreach ($rfp->records as $rec) {
+                        $rec->update([
+                            'region' => $destArea,
+                            'branch' => $destArea,
+                            'request_series_code' => $finalSeriesCode,
+                            'lto_fee' => $rates['lto_fee'] ?? $rec->lto_fee,
+                            'pnp_fee' => $rates['pnp_fee'] ?? $rec->pnp_fee,
+                            'misc_fee' => $rates['misc_fee'] ?? $rec->misc_fee,
+                            'total_fee' => ($rates['lto_fee'] ?? $rec->lto_fee) + ($rates['pnp_fee'] ?? $rec->pnp_fee) + ($rates['misc_fee'] ?? $rec->misc_fee),
+                            'check_pay_to' => $rates['payee'] ?? $rec->check_pay_to,
+                            'transfer_status' => 'Transferred',
+                            'transfer_from_area' => $item->from_area,
+                            'transfer_to_area' => $item->to_area,
+                            'transferred_at' => $now,
+                        ]);
+                    }
+                }
+
+                $this->assignments->change($item, $user, $assigneeId, 0);
+                $acceptedLogItems[] = [
+                    'transfer' => $item->fresh(),
+                    'before_transfer' => $beforeAcceptTransfer,
+                    'before_record' => $beforeAcceptRecord,
+                ];
+            }
+        }, RfpSeries::TRANSACTION_ATTEMPTS);
+
+        $acceptedIds = [];
+        foreach ($acceptedLogItems as $entry) {
+            /** @var AreaTransferRequest $freshTransfer */
+            $freshTransfer = $entry['transfer'];
+            $acceptedIds[] = (int) $freshTransfer->id;
+            \App\Services\UserActivityLogger::record(
+                module: 'Transfer',
+                action: 'transfer.accepted',
+                description: "Accepted area transfer #{$freshTransfer->id} into {$destArea} (Series: {$freshTransfer->request_series_code}).",
+                subject: $freshTransfer,
+                subjectLabel: $freshTransfer->request_series_code ?: "Transfer #{$freshTransfer->id}",
+                beforeState: ['status' => $entry['before_transfer']['status'] ?? null],
+                afterState: ['status' => AreaTransferRequest::STATUS_ACCEPTED, 'series' => $freshTransfer->request_series_code, 'assigned_to' => $assigneeId],
+                undoHandler: 'undo_transfer_state',
+                undoPayload: [
+                    'transfer_id' => $freshTransfer->id,
+                    'transfer_before' => $entry['before_transfer'],
+                    'record_id' => $freshTransfer->lto_record_id,
+                    'record_before' => $entry['before_record'],
+                ],
+                actor: $user,
+                request: $request,
+            );
+        }
+
+        $acceptedCount = count($acceptedIds);
+        $assigneeName = User::whereKey($assigneeId)->value('name');
+        $successMessage = $acceptedCount > 1
+            ? "Accepted {$acceptedCount} transfer requests into {$transfer->to_area}.".($assigneeName ? " Assigned to {$assigneeName}." : ' Assignment saved.')
+            : "Transfer request accepted into {$transfer->to_area}. Assignment saved.";
+
+        $redirectParams = ['from' => NavigationContext::TRANSFERS, ...($request->boolean('modal') ? ['modal' => 1] : [])];
+        $redirect = ($validated['return_to'] ?? null) === 'transfer'
+            ? redirect(UnifiedShowUrl::forTransfer($transfer, user: $user, params: $redirectParams))
+            : redirect()->route('transfers.index', ['tab' => 'history', 'selected_history' => $transfer->id]);
+
+        return $redirect
+            ->with('success', $successMessage)
+            ->with('transfer_decision_completed', [
+                'transfer_id' => $transfer->id,
+                'transfer_ids' => $acceptedIds,
+                'status' => AreaTransferRequest::STATUS_ACCEPTED,
+                'mode' => $acceptedCount > 1 ? 'batch' : 'individual',
+            ]);
+    }
+
+    /** Origin area accepts a returned transfer and navigates into Transmittals (defaulted to Dealer), keeping the destination Series Code. */
+    public function acceptReturn(Request $request)
+    {
+        $user = $request->user();
+        abort_unless($user && strtolower(trim((string) $user->status)) === 'active'
+            && ($user->isLTOStaff() || $user->isLTOSupervisor()), 403);
+
+        $validated = $request->validate([
+            'transfer_ids' => ['nullable', 'array', 'min:1', 'max:200'],
+            'transfer_ids.*' => ['required', 'integer', 'distinct', 'min:1'],
+            'transfer_id' => ['nullable', 'integer', 'min:1'],
+            'destination' => ['nullable', Rule::in(['dealer', 'cnc'])],
+        ]);
+
+        $rawIds = ! empty($validated['transfer_ids'])
+            ? $validated['transfer_ids']
+            : (! empty($validated['transfer_id']) ? [$validated['transfer_id']] : []);
+        $transferIds = array_values(array_unique(array_filter(array_map('intval', $rawIds), fn (int $id) => $id > 0)));
+        if ($transferIds === []) {
+            throw ValidationException::withMessages(['transfer_ids' => 'Select at least one returned transfer to accept and transmit.']);
+        }
+
+        $destination = isset($validated['destination']) && $validated['destination'] !== ''
+            ? $validated['destination']
+            : 'dealer';
+        $recordIds = [];
+        $seriesList = [];
+        $originAreas = [];
+        $originAreaLabel = $user->assignedArea() ?: 'origin area';
+
+        DB::transaction(function () use ($transferIds, $user, $destination, $request, &$recordIds, &$seriesList, &$originAreas, &$originAreaLabel) {
+            $transfers = AreaTransferRequest::query()
+                ->whereKey($transferIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            if ($transfers->count() !== count($transferIds)) {
+                abort(404);
+            }
+
+            $vehicleIds = $transfers->pluck('lto_record_id')->filter()->map(fn ($id) => (int) $id)->unique()->sort()->values()->all();
+            if (count($vehicleIds) !== $transfers->count()) {
+                throw ValidationException::withMessages(['transfer_ids' => 'Each returned transfer must be linked to a valid vehicle record.']);
+            }
+
+            $vehicles = LtoRecord::query()
+                ->whereKey($vehicleIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            $transfers->load(['returnTransmittal', 'vehicle.latestAcceptedTransferRequest', 'vehicle.transferredTransmittal', 'vehicle.customerTransmittal']);
+
+            foreach ($transfers as $transfer) {
+                $vehicle = $vehicles->get((int) $transfer->lto_record_id);
+                if (! $vehicle) {
+                    abort(404);
+                }
+                $transfer->setRelation('vehicle', $vehicle);
+                if (! $transfer->canAcceptReturnBy($user)) {
+                    throw ValidationException::withMessages([
+                        'transfer_ids' => 'Only an LTO user from the origin area can accept a signed returned transfer that has not yet been accepted.',
                     ]);
                 }
             }
 
-            $this->assignments->change($transfer, $user, $assigneeId, 0);
-        });
+            $now = now();
+            foreach ($transfers as $transfer) {
+                /** @var LtoRecord $vehicle */
+                $vehicle = $vehicles->get((int) $transfer->lto_record_id);
+                $returnForm = $transfer->resolvedReturnTransmittal();
+                $originArea = RfpRates::canonicalArea((string) $transfer->from_area);
+                if ($originArea !== '') {
+                    $originAreas[] = $originArea;
+                    $originAreaLabel = implode(', ', array_values(array_unique($originAreas)));
+                }
+                $originalBranch = trim((string) ($transfer->undo_snapshot['before']['branch'] ?? ''));
+                if ($originalBranch === '') {
+                    $originalBranch = $originArea;
+                }
+                // Preserve the Series Code assigned at the transferred destination area.
+                $preservedSeries = trim((string) ($vehicle->request_series_code ?: $transfer->request_series_code));
 
-        $redirect = ($validated['return_to'] ?? null) === 'transfer'
-            ? redirect()->route('transfers.show', $transfer)
-            : redirect()->route('transfers.index', ['tab' => 'history', 'selected_history' => $transfer->id]);
+                $beforeTransfer = $transfer->only(['return_transmittal_id', 'return_accepted_at', 'return_accepted_by', 'return_accepted_destination']);
+                $beforeVehicle = $vehicle->only(['region', 'branch', 'request_series_code', 'transfer_status', 'transferred_transmittal_id', 'customer_transmittal_id']);
 
-        return $redirect
-            ->with('success', "Transfer request accepted into {$transfer->to_area}. Assignment saved.");
+                $transfer->update([
+                    'return_transmittal_id' => $returnForm?->id ?? $transfer->return_transmittal_id,
+                    'return_accepted_at' => $now,
+                    'return_accepted_by' => $user->id,
+                    'return_accepted_destination' => $destination,
+                ]);
+
+                $vehicleUpdates = [
+                    'region' => $originArea,
+                    'branch' => $originalBranch,
+                    'transfer_status' => 'Returned',
+                    'updated_by' => $user->id,
+                ];
+                if ($preservedSeries !== '') {
+                    $vehicleUpdates['request_series_code'] = $preservedSeries;
+                }
+                if ($returnForm !== null && $vehicle->transferred_transmittal_id === null) {
+                    $vehicleUpdates['transferred_transmittal_id'] = $returnForm->id;
+                }
+                if ($vehicle->customerTransmittal?->isTransferred()) {
+                    $vehicleUpdates['customer_transmittal_id'] = null;
+                    $vehicleUpdates['customer_transmittal_includes_plate'] = null;
+                }
+                $vehicle->update($vehicleUpdates);
+
+                $recordIds[] = (int) $vehicle->id;
+                if ($preservedSeries !== '') {
+                    $seriesList[] = $preservedSeries;
+                }
+
+                \App\Services\UserActivityLogger::record(
+                    module: 'Transfer',
+                    action: 'transfer.return_accepted',
+                    description: "Accepted returned transfer #{$transfer->id} back into {$originArea} for transmittal".($preservedSeries !== '' ? " (Series: {$preservedSeries})" : '').'.',
+                    subject: $transfer,
+                    subjectLabel: $preservedSeries ?: "Transfer #{$transfer->id}",
+                    beforeState: ['transfer' => $beforeTransfer, 'vehicle' => $beforeVehicle],
+                    afterState: [
+                        'return_accepted_at' => $now->toIso8601String(),
+                        'destination' => $destination,
+                        'region' => $originArea,
+                        'branch' => $originalBranch,
+                        'request_series_code' => $preservedSeries,
+                    ],
+                    actor: $user,
+                    request: $request,
+                );
+            }
+        }, RfpSeries::TRANSACTION_ATTEMPTS);
+
+        $uniqueSeries = array_values(array_unique($seriesList));
+        $seriesSuffix = $uniqueSeries !== [] ? ' (Series: '.implode(', ', $uniqueSeries).')' : '';
+
+        return redirect()->route('customer-transmittals.index', [
+            'transmittal_status' => 'pending_transit',
+            'type' => CustomerTransmittal::TYPE_CASH,
+        ])->with('success', "Returned transfer accepted into {$originAreaLabel}{$seriesSuffix}. Choose Dealer or CNC below to transmit.");
     }
 
     public function assign(Request $request, AreaTransferRequest $transfer)
@@ -1000,12 +1448,31 @@ class AreaTransferController extends Controller
             'assignment_version' => 'required|integer|min:0',
             'return_to' => ['nullable', Rule::in(['transfer'])],
         ]);
+        $beforeTransfer = $transfer->getAttributes();
         $this->assignments->change($transfer, $user,
             isset($validated['assigned_to']) ? (int) $validated['assigned_to'] : null,
             (int) $validated['assignment_version'], $undo);
+        $freshTransfer = $transfer->fresh();
+        \App\Services\UserActivityLogger::record(
+            module: 'Transfer',
+            action: $undo ? 'transfer.assignment_undone' : 'transfer.assigned',
+            description: ($undo ? 'Undid assignment on' : 'Updated assignment on').' transfer '.($transfer->request_series_code ?: "#{$transfer->id}").'.',
+            subject: $freshTransfer,
+            subjectLabel: $freshTransfer->request_series_code ?: "Transfer #{$freshTransfer->id}",
+            beforeState: ['assigned_to' => $beforeTransfer['assigned_to'] ?? null],
+            afterState: ['assigned_to' => $freshTransfer->assigned_to],
+            undoHandler: 'undo_transfer_state',
+            undoPayload: [
+                'transfer_id' => $freshTransfer->id,
+                'transfer_before' => $beforeTransfer,
+            ],
+            actor: $user,
+            request: $request,
+        );
 
+        $redirectParams = ['from' => NavigationContext::TRANSFERS, ...($request->boolean('modal') ? ['modal' => 1] : [])];
         $redirect = ($validated['return_to'] ?? null) === 'transfer'
-            ? redirect()->route('transfers.show', $transfer)
+            ? redirect(UnifiedShowUrl::forTransfer($transfer, user: $user, params: $redirectParams))
             : redirect()->route('transfers.index', ['tab' => 'history', 'selected_history' => $transfer->id]);
 
         return $redirect
@@ -1021,9 +1488,8 @@ class AreaTransferController extends Controller
             return back()->with('error', 'Only another LTO Supervisor from the destination area can reject this transfer request.');
         }
 
-        $userArea = RfpRates::canonicalArea((string) $user->region);
         $destArea = RfpRates::canonicalArea((string) $transfer->to_area);
-        if ($userArea !== $destArea) {
+        if ($destArea === '' || ! $user->canAccessArea($destArea)) {
             return back()->with('error', "Only an LTO Supervisor assigned to {$transfer->to_area} can reject this transfer request.");
         }
 
@@ -1036,7 +1502,9 @@ class AreaTransferController extends Controller
             'return_to' => ['nullable', Rule::in(['transfer'])],
         ]);
 
-        DB::transaction(function () use ($transfer, $user, $validated) {
+        DB::transaction(function () use ($transfer, $user, $validated, $request) {
+            $beforeRejectTransfer = $transfer->getAttributes();
+            $beforeRejectRecord = $transfer->vehicle?->only(['transfer_status', 'transfer_from_area', 'transfer_to_area']);
             $transfer->update([
                 'status' => AreaTransferRequest::STATUS_REJECTED,
                 'responded_by' => $user->id,
@@ -1067,13 +1535,35 @@ class AreaTransferController extends Controller
                     ]);
                 }
             }
-        });
 
+            \App\Services\UserActivityLogger::record(
+                module: 'Transfer',
+                action: 'transfer.rejected',
+                description: "Rejected area transfer #{$transfer->id} ({$transfer->from_area} → {$transfer->to_area}).",
+                subject: $transfer,
+                subjectLabel: $transfer->request_series_code ?: "Transfer #{$transfer->id}",
+                beforeState: ['status' => $beforeRejectTransfer['status'] ?? null],
+                afterState: ['status' => AreaTransferRequest::STATUS_REJECTED, 'notes' => $validated['response_notes'] ?? null],
+                undoHandler: 'undo_transfer_state',
+                undoPayload: [
+                    'transfer_id' => $transfer->id,
+                    'transfer_before' => $beforeRejectTransfer,
+                    'record_id' => $transfer->lto_record_id,
+                    'record_before' => $beforeRejectRecord,
+                ],
+                actor: $user,
+                request: $request,
+            );
+        }, RfpSeries::TRANSACTION_ATTEMPTS);
+
+        $redirectParams = ['from' => NavigationContext::TRANSFERS, ...($request->boolean('modal') ? ['modal' => 1] : [])];
         $redirect = ($validated['return_to'] ?? null) === 'transfer'
-            ? redirect()->route('transfers.show', $transfer)
+            ? redirect(UnifiedShowUrl::forTransfer($transfer, user: $user, params: $redirectParams))
             : back();
 
-        return $redirect->with('success', 'Transfer request has been rejected.');
+        return $redirect
+            ->with('success', 'Transfer request has been rejected.')
+            ->with('transfer_decision_completed', ['transfer_id' => $transfer->id, 'status' => AreaTransferRequest::STATUS_REJECTED]);
     }
 
     public function cancel(Request $request, AreaTransferRequest $transfer)
@@ -1090,7 +1580,7 @@ class AreaTransferController extends Controller
         $cancelNotes = trim((string) ($validated['response_notes'] ?? '')) ?: 'Cancelled by requester';
         $wasAccepted = false;
 
-        DB::transaction(function () use ($transfer, $user, $cancelNotes, &$wasAccepted) {
+        DB::transaction(function () use ($transfer, $user, $cancelNotes, $request, &$wasAccepted) {
             if ($transfer->lto_record_id) {
                 LtoRecord::whereKey($transfer->lto_record_id)->lockForUpdate()->firstOrFail();
             } elseif ($transfer->payment_request_id) {
@@ -1098,6 +1588,9 @@ class AreaTransferController extends Controller
             }
             $transfer = AreaTransferRequest::whereKey($transfer->id)->lockForUpdate()->firstOrFail();
             abort_unless($transfer->canBeCancelledBy($user), 403, 'This transfer has changed. Refresh its details before cancelling it.');
+            $beforeCancelTransfer = $transfer->getAttributes();
+            $beforeCancelRecord = $transfer->vehicle?->getAttributes();
+            $beforeCancelRfp = $transfer->paymentRequest ? [$transfer->paymentRequest->id => $transfer->paymentRequest->only(['transfer_status', 'transfer_from_area', 'transfer_to_area'])] : [];
             $changes = ['status' => AreaTransferRequest::STATUS_CANCELLED];
 
             if ($transfer->isAccepted()) {
@@ -1138,6 +1631,25 @@ class AreaTransferController extends Controller
                     ]));
                 }
 
+                \App\Services\UserActivityLogger::record(
+                    module: 'Transfer',
+                    action: 'transfer.cancelled',
+                    description: "Cancelled accepted transfer #{$transfer->id} ({$transfer->from_area} → {$transfer->to_area}).",
+                    subject: $transfer,
+                    subjectLabel: $transfer->request_series_code ?: "Transfer #{$transfer->id}",
+                    beforeState: ['status' => $beforeCancelTransfer['status'] ?? null],
+                    afterState: ['status' => AreaTransferRequest::STATUS_CANCELLED, 'reason' => $cancelNotes],
+                    undoHandler: 'undo_transfer_state',
+                    undoPayload: [
+                        'transfer_id' => $transfer->id,
+                        'transfer_before' => $beforeCancelTransfer,
+                        'record_id' => $transfer->lto_record_id,
+                        'record_before' => $beforeCancelRecord,
+                    ],
+                    actor: $user,
+                    request: $request,
+                );
+
                 return;
             }
 
@@ -1177,13 +1689,33 @@ class AreaTransferController extends Controller
                     ]);
                 }
             }
+
+            \App\Services\UserActivityLogger::record(
+                module: 'Transfer',
+                action: 'transfer.cancelled',
+                description: "Cancelled transfer #{$transfer->id} ({$transfer->from_area} → {$transfer->to_area}).",
+                subject: $transfer,
+                subjectLabel: $transfer->request_series_code ?: "Transfer #{$transfer->id}",
+                beforeState: ['status' => $beforeCancelTransfer['status'] ?? null],
+                afterState: ['status' => AreaTransferRequest::STATUS_CANCELLED, 'reason' => $cancelNotes],
+                undoHandler: 'undo_transfer_state',
+                undoPayload: [
+                    'transfer_id' => $transfer->id,
+                    'transfer_before' => $beforeCancelTransfer,
+                    'record_id' => $transfer->lto_record_id,
+                    'record_before' => $beforeCancelRecord,
+                    'rfps' => $beforeCancelRfp,
+                ],
+                actor: $user,
+                request: $request,
+            );
         });
 
         $stillVisible = $this->workflow->visibleTransfers($user)->whereKey($transfer->id)->exists();
         $redirect = ! $stillVisible
             ? redirect()->route('transfers.index')
             : (($validated['return_to'] ?? null) === 'transfer'
-                ? redirect()->route('transfers.show', $transfer)
+                ? redirect(UnifiedShowUrl::forTransfer($transfer, user: $user, params: ['from' => NavigationContext::TRANSFERS]))
                 : back());
 
         return $redirect->with('success', $wasAccepted ? 'Transfer has been undone and marked as cancelled.' : 'Transfer request has been cancelled.');

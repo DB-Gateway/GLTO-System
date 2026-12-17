@@ -11,13 +11,14 @@ const unifiedScrollScript = scriptMatch[1];
 
 const viewSnapScript = readFileSync(new URL('../../public/js/view-snap.js', import.meta.url), 'utf8');
 
-function setupUnifiedPage({ activeSection = 'vehicle', hash = '#section-vehicle' } = {}) {
+function setupUnifiedPage({ activeSection = 'vehicle', hash = '#section-vehicle', transferred = false } = {}) {
+    const requestSection = '<section id="section-request" class="unified-show-section" data-show-section="request" tabindex="-1">Request</section>';
+    const transferSection = '<section id="section-transfer" class="unified-show-section" data-show-section="transfer" tabindex="-1">Transfer</section>';
     const html = `<!DOCTYPE html><html><body>
-        <div class="unified-show-page vehicle-show-grid-container" data-unified-show-page data-active-section="${activeSection}">
+        <div class="unified-show-page vehicle-show-grid-container" data-unified-show-page data-active-section="${activeSection}" ${transferred ? 'data-transferred-lifecycle' : ''}>
             <div class="vehicle-main-column">
                 <section id="section-vehicle" class="unified-show-section" data-show-section="vehicle" tabindex="-1">Vehicle</section>
-                <section id="section-request" class="unified-show-section" data-show-section="request" tabindex="-1">Request</section>
-                <section id="section-transfer" class="unified-show-section" data-show-section="transfer" tabindex="-1">Transfer</section>
+                ${transferred ? transferSection + requestSection : requestSection + transferSection}
                 <section id="section-transmittal" class="unified-show-section" data-show-section="transmittal" tabindex="-1">Transmittal</section>
             </div>
             <aside class="vehicle-timeline-column" data-processing-lifecycle>
@@ -74,8 +75,8 @@ function setupUnifiedPage({ activeSection = 'vehicle', hash = '#section-vehicle'
 
     const sectionTops = {
         vehicle: 0,
-        request: 800,
-        transfer: 1600,
+        request: transferred ? 1600 : 800,
+        transfer: transferred ? 800 : 1600,
         transmittal: 2400,
     };
     const scrollIntoViewCalls = [];
@@ -195,6 +196,21 @@ test('scrolling across unified show sections correlates the sticky Processing Li
     env.scrollPageTo(2420);
     assert.equal(page.dataset.activeSection, 'transmittal');
     assert.ok(env.replacedUrls.at(-1).includes('section=transmittal#section-transmittal'));
+});
+
+test('scrolling a transferred vehicle follows the processing section order without moving the guide', () => {
+    const env = setupUnifiedPage({ transferred: true });
+    env.flushRaf();
+    const page = env.document.querySelector('[data-unified-show-page]');
+    const initialSidebarScrolls = env.sidebarScrollCalls.length;
+    env.lifecycle.scrollTop = 260;
+
+    for (const [position, section] of [[820, 'transfer'], [1620, 'request'], [2420, 'transmittal']]) {
+        env.scrollPageTo(position);
+        assert.equal(page.dataset.activeSection, section);
+        assert.equal(env.lifecycle.scrollTop, 260);
+    }
+    assert.equal(env.sidebarScrollCalls.length, initialSidebarScrolls);
 });
 
 test('clicking an on-page section anchor jumps smoothly without intermediate section flicker', () => {

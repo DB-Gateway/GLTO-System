@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -116,6 +117,7 @@ class LtoRecord extends Model
         'customer_transmittal_includes_plate',
         'physical_plate_transmittal_id',
         'original_cr_transmittal_id',
+        'transferred_transmittal_id',
         'bank_transmittal_completed_at',
         'bank_transmittal_completed_by',
     ];
@@ -164,8 +166,11 @@ class LtoRecord extends Model
                 $normalizedBranch = strtoupper(trim(preg_replace('/\s+/', ' ', (string) $record->branch) ?? ''));
                 if (in_array($normalizedBranch, VehicleFields::AREA_BRANCHES, true)) {
                     $record->region = RfpRates::canonicalArea($normalizedBranch);
-                } elseif (auth()->check() && auth()->user()->region) {
-                    $record->region = auth()->user()->region;
+                } elseif (($authUser = Auth::user()) instanceof User) {
+                    $fallbackArea = $authUser->assignedArea() ?: ($authUser->accessibleAreas()[0] ?? null);
+                    if ($fallbackArea !== null) {
+                        $record->region = $fallbackArea;
+                    }
                 }
             }
         });
@@ -271,11 +276,6 @@ class LtoRecord extends Model
         return $this->hasMany(ImportedRegistrationDocument::class);
     }
 
-    public function manualSourceDocument(): HasOne
-    {
-        return $this->hasOne(ManualVehicleDocument::class);
-    }
-
     public function manualSourceDocuments(): HasMany
     {
         return $this->hasMany(ManualVehicleDocument::class);
@@ -284,6 +284,23 @@ class LtoRecord extends Model
     public function dealerReceiptDocuments(): HasMany
     {
         return $this->hasMany(DealerReceiptDocument::class);
+    }
+
+    public function shortPaymentDrafts(): BelongsToMany
+    {
+        return $this->belongsToMany(ShortPaymentDraft::class, 'short_payment_draft_records', 'lto_record_id', 'short_payment_draft_id');
+    }
+
+    public function activeShortPaymentDrafts(): BelongsToMany
+    {
+        return $this->shortPaymentDrafts()->where('short_payment_drafts.status', ShortPaymentDraft::STATUS_DRAFT);
+    }
+
+    public function editHistories(): HasMany
+    {
+        return $this->hasMany(LtoRecordEditHistory::class, 'lto_record_id')
+            ->orderByDesc('edited_at')
+            ->orderByDesc('id');
     }
 
     public function customerTransmittal(): BelongsTo
@@ -306,6 +323,162 @@ class LtoRecord extends Model
         return $this->belongsTo(CustomerTransmittal::class, 'original_cr_transmittal_id');
     }
 
+    public function transferredTransmittal(): BelongsTo
+    {
+        return $this->belongsTo(CustomerTransmittal::class, 'transferred_transmittal_id');
+    }
+
+    public function transferredTransmittals(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            CustomerTransmittal::class,
+            'transferred_transmittal_records',
+            'lto_record_id',
+            'customer_transmittal_id'
+        )->withPivot('area_transfer_request_id')
+            ->orderBy('customer_transmittals.id');
+    }
+
+    /**
+     * All Other LTO Dept. return transmittals linked to this vehicle's active (or specified) accepted transfer.
+     *
+     * @return \Illuminate\Support\Collection<int, CustomerTransmittal>
+     */
+    public function activeTransferReturnForms(?int $excludeFormId = null, ?AreaTransferRequest $transfer = null): \Illuminate\Support\Collection
+    {
+        $transfer ??= $this->latestAcceptedTransferRequest;
+        $transferId = $transfer?->id;
+
+        $forms = $this->relationLoaded('transferredTransmittals')
+            ? $this->transferredTransmittals
+            : $this->transferredTransmittals()->get();
+
+        if ($transferId !== null) {
+            $filtered = $forms->filter(fn (CustomerTransmittal $form) => $form->pivot?->area_transfer_request_id === null
+                || (int) $form->pivot->area_transfer_request_id === (int) $transferId);
+            $forms = $filtered;
+        }
+
+        if ($forms->isEmpty() && $this->transferred_transmittal_id !== null && $this->transferredTransmittal?->isTransferred()) {
+            $forms = collect([$this->transferredTransmittal]);
+        }
+
+        return $forms
+            ->filter(fn ($form) => $form instanceof CustomerTransmittal
+                && $form->isTransferred()
+                && ($excludeFormId === null || (int) $form->id !== $excludeFormId))
+            ->unique('id')
+            ->sortBy('id')
+            ->values();
+    }
+
+    /** True when all 4 registration documents are confirmed and covered by signed Other LTO Dept. transmittal(s). */
+    public function hasAllTransferredDocumentsTransmitted(): bool
+    {
+        if (! $this->registrationRequirementsComplete()) {
+            return false;
+        }
+
+        $signedForms = $this->activeTransferReturnForms()
+            ->filter(fn (CustomerTransmittal $form) => $form->isTransmitted());
+
+        if ($signedForms->isEmpty()) {
+            return false;
+        }
+
+        return $signedForms->contains(fn (CustomerTransmittal $form) => $form->coversTransferredDocument('or', $this))
+            && $signedForms->contains(fn (CustomerTransmittal $form) => $form->coversTransferredDocument('cr_copy', $this))
+            && $signedForms->contains(fn (CustomerTransmittal $form) => $form->coversTransferredDocument('physical_plate', $this))
+            && $signedForms->contains(fn (CustomerTransmittal $form) => $form->coversTransferredDocument('original_cr', $this));
+    }
+
+    public function hasActiveDestinationTransfer(): bool
+    {
+        $transfer = $this->latestAcceptedTransferRequest;
+
+        return $transfer !== null && ! $transfer->isReturnAccepted();
+    }
+
+    public function hasReturnedTransfer(): bool
+    {
+        $transfer = $this->latestAcceptedTransferRequest;
+
+        return $transfer !== null && $transfer->isReturnAccepted();
+    }
+
+    /** True when the origin accepted a partial return but destination still has missing/untransmitted documents. */
+    public function hasIncompleteDestinationReturnTransfer(): bool
+    {
+        return $this->hasReturnedTransfer() && ! $this->hasAllTransferredDocumentsTransmitted();
+    }
+
+    /** True when the viewer is in the destination area (not origin) for a returned transfer that still has missing documents. */
+    public function isDestinationFollowUpReturnFor(?User $user): bool
+    {
+        if (! $user || ! $this->hasIncompleteDestinationReturnTransfer()) {
+            return false;
+        }
+
+        $transfer = $this->latestAcceptedTransferRequest;
+        $toArea = $transfer ? \App\Services\RfpRates::canonicalArea((string) $transfer->to_area) : '';
+        $fromArea = $transfer ? \App\Services\RfpRates::canonicalArea((string) $transfer->from_area) : '';
+
+        return $toArea !== ''
+            && $toArea !== $fromArea
+            && $user->canAccessArea($toArea)
+            && ! $user->canAccessArea($fromArea);
+    }
+
+    /** Returned transfers whose destination area still has missing or untransmitted Physical Plate / Original CR. */
+    public function scopeWithIncompleteReturnedTransferForAreas(Builder $query, array $aliases, ?int $staffUserId = null): Builder
+    {
+        $signedTransferred = fn (Builder $form) => $form
+            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+            ->where('customer_transmittals.status', CustomerTransmittal::STATUS_TRANSMITTED)
+            ->whereNotNull('customer_transmittals.transmitted_at')
+            ->whereNotNull('customer_transmittals.path')
+            ->where('customer_transmittals.path', '!=', '');
+
+        return $query
+            ->whereHas('latestAcceptedTransferRequest', function (Builder $transfer) use ($aliases, $staffUserId) {
+                $transfer->whereNotNull('area_transfer_requests.return_accepted_at')
+                    ->whereIn(\Illuminate\Support\Facades\DB::raw('UPPER(TRIM(area_transfer_requests.to_area))'), $aliases)
+                    ->whereRaw('UPPER(TRIM(area_transfer_requests.from_area)) != UPPER(TRIM(area_transfer_requests.to_area))');
+
+                if ($staffUserId !== null) {
+                    $transfer->where('area_transfer_requests.assigned_to', $staffUserId);
+                }
+            })
+            ->where(function (Builder $incomplete) use ($signedTransferred) {
+                $incomplete->where('lto_records.has_physical_plate', false)
+                    ->orWhereNull('lto_records.has_physical_plate')
+                    ->orWhere('lto_records.has_original_cr', false)
+                    ->orWhereNull('lto_records.has_original_cr')
+                    ->orWhereDoesntHave('transferredTransmittals', fn (Builder $form) => $signedTransferred($form)
+                        ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate'))
+                    ->orWhereDoesntHave('transferredTransmittals', fn (Builder $form) => $signedTransferred($form)
+                        ->whereJsonContains('customer_transmittals.document_plan->documents', 'original_cr'));
+            });
+    }
+
+    public function scopeWithoutActiveDestinationTransfer(Builder $query): Builder
+    {
+        return $query->whereNotExists(function ($sub) {
+            $sub->select(\Illuminate\Support\Facades\DB::raw(1))
+                ->from('area_transfer_requests as active_atr')
+                ->whereColumn('active_atr.lto_record_id', 'lto_records.id')
+                ->where('active_atr.status', AreaTransferRequest::STATUS_ACCEPTED)
+                ->whereNull('active_atr.return_accepted_at')
+                ->whereNotExists(function ($newer) {
+                    $newer->select(\Illuminate\Support\Facades\DB::raw(1))
+                        ->from('area_transfer_requests as newer_atr')
+                        ->whereColumn('newer_atr.lto_record_id', 'active_atr.lto_record_id')
+                        ->where('newer_atr.status', AreaTransferRequest::STATUS_ACCEPTED)
+                        ->whereColumn('newer_atr.id', '>', 'active_atr.id');
+                });
+        });
+    }
+
     public function documentScopedForms(): \Illuminate\Support\Collection
     {
         return collect([
@@ -314,6 +487,7 @@ class LtoRecord extends Model
             $this->physicalPlateTransmittal,
             $this->originalCrTransmittal,
         ])->filter(fn ($form) => $form instanceof CustomerTransmittal && $form->isDocumentScoped())
+            ->unique('id')
             ->sortBy(fn (CustomerTransmittal $form) => $form->stepNumber())
             ->values();
     }
@@ -449,25 +623,25 @@ class LtoRecord extends Model
 
     public function hasPhysicalPlateTransmittedToDealer(): bool
     {
-        if (! (bool) $this->has_physical_plate) {
-            return false;
-        }
-
         if ($this->usesDocumentScopedTransmittal()) {
             return $this->documentScopedForms()->contains(
                 fn (CustomerTransmittal $form) => ! $form->isCncDestination()
-                    && $form->includesDocument('physical_plate')
+                    && $form->includesDocumentFor('physical_plate', $this)
                     && $form->isTransmitted()
             );
         }
 
-        if ($this->hasTransmittedDealerForm() && $this->step1TransmittalIncludedPlate()) {
+        if ($this->physicalPlateTransmittal !== null
+            && ! $this->physicalPlateTransmittal->isCncDestination()
+            && $this->physicalPlateTransmittal->isTransmitted()) {
             return true;
         }
 
-        return $this->physicalPlateTransmittal !== null
-            && ! $this->physicalPlateTransmittal->isCncDestination()
-            && $this->physicalPlateTransmittal->isTransmitted();
+        if (! (bool) $this->has_physical_plate) {
+            return false;
+        }
+
+        return $this->hasTransmittedDealerForm() && $this->step1TransmittalIncludedPlate();
     }
 
     public function hasOrCrTransmittedToDealer(): bool
@@ -523,7 +697,10 @@ class LtoRecord extends Model
             ->where(fn (Builder $form) => $form
                 ->whereHas('customerTransmittal', fn (Builder $primary) => $primary->withPlannedOriginalCr($signed)
                     ->where('customer_transmittals.type', CustomerTransmittal::TYPE_CASH))
-                ->orWhereHas('physicalPlateTransmittal', fn (Builder $plate) => $plate->withPlannedOriginalCr($signed))
+                ->orWhereHas('physicalPlateTransmittal', fn (Builder $plate) => $plate->withPlannedOriginalCr($signed)
+                    ->where(fn (Builder $notMixed) => $notMixed
+                        ->whereNull('customer_transmittals.document_plan->mixed_follow_up')
+                        ->orWhere('customer_transmittals.document_plan->mixed_follow_up', false)))
                 ->orWhereHas('originalCrTransmittal', fn (Builder $orig) => $orig->withPlannedOriginalCr($signed)
                     ->where('customer_transmittals.document_plan->destination', 'dealer')));
     }
@@ -556,21 +733,6 @@ class LtoRecord extends Model
         return $query->where(fn (Builder $route) => $route
             ->whereHas('customerTransmittal', fn (Builder $form) => $matches($form, CustomerTransmittal::TYPE_FINANCING))
             ->orWhereHas('originalCrTransmittal', fn (Builder $form) => $matches($form, CustomerTransmittal::TYPE_ORIGINAL_CR)));
-    }
-
-    public function isFinancingMethod(): bool
-    {
-        if (strtolower(trim((string) $this->transmittal_type)) === CustomerTransmittal::TYPE_FINANCING) {
-            return true;
-        }
-
-        if ((float) ($this->outstanding_balance ?? 0) > 0) {
-            return true;
-        }
-
-        $company = strtoupper(trim((string) $this->financing_company));
-
-        return $company !== '' && ! in_array($company, ['N/A', 'NA', 'NONE', '-', 'CASH'], true);
     }
 
     public function scopeFinancingMethod(Builder $query): Builder
@@ -925,25 +1087,25 @@ class LtoRecord extends Model
     /** True when the physical plate is confirmed AND covered by a signed/transmitted transmittal. */
     public function hasPhysicalPlateTransmitted(): bool
     {
-        if (! (bool) $this->has_physical_plate) {
-            return false;
-        }
-
         if ($this->usesDocumentScopedTransmittal()) {
             return $this->documentScopedForms()->contains(
-                fn (CustomerTransmittal $form) => $form->includesDocument('physical_plate') && $form->isTransmitted()
+                fn (CustomerTransmittal $form) => $form->includesDocumentFor('physical_plate', $this) && $form->isTransmitted()
             );
+        }
+
+        if ((bool) ($this->physicalPlateTransmittal?->isTransmitted() ?? false)) {
+            return true;
+        }
+
+        if (! (bool) $this->has_physical_plate) {
+            return false;
         }
 
         if (! $this->customerTransmittal?->isTransmitted()) {
             return false;
         }
 
-        if ($this->step1TransmittalIncludedPlate()) {
-            return true;
-        }
-
-        return (bool) ($this->physicalPlateTransmittal?->isTransmitted() ?? false);
+        return $this->step1TransmittalIncludedPlate();
     }
 
     /** Dealers may mark Physical Plate as received only after it is confirmed and transmitted. */
@@ -987,41 +1149,72 @@ class LtoRecord extends Model
         return true;
     }
 
-    /** Resolve completion for the Dealer's own transmittals or for the overall workflow. */
-    public function hasCompletedTransmittal(?User $user = null): bool
+    /** True when OR, CR Copy, Physical Plate, and Original CR are all confirmed and transmitted by LTO. */
+    public function hasAllLtoDocumentsTransmitted(): bool
     {
-        if ($user?->isDealerPortalViewer() && (float) $this->outstanding_balance > 0) {
-            $primary = $this->customerTransmittal;
-            if ($primary?->isCash() && ! $primary->isDocumentScoped()) {
-                return $primary->isTransmitted()
-                    && (bool) $this->has_physical_plate
-                    && ($this->step1TransmittalIncludedPlate()
-                        || ($this->physicalPlateTransmittal?->isTransmitted() && ! $this->physicalPlateTransmittal->isCncDestination()))
-                    && $this->dealerReceiptComplete();
-            }
+        if ($this->hasActiveDestinationTransfer()) {
+            return $this->hasAllTransferredDocumentsTransmitted();
+        }
 
-            return $this->hasPhysicalPlateTransmittedToDealer()
-                && ($this->hasDealerPlateOnlyReceipt() || $this->hasOrCrTransmittedToDealer())
-                && $this->dealerReceiptComplete();
+        if (! $this->registrationRequirementsComplete()) {
+            return false;
         }
 
         if ($this->usesDocumentScopedTransmittal()) {
-            return $this->hasPhysicalPlateTransmitted()
-                && ($this->hasDealerPlateOnlyReceipt() || $this->hasOrCrTransmittedToDealer())
-                && $this->dealerReceiptComplete()
-                && ($this->hasOriginalCrTransmittedToDealer()
-                    || ($this->hasOriginalCrTransmittedToCnc() && $this->hasBankTransmittalCompleted()));
+            $hasOriginalCrSent = (float) ($this->outstanding_balance ?? 0) > 0
+                ? $this->hasOriginalCrTransmittedToCnc()
+                : $this->hasOriginalCrTransmittedToDealer();
+
+            return ($this->hasDealerPlateOnlyReceipt() || $this->hasOrCrTransmittedToDealer())
+                && $this->hasPhysicalPlateTransmitted()
+                && $hasOriginalCrSent;
         }
 
-        if (! ($this->wasImportedClosed() || $this->has_original_cr) || ! $this->hasPhysicalPlateTransmitted()) {
+        if (! $this->hasPhysicalPlateTransmitted()) {
             return false;
+        }
+
+        if ((float) ($this->outstanding_balance ?? 0) > 0) {
+            return $this->hasOriginalCrTransmittedToCnc();
+        }
+
+        return $this->customerTransmittal?->isTransmitted() ?? false;
+    }
+
+    /** Resolve transmittal completion for the viewer (CNC tracks signed Original CR to CNC + Bank confirmation; others require all registration documents confirmed and transmitted). */
+    public function hasCompletedTransmittal(?User $user = null): bool
+    {
+        if ($user?->isCNC()) {
+            return $this->hasOriginalCrTransmittedToCnc() && $this->hasBankTransmittalCompleted();
+        }
+
+        if ($this->isDestinationFollowUpReturnFor($user)) {
+            return false;
+        }
+
+        if (! $this->hasAllLtoDocumentsTransmitted()) {
+            return false;
+        }
+
+        if ($this->hasActiveDestinationTransfer()) {
+            return ! $user?->isDealerPortalViewer();
+        }
+
+        if ($user?->isDealerPortalViewer() && (float) $this->outstanding_balance > 0) {
+            return $this->dealerReceiptComplete();
+        }
+
+        if ($this->usesDocumentScopedTransmittal()) {
+            return $this->dealerReceiptComplete()
+                && ((float) ($this->outstanding_balance ?? 0) <= 0 || $this->hasBankTransmittalCompleted());
         }
 
         if ($this->customerTransmittal?->isFinancing()) {
             return $this->hasBankTransmittalCompleted();
         }
 
-        return $this->dealerReceiptComplete();
+        return $this->dealerReceiptComplete()
+            && ((float) ($this->outstanding_balance ?? 0) <= 0 || $this->hasBankTransmittalCompleted());
     }
 
     /**
@@ -1037,6 +1230,30 @@ class LtoRecord extends Model
     {
         if (! $this->isReadyForTransmittal()) {
             return null;
+        }
+
+        if ($this->hasActiveDestinationTransfer()) {
+            if ($user?->isDealerPortalViewer()) {
+                $hasSignedReturn = $this->activeTransferReturnForms()
+                    ->contains(fn (CustomerTransmittal $form) => $form->isTransmitted());
+
+                return $hasSignedReturn ? LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO : null;
+            }
+            if ($this->hasAllTransferredDocumentsTransmitted()) {
+                return 'Transmitted';
+            }
+            if ($this->activeTransferReturnForms()->isNotEmpty()) {
+                return LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO;
+            }
+            if ($user?->isLtoUser() && $this->registrationRequirementsComplete()) {
+                return null;
+            }
+
+            return LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO;
+        }
+
+        if ($this->isDestinationFollowUpReturnFor($user)) {
+            return LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO;
         }
 
         if (! $this->customer_transmittal_id) {
@@ -1128,11 +1345,6 @@ class LtoRecord extends Model
         return $this->dealerReceivedBy() === self::RECEIVED_BY_REPRESENTATIVE;
     }
 
-    public function isReceivedByCustomer(): bool
-    {
-        return ! $this->isReceivedByRepresentative();
-    }
-
     /**
      * @return array<int, string>
      */
@@ -1169,7 +1381,7 @@ class LtoRecord extends Model
     public function dealerReceiptRequiresCr(bool $includeFollowUp = true): bool
     {
         if ($this->usesDocumentScopedTransmittal()) {
-            return (($this->customerTransmittal?->isCash() ?? false) && ($this->customerTransmittal?->includesDocumentFor('original_cr', $this) ?? false))
+            return ($this->customerTransmittal?->isCash() && ($this->customerTransmittal?->includesDocumentFor('original_cr', $this) ?? false))
                 || ($includeFollowUp && $this->hasSignedDealerOriginalCrFollowUp());
         }
 
@@ -1311,7 +1523,10 @@ class LtoRecord extends Model
                 ->where(fn (Builder $documents) => $documents->where('customer_transmittals.type', CustomerTransmittal::TYPE_FINANCING)
                     ->orWhereJsonDoesntContain('document_plan->documents', 'original_cr')))
                 ->when($includeFollowUp, fn (Builder $form) => $form
-                    ->whereDoesntHave('physicalPlateTransmittal', fn (Builder $plate) => $plate->withPlannedOriginalCr(signed: true))
+                    ->whereDoesntHave('physicalPlateTransmittal', fn (Builder $plate) => $plate->withPlannedOriginalCr(signed: true)
+                        ->where(fn (Builder $notMixed) => $notMixed
+                            ->whereNull('customer_transmittals.document_plan->mixed_follow_up')
+                            ->orWhere('customer_transmittals.document_plan->mixed_follow_up', false)))
                     ->whereDoesntHave('originalCrTransmittal', fn (Builder $orig) => $orig->withPlannedOriginalCr(signed: true)
                         ->where('customer_transmittals.document_plan->destination', 'dealer'))));
     }
@@ -1319,11 +1534,6 @@ class LtoRecord extends Model
     public function wasImportedClosed(): bool
     {
         return $this->imported_closed_at !== null;
-    }
-
-    public function wasImportedCompleted(): bool
-    {
-        return $this->wasImportedClosed();
     }
 
     public function importedRegistrationDocumentsComplete(): bool
@@ -1358,6 +1568,27 @@ class LtoRecord extends Model
     {
         if ($this->wasImportedClosed()) {
             return $this->importedRegistrationDocumentsComplete();
+        }
+
+        if ($this->relationLoaded('paymentRequestItems')) {
+            $loadedItems = $this->paymentRequestItems;
+            $allItemsHydrated = $loadedItems->every(
+                fn (PaymentRequestItem $item): bool => $item->relationLoaded('paymentRequest') && $item->relationLoaded('registrationDocuments')
+            );
+            if ($allItemsHydrated) {
+                $latestRegistrationItem = $loadedItems
+                    ->filter(function (PaymentRequestItem $item): bool {
+                        $rfp = $item->paymentRequest;
+
+                        return $rfp !== null
+                            && $rfp->request_type === LtoRequestWorkflow::REGISTRATION
+                            && ! in_array($rfp->status, ['Cancelled', 'Rejected'], true);
+                    })
+                    ->sortByDesc(fn (PaymentRequestItem $item): int => (int) ($item->paymentRequest?->id ?? 0))
+                    ->first();
+
+                return (bool) $latestRegistrationItem?->registrationDocumentsComplete();
+            }
         }
 
         $this->loadMissing('paymentRequests.items.registrationDocuments');
@@ -1428,45 +1659,12 @@ class LtoRecord extends Model
         }
 
         if (! $rfp && $this->request_series_code) {
-            $rfp = app(LtoRequestWorkflow::class)->visibleRequests(auth()->user())
+            $authUser = Auth::user();
+            $rfp = app(LtoRequestWorkflow::class)->visibleRequests($authUser instanceof User ? $authUser : null)
                 ->where('request_series_code', $this->request_series_code)->latest('id')->first();
         }
 
         return $rfp;
-    }
-
-    public function responsibleStaff(): ?User
-    {
-        if ($this->relationLoaded('latestAcceptedTransferRequest')) {
-            if ($this->latestAcceptedTransferRequest?->assignedTo) {
-                return $this->latestAcceptedTransferRequest->assignedTo;
-            }
-        } elseif ($this->latestAcceptedTransferRequest?->assignedTo) {
-            return $this->latestAcceptedTransferRequest->assignedTo;
-        }
-
-        $rfp = $this->latestPaymentRequest();
-        if ($rfp?->requestedBy) {
-            return $rfp->requestedBy;
-        }
-
-        if ($this->relationLoaded('importedClosedBy')) {
-            if ($this->importedClosedBy) {
-                return $this->importedClosedBy;
-            }
-        } elseif ($this->imported_closed_by && $this->importedClosedBy) {
-            return $this->importedClosedBy;
-        }
-
-        if ($this->relationLoaded('creator')) {
-            if ($this->creator) {
-                return $this->creator;
-            }
-        } elseif ($this->created_by && $this->creator) {
-            return $this->creator;
-        }
-
-        return null;
     }
 
     public function latestSubmittedRegistrationRfp(): ?PaymentRequest
@@ -1526,11 +1724,17 @@ class LtoRecord extends Model
         return $this->hasMany(AreaTransferRequest::class, 'lto_record_id');
     }
 
-    /** Only units whose registration has not started may change processing areas. */
+    /** Only units whose registration has not started and that have not already been transferred may change processing areas. */
     public function scopeUnprocessedForTransfer(Builder $query): Builder
     {
         return $query
             ->withoutPendingTransfer()
+            ->where(function (Builder $notTransferred) {
+                $notTransferred->whereNull('lto_records.transfer_status')
+                    ->orWhereNotIn('lto_records.transfer_status', ['Transferred', 'Returned']);
+            })
+            ->whereDoesntHave('transferRequests', fn (Builder $transfers) => $transfers
+                ->where('area_transfer_requests.status', AreaTransferRequest::STATUS_ACCEPTED))
             ->whereIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['ENCODED', 'FOR REQUEST', 'RELEASED'])
             ->whereIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.yana_status, '')))"), ['', 'FOR REQUEST'])
             ->whereIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.short_payment_status, '')))"), ['', 'NONE'])
@@ -1591,15 +1795,6 @@ class LtoRecord extends Model
         $linked = $this->paymentRequests->map(fn (PaymentRequest $rfp) => $rfp->ownUnresolvedTransferRequest());
 
         return $own->merge($linked)->filter()->sortByDesc('id')->first();
-    }
-
-    /** Unresolved transfers directly attached to this vehicle, excluding linked RFPs. */
-    public function scopeWithOwnUnresolvedTransfer(Builder $query): Builder
-    {
-        return $query->where(fn (Builder $pending) => $pending
-            ->whereIn('lto_records.transfer_status', [AreaTransferRequest::STATUS_AWAITING_APPROVAL, AreaTransferRequest::STATUS_REJECTED])
-            ->orWhereHas('activeTransferRequest')
-            ->orWhereHas('latestTransferRequest', fn (Builder $transfer) => $transfer->where('status', AreaTransferRequest::STATUS_REJECTED)));
     }
 
     /** Pending vehicles shown by both the dashboard card and the transfer table filter. */
@@ -1675,6 +1870,30 @@ class LtoRecord extends Model
 
             return $item->registrationDocumentsVerified() || in_array($rfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true);
         });
+    }
+
+    public function registrationItem(): ?PaymentRequestItem
+    {
+        if ($confirmed = $this->confirmedRegistrationItem()) {
+            return $confirmed;
+        }
+
+        $items = $this->relationLoaded('paymentRequestItems')
+            ? $this->paymentRequestItems
+            : PaymentRequestItem::query()
+                ->where('lto_record_id', $this->id)
+                ->with(['registrationDocuments', 'paymentRequest'])
+                ->get();
+
+        return $items
+            ->sortByDesc('payment_request_id')
+            ->first(function (PaymentRequestItem $item) {
+                $rfp = $item->paymentRequest;
+
+                return $rfp
+                    && $rfp->request_type === 'LTO Registration Fees'
+                    && ! in_array($rfp->status, ['Cancelled', 'Rejected'], true);
+            });
     }
 
     public function hasConfirmedRegistrationDocuments(): bool

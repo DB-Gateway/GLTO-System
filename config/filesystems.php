@@ -45,6 +45,14 @@ return [
             'throw' => true,
         ],
 
+        'recovery_backups' => [
+            'driver' => 'local',
+            'root' => env('RECOVERY_BACKUP_ROOT', storage_path('app/private/recovery-backups')),
+            'visibility' => 'private',
+            'directory_visibility' => 'private',
+            'throw' => true,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

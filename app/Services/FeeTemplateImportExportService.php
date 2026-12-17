@@ -10,6 +10,7 @@ use App\Models\LtoRecord;
 use App\Models\ModelFeeReference;
 use App\Models\ScopedFeeRate;
 use App\Models\User;
+use App\Support\VehicleBranches;
 use App\Support\VehicleBrands;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
@@ -25,6 +26,7 @@ use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
+use Throwable;
 
 class FeeTemplateImportExportService
 {
@@ -39,6 +41,10 @@ class FeeTemplateImportExportService
     public const PAYEE_SHEET = 'PAYEE';
 
     public const IH_MISC_SOP_SHEET = 'IH MISC SOP';
+
+    public const DEALERS_ACCESS_SHEET = 'DEALERS ACCESS';
+
+    public const ACCOUNTS_ACCESS_SHEET = 'ACCOUNTS ACCESS';
 
     public const RPH_SERV_FEE_SHEET = 'RPH SERV FEE';
 
@@ -177,14 +183,19 @@ class FeeTemplateImportExportService
      *
      * @return array<int, string>
      */
-    public function resolveScopedAreas(?string $areaFilter = null): array
+    public function resolveScopedAreas(?string $areaFilter = null, ?User $user = null): array
     {
         $allAreas = array_keys(RfpRates::all());
+        if ($user !== null && $user->usesAreaCheckboxes() && ! $user->hasAllAreaAccess()) {
+            $allAreas = array_values(array_intersect($allAreas, $user->accessibleAreas()));
+        }
         if ($areaFilter !== null && trim($areaFilter) !== '') {
             $canonical = RfpRates::canonicalArea($areaFilter);
             if (in_array($canonical, $allAreas, true)) {
                 return [$canonical];
             }
+
+            return $user !== null && $user->usesAreaCheckboxes() && ! $user->hasAllAreaAccess() ? [] : $allAreas;
         }
 
         return $allAreas;
@@ -202,11 +213,11 @@ class FeeTemplateImportExportService
      *   tp_providers: array<string, array{payee_name: string, sheet_title: string, is_primary: bool, areas: array<int, string>, rates: array<string, array{area: string, service_fee: float, convenience_fee: float}>}>
      * }
      */
-    public function buildSystemState(?string $brandFilter = null, ?string $areaFilter = null): array
+    public function buildSystemState(?string $brandFilter = null, ?string $areaFilter = null, ?User $user = null): array
     {
         $this->ensureDefaultPayees();
 
-        $areas = $this->resolveScopedAreas($areaFilter);
+        $areas = $this->resolveScopedAreas($areaFilter, $user);
         $brands = $this->resolveScopedBrands($brandFilter);
         $allRates = RfpRates::all();
 
@@ -479,7 +490,7 @@ class FeeTemplateImportExportService
 
     public function export(?string $brandFilter = null, ?string $areaFilter = null, ?User $user = null): array
     {
-        $spreadsheet = $this->exportWorkbook($brandFilter, $areaFilter);
+        $spreadsheet = $this->exportWorkbook($brandFilter, $areaFilter, $user);
         $filename = self::generateExportFilename($brandFilter, $areaFilter);
 
         return [
@@ -488,9 +499,9 @@ class FeeTemplateImportExportService
         ];
     }
 
-    public function exportWorkbook(?string $brandFilter = null, ?string $areaFilter = null): Spreadsheet
+    public function exportWorkbook(?string $brandFilter = null, ?string $areaFilter = null, ?User $user = null): Spreadsheet
     {
-        $state = $this->buildSystemState($brandFilter, $areaFilter);
+        $state = $this->buildSystemState($brandFilter, $areaFilter, $user);
         $areas = $state['areas'];
 
         $spreadsheet = new Spreadsheet;
@@ -518,6 +529,9 @@ class FeeTemplateImportExportService
             $this->populateThirdPartyServFeeSheet($tpSheet, $provider['rates'], $provider['areas']);
         }
 
+        $this->populateDealersAccessSheet($spreadsheet->createSheet()->setTitle(self::DEALERS_ACCESS_SHEET));
+        $this->populateAccountsAccessSheet($spreadsheet->createSheet()->setTitle(self::ACCOUNTS_ACCESS_SHEET));
+
         $spreadsheet->setActiveSheetIndex(0);
 
         $scopeBrand = ($brandFilter !== null && trim($brandFilter) !== '')
@@ -531,6 +545,761 @@ class FeeTemplateImportExportService
         $this->signWorkbook($spreadsheet);
 
         return $spreadsheet;
+    }
+
+    private function populateDealersAccessSheet(Worksheet $sheet): void
+    {
+        $sheet->setShowGridlines(true);
+        foreach (['B3' => 'BU', 'C3' => 'DETAIL DESCRIPTION', 'D3' => 'LTO ACCESS', 'E3' => 'DEALER ADMIN'] as $cell => $label) {
+            $sheet->setCellValue($cell, $label);
+        }
+        $row = 4;
+        foreach (RoleAccessManager::dealers() as $dealer) {
+            $sheet->setCellValueExplicit("B{$row}", $dealer['bu'], DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("C{$row}", $dealer['label'], DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("D{$row}", $dealer['region'], DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("E{$row}", $dealer['dealer_accounts'] ?? '', DataType::TYPE_STRING);
+            $row++;
+        }
+        $this->applyHeaderStyle($sheet, 'B3:E3', 11);
+        $this->applyTableBodyBorders($sheet, 'B4:E'.max(4, $row - 1), 11, false);
+        $sheet->getColumnDimension('A')->setWidth(4.55);
+        $sheet->getColumnDimension('B')->setWidth(12);
+        $sheet->getColumnDimension('C')->setWidth(36);
+        $sheet->getColumnDimension('D')->setWidth(22);
+        $sheet->getColumnDimension('E')->setWidth(34);
+        $this->writeLegend($sheet, [
+            'LEGEND - DEALERS ACCESS',
+            'BU / DETAIL DESCRIPTION: the dealership branch (or add a new branch row below starting with a valid brand name).',
+            'LTO ACCESS: the area this dealer belongs to. Change it to move the dealer (and its Dealer Admin / GM accounts) to another area.',
+            'DEALER ADMIN: active Dealer Admin username(s) for this branch. Edit to rename/reassign an existing Dealer Admin, add comma-separated usernames, or add a new row to create a new Dealer Admin (default password: '.User::defaultPasswordForRole(User::ROLE_DEALERS).').',
+            'Valid areas: '.implode(', ', User::REGIONS),
+            'Edit values inside the table (B:E) or add new rows directly below it. This legend is ignored on import.',
+        ], 7);
+        $sheet->freezePane('B4');
+    }
+
+    /** Borderless guide text placed beside (never inside) the bordered import table. */
+    private function writeLegend(Worksheet $sheet, array $lines, int $startColIdx = 7): void
+    {
+        $spacerCol = Coordinate::stringFromColumnIndex(max(2, $startColIdx - 1));
+        $legendCol = Coordinate::stringFromColumnIndex($startColIdx);
+        $sheet->getColumnDimension($spacerCol)->setWidth(3);
+        $sheet->getColumnDimension($legendCol)->setWidth(110);
+        foreach ($lines as $i => $line) {
+            $cell = $legendCol.(3 + $i);
+            $sheet->setCellValueExplicit($cell, $line, DataType::TYPE_STRING);
+            $sheet->getStyle($cell)->getFont()->setItalic($i > 0)->setBold($i === 0)->getColor()->setARGB($i === 0 ? 'FF1E3A8A' : 'FF475569');
+        }
+    }
+
+    private function populateAccountsAccessSheet(Worksheet $sheet): void
+    {
+        $sheet->setShowGridlines(true);
+        $areas = User::REGIONS;
+
+        $sheet->setCellValue('B3', 'ACCOUNT NAME');
+        $sheet->setCellValue('C3', 'USERNAME');
+        $sheet->setCellValue('D3', 'ROLE');
+
+        $areaColMap = [];
+        $colIdx = 5; // Column E
+        foreach ($areas as $area) {
+            $colLetter = Coordinate::stringFromColumnIndex($colIdx);
+            $label = RfpRates::workbookAreaLabel($area);
+            $sheet->setCellValue("{$colLetter}3", $label);
+            $areaColMap[$area] = $colLetter;
+            $sheet->getColumnDimension($colLetter)->setWidth($label === 'CAGAYAN DE ORO' ? 16.0 : max(13.0, strlen($label) + 3));
+            $colIdx++;
+        }
+        $lastColIdx = max(4, $colIdx - 1);
+        $lastCol = Coordinate::stringFromColumnIndex($lastColIdx);
+        $sheet->getRowDimension(3)->setRowHeight(21.0);
+
+        $row = 4;
+        foreach (RoleAccessManager::userAccounts() as $account) {
+            $sheet->setCellValueExplicit("B{$row}", $account['name'], DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("C{$row}", $account['username'], DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("D{$row}", $account['role'], DataType::TYPE_STRING);
+            $allowed = array_flip($account['areas']);
+            foreach ($areas as $area) {
+                if (isset($allowed[$area])) {
+                    $col = $areaColMap[$area];
+                    $sheet->setCellValueExplicit("{$col}{$row}", 'Yes', DataType::TYPE_STRING);
+                }
+            }
+            $sheet->getRowDimension($row)->setRowHeight(19.0);
+            $row++;
+        }
+
+        $lastDataRow = max(4, $row - 1);
+        $this->applyHeaderStyle($sheet, "B3:{$lastCol}3", 10);
+        $this->applyTableBodyBorders($sheet, "B4:{$lastCol}{$lastDataRow}", 10, false);
+        if ($lastColIdx >= 5) {
+            $sheet->getStyle("E4:{$lastCol}{$lastDataRow}")
+                ->getAlignment()
+                ->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        }
+
+        $sheet->getColumnDimension('A')->setWidth(4.55);
+        $sheet->getColumnDimension('B')->setWidth(44);
+        $sheet->getColumnDimension('C')->setWidth(26);
+        $sheet->getColumnDimension('D')->setWidth(18);
+
+        $this->writeLegend($sheet, [
+            'LEGEND - ACCOUNTS ACCESS',
+            'Each row represents an active user account synced with IT Admin > User Accounts (LTO Admin, Central Admin, CNC, CNC Staff, LTO Supervisor, LTO Staff, ITAdmin).',
+            'ACCOUNT NAME / USERNAME / ROLE: edit ACCOUNT NAME or ROLE for existing users, or add a new row with a new USERNAME to create a new account (assigned its role default password automatically).',
+            'AREA COLUMNS (NCR, SOUTH LUZON, ...): type Yes to grant access to that area; leave blank to remove access.',
+            'Changes imported here immediately create or update accounts and Area Access checkboxes in IT Admin > User Accounts.',
+            'Edit values inside the table (B:'.$lastCol.') or add new rows directly below it. This legend is ignored on import.',
+        ], $lastColIdx + 2);
+        $sheet->freezePane('E4');
+    }
+
+    /**
+     * Infer a known brand prefix when a new dealership branch row is added in DEALERS ACCESS.
+     */
+    private function inferBrandFromBranchLabel(string $label): ?string
+    {
+        $upper = strtoupper(trim(preg_replace('/\s+/', ' ', $label) ?? ''));
+        if ($upper === '') {
+            return null;
+        }
+
+        $brands = VehicleBrands::allOptions();
+        usort($brands, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        foreach ($brands as $brand) {
+            $norm = strtoupper(trim($brand));
+            if ($norm === '') {
+                continue;
+            }
+            if ($upper === $norm || str_starts_with($upper, $norm.' ') || str_starts_with($upper, $norm.'-')) {
+                return VehicleBrands::normalize($brand);
+            }
+            // Allow space-separated form for hyphenated brands (e.g. "Mercedes Benz Cebu" -> "MERCEDES-BENZ")
+            $spaceForm = str_replace('-', ' ', $norm);
+            if ($spaceForm !== $norm && ($upper === $spaceForm || str_starts_with($upper, $spaceForm.' '))) {
+                return VehicleBrands::normalize($brand);
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<string> */
+    private function parseDealerAdminUsernames(string $raw): array
+    {
+        if (trim($raw) === '') {
+            return [];
+        }
+
+        $tokens = preg_split('/[,;\r\n]+/', $raw) ?: [];
+        $usernames = [];
+        $seen = [];
+        foreach ($tokens as $token) {
+            $clean = trim($token);
+            if ($clean === '' || in_array($clean, ['-', '—', 'N/A', 'n/a'], true)) {
+                continue;
+            }
+            $key = mb_strtolower($clean);
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $usernames[] = $clean;
+            }
+        }
+
+        return $usernames;
+    }
+
+    /**
+     * Read the optional DEALERS ACCESS / ACCOUNTS ACCESS sheets (absent in older templates).
+     *
+     * @return array{dealers: list<array>, accounts: list<array>, user_accounts: list<array>}
+     */
+    private function parseRoleAccessSheets(Spreadsheet $spreadsheet): array
+    {
+        $result = ['dealers' => [], 'accounts' => [], 'user_accounts' => []];
+        $text = fn (Worksheet $s, string $c): string => trim((string) $s->getCell($c)->getFormattedValue());
+        $dealerUsernamesByBranch = [];
+        $allDealerUsernames = [];
+
+        if ($sheet = $this->findSheetCaseInsensitiveOrNull($spreadsheet, self::DEALERS_ACCESS_SHEET)) {
+            $groupedDealers = [];
+
+            for ($r = 4, $max = $sheet->getHighestRow(); $r <= $max; $r++) {
+                $bu = $text($sheet, "B{$r}");
+                $label = $text($sheet, "C{$r}");
+                $area = $text($sheet, "D{$r}");
+                $dealerAdminRaw = $text($sheet, "E{$r}");
+                if ($bu === '' && $label === '' && $area === '' && $dealerAdminRaw === '') {
+                    continue;
+                }
+                if ($label === '') {
+                    throw new InvalidArgumentException(self::DEALERS_ACCESS_SHEET."!C{$r}: dealership branch name (DETAIL DESCRIPTION) is required.");
+                }
+                $region = RfpRates::canonicalArea($area);
+                if (! in_array($region, User::REGIONS, true)) {
+                    throw new InvalidArgumentException(self::DEALERS_ACCESS_SHEET."!D{$r}: unknown area \"{$area}\".");
+                }
+
+                $entry = VehicleBranches::find($label);
+                $isNewBranch = false;
+                if (! $entry) {
+                    $inferredBrand = $this->inferBrandFromBranchLabel($label);
+                    if ($inferredBrand === null) {
+                        throw new InvalidArgumentException(self::DEALERS_ACCESS_SHEET."!C{$r}: unknown dealer \"{$label}\".");
+                    }
+                    $isNewBranch = true;
+                    $branchName = $label;
+                    $brandName = $inferredBrand;
+                } else {
+                    $branchName = (string) $entry['branch'];
+                    $brandName = (string) ($entry['brand'] ?? '');
+                }
+
+                $usernames = $this->parseDealerAdminUsernames($dealerAdminRaw);
+                $branchKey = mb_strtoupper($branchName);
+
+                foreach ($usernames as $uname) {
+                    $uKey = mb_strtolower($uname);
+                    if (isset($dealerUsernamesByBranch[$uKey]) && $dealerUsernamesByBranch[$uKey] !== $branchKey) {
+                        throw new InvalidArgumentException(self::DEALERS_ACCESS_SHEET."!E{$r}: username \"{$uname}\" is assigned to multiple dealership branches in the same sheet.");
+                    }
+                    $dealerUsernamesByBranch[$uKey] = $branchKey;
+                    $allDealerUsernames[$uKey] = ['username' => $uname, 'row' => $r];
+                }
+
+                if (! isset($groupedDealers[$branchKey])) {
+                    $groupedDealers[$branchKey] = [
+                        'row' => $r,
+                        'bu' => $bu,
+                        'label' => $label,
+                        'branch' => $branchName,
+                        'brand' => $brandName,
+                        'region' => $region,
+                        'is_new_branch' => $isNewBranch,
+                        'dealer_admins' => [],
+                        'dealer_admin_rows' => [],
+                    ];
+                } else {
+                    if ($groupedDealers[$branchKey]['region'] !== $region) {
+                        throw new InvalidArgumentException(self::DEALERS_ACCESS_SHEET."!D{$r}: conflicting LTO ACCESS area \"{$region}\" for \"{$label}\" (previously \"{$groupedDealers[$branchKey]['region']}\").");
+                    }
+                }
+
+                foreach ($usernames as $uname) {
+                    $uKey = mb_strtolower($uname);
+                    if (! isset($groupedDealers[$branchKey]['dealer_admin_rows'][$uKey])) {
+                        $groupedDealers[$branchKey]['dealer_admins'][] = $uname;
+                        $groupedDealers[$branchKey]['dealer_admin_rows'][$uKey] = $r;
+                    }
+                }
+            }
+
+            $result['dealers'] = array_values($groupedDealers);
+        }
+
+        if ($sheet = $this->findSheetCaseInsensitiveOrNull($spreadsheet, self::ACCOUNTS_ACCESS_SHEET)) {
+            $b3 = strtoupper($text($sheet, 'B3'));
+            $c3 = strtoupper($text($sheet, 'C3'));
+
+            if ($b3 === 'ACCOUNT NAME' || $c3 === 'USERNAME') {
+                // Per-user area matrix format (ACCOUNT NAME | USERNAME | ROLE | NCR | SOUTH LUZON | ...)
+                $areaCols = [];
+                $highestColIdx = Coordinate::columnIndexFromString($sheet->getHighestColumn());
+                for ($c = 5; $c <= $highestColIdx; $c++) {
+                    $colLetter = Coordinate::stringFromColumnIndex($c);
+                    $headerRaw = $text($sheet, "{$colLetter}3");
+                    if ($headerRaw === '') {
+                        break;
+                    }
+                    $canonical = RfpRates::canonicalArea($headerRaw);
+                    if (! in_array($canonical, User::REGIONS, true)) {
+                        break;
+                    }
+                    $areaCols[$canonical] = $colLetter;
+                }
+
+                $allUsers = User::query()->get();
+                $byUsername = [];
+                $byEmail = [];
+                $byId = [];
+                $existingCentralAdminId = null;
+                foreach ($allUsers as $u) {
+                    $byId[(int) $u->id] = $u;
+                    if (filled($u->username)) {
+                        $byUsername[mb_strtolower(trim((string) $u->username))] = $u;
+                    }
+                    if (filled($u->email)) {
+                        $byEmail[mb_strtolower(trim((string) $u->email))] = $u;
+                    }
+                    if ($u->isCentralAdmin()) {
+                        $existingCentralAdminId = (int) $u->id;
+                    }
+                }
+
+                $seenUsernamesInSheet = [];
+                $plannedCentralAdminOwner = $existingCentralAdminId;
+
+                for ($r = 4, $max = $sheet->getHighestRow(); $r <= $max; $r++) {
+                    $name = $text($sheet, "B{$r}");
+                    $username = $text($sheet, "C{$r}");
+                    $roleRaw = $text($sheet, "D{$r}");
+                    $hasAnyAreaCell = false;
+                    foreach ($areaCols as $colLetter) {
+                        if ($text($sheet, "{$colLetter}{$r}") !== '') {
+                            $hasAnyAreaCell = true;
+                            break;
+                        }
+                    }
+
+                    if ($name === '' && $username === '' && $roleRaw === '' && ! $hasAnyAreaCell) {
+                        continue;
+                    }
+
+                    if ($username === '') {
+                        throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!C{$r}: username is required.");
+                    }
+
+                    $lookupKey = mb_strtolower($username);
+                    if (isset($seenUsernamesInSheet[$lookupKey])) {
+                        throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!C{$r}: duplicate username \"{$username}\" in ACCOUNTS ACCESS.");
+                    }
+                    $seenUsernamesInSheet[$lookupKey] = $r;
+
+                    if (isset($allDealerUsernames[$lookupKey])) {
+                        throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!C{$r}: username \"{$username}\" cannot appear in both DEALERS ACCESS and ACCOUNTS ACCESS.");
+                    }
+
+                    $matchedUser = $byUsername[$lookupKey] ?? $byEmail[$lookupKey] ?? null;
+                    if (! $matchedUser && preg_match('/^user#(\d+)$/i', $username, $m)) {
+                        $matchedUser = $byId[(int) $m[1]] ?? null;
+                    }
+
+                    if ($matchedUser && ! $matchedUser->usesAreaCheckboxes()) {
+                        throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!C{$r}: username \"{$username}\" belongs to a {$matchedUser->roleLabel()} account. Manage Dealer Admin accounts in DEALERS ACCESS.");
+                    }
+
+                    $normalizedRole = $roleRaw !== ''
+                        ? RoleAccessManager::normalizeAccountRole($roleRaw)
+                        : ($matchedUser ? $matchedUser->roleLabel() : null);
+
+                    if ($normalizedRole === null) {
+                        throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!D{$r}: invalid role \"{$roleRaw}\". Allowed roles: ".implode(', ', User::areaCheckboxRoles()).'.');
+                    }
+
+                    $checkedAreas = [];
+                    foreach ($areaCols as $area => $colLetter) {
+                        $val = strtoupper($text($sheet, "{$colLetter}{$r}"));
+                        if ($val === '' || in_array($val, ['NO', 'N', 'FALSE', '0', '-', '—'], true)) {
+                            continue;
+                        }
+                        if (in_array($val, ['YES', 'Y', 'TRUE', '1', 'X', '✓', '✔'], true)) {
+                            $checkedAreas[] = $area;
+                            continue;
+                        }
+                        throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!{$colLetter}{$r}: use \"Yes\" or leave blank for area access.");
+                    }
+                    $normalizedAreas = User::normalizeAccessibleAreas($checkedAreas);
+
+                    if (! $matchedUser) {
+                        if ($name === '') {
+                            throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!B{$r}: account name is required for new account \"{$username}\".");
+                        }
+                        if ($normalizedAreas === []) {
+                            if (in_array($normalizedRole, [User::ROLE_LTO_ADMIN, User::ROLE_CENTRAL_ADMIN, User::ROLE_IT_ADMIN], true)) {
+                                $normalizedAreas = User::REGIONS;
+                            } else {
+                                throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!E{$r}: mark at least one area with \"Yes\" for new {$normalizedRole} account \"{$username}\".");
+                            }
+                        }
+                    }
+
+                    // Enforce single Central Admin rule consistently with UserController.
+                    $rowOwnerKey = $matchedUser ? (int) $matchedUser->id : 'new:'.$lookupKey;
+                    if ($normalizedRole === User::ROLE_CENTRAL_ADMIN) {
+                        if ($plannedCentralAdminOwner !== null && $plannedCentralAdminOwner !== $rowOwnerKey) {
+                            throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!D{$r}: only one Central Admin account is allowed.");
+                        }
+                        $plannedCentralAdminOwner = $rowOwnerKey;
+                    } elseif ($matchedUser && $matchedUser->isCentralAdmin() && $plannedCentralAdminOwner === (int) $matchedUser->id) {
+                        $plannedCentralAdminOwner = null;
+                    }
+
+                    $result['user_accounts'][] = [
+                        'row' => $r,
+                        'is_new' => ! $matchedUser,
+                        'user_id' => $matchedUser ? (int) $matchedUser->id : null,
+                        'name' => $name !== '' ? $name : (string) $matchedUser->name,
+                        'username' => $matchedUser ? (string) ($matchedUser->username ?: $username) : $username,
+                        'role' => $normalizedRole,
+                        'areas' => $normalizedAreas,
+                        'area_cols' => $areaCols,
+                    ];
+                }
+            } else {
+                // Legacy 4-column format (AREA | LTO ADMIN | CENTRAL ADMIN | CNC)
+                for ($r = 4, $max = $sheet->getHighestRow(); $r <= $max; $r++) {
+                    $areaRaw = $text($sheet, "B{$r}");
+                    if ($areaRaw === '') {
+                        continue;
+                    }
+                    $area = RfpRates::canonicalArea($areaRaw);
+                    if (! in_array($area, User::REGIONS, true)) {
+                        throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!B{$r}: unknown area \"{$areaRaw}\".");
+                    }
+                    $yes = fn (string $v): bool => in_array(strtoupper($v), ['YES', 'Y', 'TRUE', '1'], true);
+                    $groups = RoleAccessManager::parseCnc($text($sheet, "E{$r}"));
+                    if ($groups === null) {
+                        throw new InvalidArgumentException(self::ACCOUNTS_ACCESS_SHEET."!E{$r}: CNC must be a combination of CNC Luzon, CNC South Luzon, CNC North Luzon, CNC VisMin.");
+                    }
+                    $result['accounts'][] = [
+                        'row' => $r, 'area' => $area,
+                        'lto_admin' => $yes($text($sheet, "C{$r}")),
+                        'central_admin' => $yes($text($sheet, "D{$r}")),
+                        'cnc_groups' => $groups,
+                    ];
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    /** @return list<array> preview/apply change entries for role access */
+    private function diffRoleAccess(array $roleAccess): array
+    {
+        $changes = [];
+        $dealerRows = $roleAccess['dealers'] ?? [];
+
+        if ($dealerRows !== []) {
+            $currentDealers = collect(RoleAccessManager::dealers())->keyBy(fn ($d) => mb_strtoupper($d['branch']));
+            $allUsers = User::query()->get();
+            $usersByUsername = [];
+            $activeDealersByBranch = [];
+            foreach ($allUsers as $u) {
+                if (filled($u->username)) {
+                    $usersByUsername[mb_strtolower(trim((string) $u->username))] = $u;
+                }
+                if ($u->isDealers() && strtolower(trim((string) $u->status)) === 'active' && filled($u->branch)) {
+                    $canonBranch = VehicleBranches::find($u->branch)['branch'] ?? trim((string) $u->branch);
+                    $bKey = mb_strtoupper($canonBranch);
+                    $activeDealersByBranch[$bKey] ??= [];
+                    $activeDealersByBranch[$bKey][] = $u;
+                }
+            }
+
+            // Pass 1: Identify existing Dealer Admin users being reassigned to a different branch across the sheet.
+            $reassignedUserIds = [];
+            foreach ($dealerRows as $row) {
+                $branchKey = mb_strtoupper((string) $row['branch']);
+                foreach ($row['dealer_admins'] ?? [] as $uname) {
+                    $uKey = mb_strtolower($uname);
+                    $existing = $usersByUsername[$uKey] ?? null;
+                    if (! $existing) {
+                        continue;
+                    }
+                    if (! $existing->isDealers()) {
+                        $errRow = $row['dealer_admin_rows'][$uKey] ?? $row['row'];
+                        throw new InvalidArgumentException(self::DEALERS_ACCESS_SHEET."!E{$errRow}: username \"{$uname}\" already belongs to a {$existing->roleLabel()} account and cannot be assigned as a Dealer Admin.");
+                    }
+                    $existingCanonBranch = filled($existing->branch)
+                        ? mb_strtoupper(VehicleBranches::find($existing->branch)['branch'] ?? trim((string) $existing->branch))
+                        : '';
+                    $isActive = strtolower(trim((string) $existing->status)) === 'active';
+                    if ($existingCanonBranch !== $branchKey || ! $isActive) {
+                        $reassignedUserIds[(int) $existing->id] = true;
+                    }
+                }
+            }
+
+            // Pass 2: Emit branch creations, area moves, and Dealer Admin account creations/updates.
+            foreach ($dealerRows as $row) {
+                $branchKey = mb_strtoupper((string) $row['branch']);
+                $isNewBranch = ! empty($row['is_new_branch']);
+
+                if ($isNewBranch) {
+                    $changes[] = [
+                        'action' => 'add',
+                        'kind' => 'role_access_dealer_branch_add',
+                        'sheet' => self::DEALERS_ACCESS_SHEET,
+                        'cell' => 'Row '.$row['row'],
+                        'area' => $row['region'],
+                        'target' => $row['label'],
+                        'column' => 'New Dealership Branch',
+                        'summary' => "New {$row['brand']} branch in {$row['region']}",
+                        'payload' => [
+                            'branch' => $row['branch'],
+                            'label' => $row['label'],
+                            'brand' => $row['brand'],
+                            'region' => $row['region'],
+                        ],
+                    ];
+                } else {
+                    $old = $currentDealers[$branchKey]['region'] ?? VehicleBranches::areaFor($row['branch']);
+                    if ($old !== $row['region']) {
+                        $changes[] = [
+                            'action' => 'edit',
+                            'kind' => 'role_access_dealer',
+                            'sheet' => self::DEALERS_ACCESS_SHEET,
+                            'cell' => 'D'.$row['row'],
+                            'area' => $row['region'],
+                            'target' => $row['label'],
+                            'column' => 'LTO ACCESS',
+                            'old_value' => (string) $old,
+                            'new_value' => $row['region'],
+                            'payload' => ['branch' => $row['branch'], 'region' => $row['region']],
+                        ];
+                    }
+                }
+
+                $desiredUsernames = $row['dealer_admins'] ?? [];
+                if ($desiredUsernames === []) {
+                    continue;
+                }
+
+                $existingBranchDealers = $activeDealersByBranch[$branchKey] ?? [];
+                $existingOnBranchByKey = [];
+                foreach ($existingBranchDealers as $branchUser) {
+                    if (filled($branchUser->username)) {
+                        $existingOnBranchByKey[mb_strtolower(trim((string) $branchUser->username))] = $branchUser;
+                    }
+                }
+
+                $keptExistingIds = [];
+                $existingElsewhere = [];
+                $brandNewUsernames = [];
+
+                foreach ($desiredUsernames as $uname) {
+                    $uKey = mb_strtolower($uname);
+                    if (isset($existingOnBranchByKey[$uKey])) {
+                        $keptExistingIds[(int) $existingOnBranchByKey[$uKey]->id] = true;
+                        continue;
+                    }
+                    $existing = $usersByUsername[$uKey] ?? null;
+                    if ($existing) {
+                        $existingElsewhere[] = ['user' => $existing, 'username' => $uname, 'row' => $row['dealer_admin_rows'][$uKey] ?? $row['row']];
+                    } else {
+                        $brandNewUsernames[] = ['username' => $uname, 'row' => $row['dealer_admin_rows'][$uKey] ?? $row['row']];
+                    }
+                }
+
+                // Existing Dealer Admin accounts on this branch not kept here and not reassigned elsewhere.
+                $unmatchedExisting = array_values(array_filter(
+                    $existingBranchDealers,
+                    fn (User $u): bool => ! isset($keptExistingIds[(int) $u->id]) && ! isset($reassignedUserIds[(int) $u->id])
+                ));
+
+                // Reassign existing Dealer Admin user(s) from another branch (or reactivate inactive ones).
+                foreach ($existingElsewhere as $item) {
+                    /** @var User $targetUser */
+                    $targetUser = $item['user'];
+                    $oldSummary = ($targetUser->branch ?: 'Unassigned').' ('.($targetUser->region ?: '—').')';
+                    $changes[] = [
+                        'action' => 'edit',
+                        'kind' => 'role_access_dealer_admin_update',
+                        'sheet' => self::DEALERS_ACCESS_SHEET,
+                        'cell' => 'E'.$item['row'],
+                        'area' => $row['region'],
+                        'target' => $targetUser->name.' ('.$targetUser->username.')',
+                        'column' => 'Dealer Admin Assignment',
+                        'old_value' => $oldSummary,
+                        'new_value' => $row['label'].' ('.$row['region'].')',
+                        'payload' => [
+                            'user_id' => (int) $targetUser->id,
+                            'username' => $item['username'],
+                            'name' => $row['label'],
+                            'branch' => $row['branch'],
+                            'brand' => $row['brand'],
+                            'region' => $row['region'],
+                        ],
+                    ];
+                }
+
+                // Direct 1-to-1 username rename for a branch's existing Dealer Admin account.
+                if (count($unmatchedExisting) === 1 && count($brandNewUsernames) === 1 && $existingElsewhere === []) {
+                    $existingTarget = $unmatchedExisting[0];
+                    $newItem = $brandNewUsernames[0];
+                    $changes[] = [
+                        'action' => 'edit',
+                        'kind' => 'role_access_dealer_admin_update',
+                        'sheet' => self::DEALERS_ACCESS_SHEET,
+                        'cell' => 'E'.$newItem['row'],
+                        'area' => $row['region'],
+                        'target' => $row['label'],
+                        'column' => 'Dealer Admin Username',
+                        'old_value' => (string) $existingTarget->username,
+                        'new_value' => $newItem['username'],
+                        'payload' => [
+                            'user_id' => (int) $existingTarget->id,
+                            'username' => $newItem['username'],
+                            'name' => (string) $existingTarget->name,
+                            'branch' => $row['branch'],
+                            'brand' => $row['brand'],
+                            'region' => $row['region'],
+                        ],
+                    ];
+                } else {
+                    // Create each newly listed Dealer Admin account for this branch.
+                    $defaultDealerPw = User::defaultPasswordForRole(User::ROLE_DEALERS);
+                    foreach ($brandNewUsernames as $newItem) {
+                        $changes[] = [
+                            'action' => 'add',
+                            'kind' => 'role_access_dealer_admin_add',
+                            'sheet' => self::DEALERS_ACCESS_SHEET,
+                            'cell' => 'Row '.$newItem['row'],
+                            'area' => $row['region'],
+                            'target' => $row['label'].' ('.$newItem['username'].')',
+                            'column' => User::ROLE_DEALERS,
+                            'summary' => "New Dealer Admin account for {$row['label']} ({$row['brand']}, {$row['region']}) · Default password: {$defaultDealerPw}",
+                            'payload' => [
+                                'name' => $row['label'],
+                                'username' => $newItem['username'],
+                                'branch' => $row['branch'],
+                                'brand' => $row['brand'],
+                                'region' => $row['region'],
+                            ],
+                        ];
+                    }
+                }
+            }
+        }
+
+        // Per-user ACCOUNTS ACCESS diffs (both new user creation and existing user updates)
+        $userRows = $roleAccess['user_accounts'] ?? [];
+        if ($userRows !== []) {
+            $existingIds = array_values(array_filter(array_column($userRows, 'user_id')));
+            $usersById = $existingIds !== []
+                ? User::query()->whereIn('id', $existingIds)->get()->keyBy('id')
+                : collect();
+
+            foreach ($userRows as $row) {
+                if (! empty($row['is_new'])) {
+                    $areaSummary = count($row['areas']) === count(User::REGIONS)
+                        ? 'All Areas'
+                        : implode(', ', $row['areas']);
+                    $defaultPw = User::defaultPasswordForRole($row['role']);
+                    $changes[] = [
+                        'action' => 'add',
+                        'kind' => 'role_access_user_add',
+                        'sheet' => self::ACCOUNTS_ACCESS_SHEET,
+                        'cell' => 'Row '.$row['row'],
+                        'area' => $areaSummary,
+                        'target' => $row['name'].' ('.$row['username'].')',
+                        'column' => $row['role'],
+                        'summary' => "New {$row['role']} account · Areas: {$areaSummary} · Default password: {$defaultPw}",
+                        'payload' => [
+                            'name' => $row['name'],
+                            'username' => $row['username'],
+                            'role' => $row['role'],
+                            'areas' => $row['areas'],
+                        ],
+                    ];
+                    continue;
+                }
+
+                $user = $usersById->get($row['user_id']);
+                if (! $user) {
+                    continue;
+                }
+
+                $basePayload = [
+                    'user_id' => (int) $user->id,
+                    'name' => $row['name'],
+                    'role' => $row['role'],
+                    'areas' => $row['areas'],
+                ];
+                $areaLabel = count($row['areas']) === count(User::REGIONS)
+                    ? 'All Areas'
+                    : ($row['areas'] === [] ? 'None' : implode(', ', $row['areas']));
+
+                if (trim((string) $user->name) !== $row['name']) {
+                    $changes[] = [
+                        'action' => 'edit',
+                        'kind' => 'role_access_user',
+                        'sheet' => self::ACCOUNTS_ACCESS_SHEET,
+                        'cell' => 'B'.$row['row'],
+                        'area' => $areaLabel,
+                        'target' => $user->name.' ('.$row['username'].')',
+                        'column' => 'Account Name',
+                        'old_value' => (string) $user->name,
+                        'new_value' => $row['name'],
+                        'payload' => $basePayload,
+                    ];
+                }
+
+                if ($user->roleLabel() !== $row['role']) {
+                    $changes[] = [
+                        'action' => 'edit',
+                        'kind' => 'role_access_user',
+                        'sheet' => self::ACCOUNTS_ACCESS_SHEET,
+                        'cell' => 'D'.$row['row'],
+                        'area' => $areaLabel,
+                        'target' => $row['name'].' ('.$row['username'].')',
+                        'column' => 'Role',
+                        'old_value' => $user->roleLabel(),
+                        'new_value' => $row['role'],
+                        'payload' => $basePayload,
+                    ];
+                }
+
+                $currentAreas = $user->accessibleAreas();
+                $newAreas = $row['areas'];
+                if ($currentAreas !== $newAreas) {
+                    $currentSet = array_flip($currentAreas);
+                    $newSet = array_flip($newAreas);
+                    foreach ($row['area_cols'] as $area => $colLetter) {
+                        $had = isset($currentSet[$area]);
+                        $has = isset($newSet[$area]);
+                        if ($had === $has) {
+                            continue;
+                        }
+                        $changes[] = [
+                            'action' => 'edit',
+                            'kind' => 'role_access_user',
+                            'sheet' => self::ACCOUNTS_ACCESS_SHEET,
+                            'cell' => $colLetter.$row['row'],
+                            'area' => $area,
+                            'target' => $row['name'].' ('.$row['username'].')',
+                            'column' => $row['role'].' Access',
+                            'old_value' => $had ? 'Yes' : 'No',
+                            'new_value' => $has ? 'Yes' : 'No',
+                            'payload' => $basePayload,
+                        ];
+                    }
+                }
+            }
+        }
+
+        // Legacy ACCOUNTS ACCESS diffs
+        $current = RoleAccessManager::accounts();
+        foreach ($roleAccess['accounts'] ?? [] as $row) {
+            $cur = $current[$row['area']];
+            $fields = [
+                'lto_admin' => ['LTO ADMIN', 'C', $cur['lto_admin'] ? 'YES' : 'NO', $row['lto_admin'] ? 'YES' : 'NO'],
+                'central_admin' => ['CENTRAL ADMIN', 'D', $cur['central_admin'] ? 'YES' : 'NO', $row['central_admin'] ? 'YES' : 'NO'],
+                'cnc_groups' => ['CNC', 'E', RoleAccessManager::cncText($cur['cnc_groups']) ?: '—', RoleAccessManager::cncText($row['cnc_groups']) ?: '—'],
+            ];
+            foreach ($fields as $field => [$label, $col, $oldText, $newText]) {
+                if ($oldText === $newText) {
+                    continue;
+                }
+                $changes[] = [
+                    'action' => 'edit', 'kind' => 'role_access_account',
+                    'sheet' => self::ACCOUNTS_ACCESS_SHEET, 'cell' => $col.$row['row'],
+                    'area' => $row['area'], 'target' => 'Account Access', 'column' => $label,
+                    'old_value' => $oldText, 'new_value' => $newText,
+                    'payload' => [
+                        'area' => $row['area'], 'field' => $field,
+                        'lto_admin' => $row['lto_admin'], 'central_admin' => $row['central_admin'], 'cnc_groups' => $row['cnc_groups'],
+                    ],
+                ];
+            }
+        }
+
+        return $changes;
     }
 
     /**
@@ -816,6 +1585,12 @@ class FeeTemplateImportExportService
                 'fee_file' => [$e->getMessage()],
             ]);
         }
+        try {
+            app(EmergencyUploadBackup::class)->capture($file, 'fee-imports');
+        } catch (Throwable $exception) {
+            report($exception);
+            throw ValidationException::withMessages(['fee_file' => 'The workbook backup could not be saved. Try uploading the workbook again.']);
+        }
 
         $changes = $verified['changes'];
         $newBrands = $verified['new_brands'] ?? [];
@@ -1067,7 +1842,9 @@ class FeeTemplateImportExportService
             if (strcasecmp($trimmed, self::LTO_FEES_SHEET) === 0
                 || strcasecmp($trimmed, self::PAYEE_SHEET) === 0
                 || strcasecmp($trimmed, self::IH_MISC_SOP_SHEET) === 0
-                || strcasecmp($trimmed, self::RPH_SERV_FEE_SHEET) === 0) {
+                || strcasecmp($trimmed, self::RPH_SERV_FEE_SHEET) === 0
+                || strcasecmp($trimmed, self::DEALERS_ACCESS_SHEET) === 0
+                || strcasecmp($trimmed, self::ACCOUNTS_ACCESS_SHEET) === 0) {
                 continue;
             }
             if (preg_match('/^(.+?)\s+SERV\s+FEE$/i', $trimmed)) {
@@ -1229,6 +2006,7 @@ class FeeTemplateImportExportService
             'ih_rates' => $parsedIh['rows'],
             'rph_rates' => $parsedRph['rows'],
             'extra_tp_sheets' => $extraThirdPartySheets,
+            'role_access' => $this->parseRoleAccessSheets($spreadsheet),
             'unrecognized_entries' => $unrecognizedEntries,
         ];
     }
@@ -2295,6 +3073,8 @@ class FeeTemplateImportExportService
             ];
         }
 
+        $changes = [...$changes, ...$this->diffRoleAccess($parsed['role_access'] ?? ['dealers' => [], 'accounts' => []])];
+
         return [
             'changes' => $changes,
             'new_brands' => array_values($newBrandsSummary),
@@ -2352,6 +3132,91 @@ class FeeTemplateImportExportService
                         $touchedAreas[$area] = true;
                     }
                 }
+            }
+            RfpRates::flushCache();
+
+            // Role access (dealer branches, Dealer Admin accounts, and per-user/account access)
+            $dealerBranchAdds = [];
+            $dealerAreaEdits = [];
+            $dealerAdminUpdates = [];
+            $dealerAdminAdds = [];
+            $userAccountsToSave = [];
+            $userAccountsToCreate = [];
+            $legacyAccountsToSave = [];
+
+            foreach ($changes as $change) {
+                $kind = (string) ($change['kind'] ?? '');
+                $payload = $change['payload'] ?? [];
+                if ($kind === 'role_access_dealer_branch_add') {
+                    $dealerBranchAdds[] = $payload;
+                } elseif ($kind === 'role_access_dealer') {
+                    $dealerAreaEdits[] = $payload;
+                } elseif ($kind === 'role_access_dealer_admin_update') {
+                    $dealerAdminUpdates[(int) $payload['user_id']] = $payload;
+                } elseif ($kind === 'role_access_dealer_admin_add') {
+                    $dealerAdminAdds[] = $payload;
+                } elseif ($kind === 'role_access_user') {
+                    $userAccountsToSave[(int) $payload['user_id']] = $payload;
+                } elseif ($kind === 'role_access_user_add') {
+                    $userAccountsToCreate[] = $payload;
+                } elseif ($kind === 'role_access_account') {
+                    $legacyAccountsToSave[] = $payload;
+                }
+            }
+
+            foreach ($dealerBranchAdds as $payload) {
+                RoleAccessManager::createDealerBranch(
+                    (string) $payload['branch'],
+                    (string) ($payload['label'] ?? $payload['branch']),
+                    (string) ($payload['brand'] ?? ''),
+                    (string) $payload['region']
+                );
+            }
+            foreach ($dealerAreaEdits as $payload) {
+                RoleAccessManager::saveDealerArea((string) $payload['branch'], (string) $payload['region']);
+            }
+            foreach ($dealerAdminUpdates as $targetUserId => $payload) {
+                RoleAccessManager::updateDealerAdminAccount(
+                    $targetUserId,
+                    (string) $payload['username'],
+                    (string) ($payload['name'] ?? ''),
+                    (string) $payload['branch'],
+                    (string) ($payload['brand'] ?? ''),
+                    (string) $payload['region']
+                );
+            }
+            foreach ($dealerAdminAdds as $payload) {
+                RoleAccessManager::createDealerAdminAccount(
+                    (string) $payload['name'],
+                    (string) $payload['username'],
+                    (string) $payload['branch'],
+                    (string) ($payload['brand'] ?? ''),
+                    (string) $payload['region']
+                );
+            }
+            foreach ($userAccountsToSave as $targetUserId => $payload) {
+                RoleAccessManager::saveUserAccount(
+                    $targetUserId,
+                    isset($payload['name']) ? (string) $payload['name'] : null,
+                    isset($payload['role']) ? (string) $payload['role'] : null,
+                    (array) ($payload['areas'] ?? [])
+                );
+            }
+            foreach ($userAccountsToCreate as $payload) {
+                RoleAccessManager::createUserAccount(
+                    (string) $payload['name'],
+                    (string) $payload['username'],
+                    (string) $payload['role'],
+                    (array) ($payload['areas'] ?? [])
+                );
+            }
+            foreach ($legacyAccountsToSave as $payload) {
+                RoleAccessManager::saveAccountRow(
+                    (string) $payload['area'],
+                    (bool) $payload['lto_admin'],
+                    (bool) $payload['central_admin'],
+                    (array) $payload['cnc_groups']
+                );
             }
             RfpRates::flushCache();
 
@@ -2486,7 +3351,7 @@ class FeeTemplateImportExportService
         }
 
         if ($action === 'add') {
-            $maxOrder = (int) FeePayee::query()->max('sort_order');
+            $maxOrder = (int) FeePayee::query()->lockForUpdate()->max('sort_order');
             FeePayee::firstOrCreate(
                 ['area' => $area, 'channel' => $channel, 'payee_name' => $payeeName],
                 ['sort_order' => $maxOrder + 1, 'updated_by' => $userId]
@@ -2497,6 +3362,7 @@ class FeeTemplateImportExportService
                 ->where('area', $area)
                 ->where('channel', $channel)
                 ->whereRaw('UPPER(TRIM(payee_name)) = ?', [strtoupper($oldName)])
+                ->lockForUpdate()
                 ->first();
 
             if ($existing) {
@@ -2505,7 +3371,7 @@ class FeeTemplateImportExportService
                     'updated_by' => $userId,
                 ]);
             } else {
-                $maxOrder = (int) FeePayee::query()->max('sort_order');
+                $maxOrder = (int) FeePayee::query()->lockForUpdate()->max('sort_order');
                 FeePayee::updateOrCreate(
                     ['area' => $area, 'channel' => $channel, 'payee_name' => $payeeName],
                     ['sort_order' => $maxOrder + 1, 'updated_by' => $userId]

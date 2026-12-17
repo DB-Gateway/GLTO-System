@@ -53,17 +53,34 @@ Dealers have access to their assigned dealership branch and its area. ITAdmin ca
 
 ---
 
+To reset a user's password, open **User Accounts > Reset Password > Reset to Default**. The default uses the account's stored role verbatim, for example `Gateway$LTO Staff$@2026` or `Gateway$ITAdmin$@2026`. The user must choose a different password at the next sign-in.
+
 ## 🗄️ Database & Environment
 
 - **Database Engine**: MariaDB / MySQL
 - **Database Name**: `gateway_lto_processing_system`
 - **Application URL**: `http://localhost/JR-files/GLS/public/`
 
-### Database backups
+### Database and upload backups
 
-Active ITAdmin accounts can open **Administration > Database Backup**, choose **Whole database** or **Selected tables**, and click **Back Up Database** to download an SQL file containing table structure and records. Whole MySQL/MariaDB backups also include views, triggers, routines, and events. Select related tables together when creating a partial backup. Uploaded documents and images are stored separately and must be backed up separately.
+Active ITAdmin accounts can open **Administration > Database Backup** to download a recovery snapshot. Each snapshot ZIP contains `database.sql`, a `manifest.json`, the saved files organized by storage disk, and the originals captured since the previous completed snapshot. New uploads get an immediate private temporary copy. **Download Temporary Copies** retrieves the originals still waiting for the next snapshot. Recovery snapshots reuse stored copies of unchanged files and remain individually downloadable.
 
-MySQL/MariaDB backups use `mysqldump` or `mariadb-dump`, found on PATH or in XAMPP's `mysql/bin` folder. Set `DATABASE_BACKUP_DUMP_BINARY` to the executable's full path if needed; run `php artisan config:clear` after changing cached configuration. The database account needs permission to read the schema, tables, views, triggers, routines, and events. SQLite installations also support SQL backups. Backups are generated in private temporary storage, downloaded without browser caching, and deleted after sending. Keep downloaded SQL files in secure storage because they contain database records, including account password hashes.
+The same page offers **Whole database** and **Selected tables** for a separate SQL download. Whole MySQL/MariaDB backups include views, triggers, routines, and events. Select related tables together when creating a partial backup. MySQL/MariaDB backups use `mysqldump` or `mariadb-dump`, found on PATH or in XAMPP's `mysql/bin` folder. Set `DATABASE_BACKUP_DUMP_BINARY` to the executable's full path if needed. The database account needs permission to read the schema, tables, views, triggers, routines, and events. SQLite installations also support SQL backups.
+
+#### Deployment
+
+1. Serve the Laravel `public/` directory. Use the same operating-system account for the PHP web process, Laravel scheduler, and initial backup command so they can read and write the private backup files. The default directory is `storage/app/private/recovery-backups`. For deployments with ephemeral application storage, set `RECOVERY_BACKUP_ROOT` to an absolute path on a persistent private volume outside the web root. Apply `.env` changes with `php artisan config:clear` or rebuild the configuration cache.
+2. Run Laravel's scheduler every minute. The recovery task runs every four hours in Manila time. On Linux, add a cron entry using your project's absolute path and PHP binary.
+
+   ```cron
+   * * * * * cd /var/www/gateway && /usr/bin/php artisan schedule:run
+   ```
+
+   On Windows/XAMPP, create a Task Scheduler action that runs `C:\xampp\php\php.exe`, uses `artisan schedule:run` as its arguments, and sets **Start in** to the deployed project directory. Set a trigger that repeats every minute indefinitely.
+
+3. Run `php artisan backup:run` to create the first snapshot and confirm that its ZIP appears on the backup page. Use `php artisan schedule:list` to verify the recurring task. Review the application logs if a scheduled backup fails.
+
+To recover, import `database.sql` into an empty database on the same database engine and restore each `files/<disk>/` directory into its corresponding Laravel disk root. Use the manifest to locate saved paths and the `uploads/` directory to recover original files. Keep downloaded archives private because they contain uploaded documents and database records, including password hashes.
 
 ### Vehicle fee estimates from the 2026 costing workbook
 

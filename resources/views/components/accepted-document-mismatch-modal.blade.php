@@ -8,7 +8,9 @@
         <button type="button" class="accepted-document-mismatch-close" data-accepted-mismatch-close aria-label="Close mismatch details">&times;</button>
     </div>
     <div class="accepted-document-mismatch-body" data-accepted-mismatch-values></div>
+    <p class="accepted-document-mismatch-error" data-accepted-mismatch-error role="alert" hidden style="margin:0 0 12px;color:#b91c1c;font-size:13px;"></p>
     <div class="accepted-document-mismatch-footer">
+        <button type="button" class="btn btn-secondary" data-accepted-mismatch-ignore hidden>Ignore mismatch</button>
         <button type="button" class="btn btn-primary" data-accepted-mismatch-close>Close</button>
     </div>
 </dialog>

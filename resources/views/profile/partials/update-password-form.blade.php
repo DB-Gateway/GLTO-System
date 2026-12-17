@@ -1,7 +1,7 @@
 <section>
     <header>
         <h2 class="profile-section-heading">{{ __('Update Password') }}</h2>
-        <p class="profile-section-description">{{ __('Ensure your account is using a long, random password to stay secure.') }}</p>
+        <p class="profile-section-description">{{ __('Use a strong password to keep your account secure.') }}</p>
     </header>
 
     <form method="post" action="{{ route('password.update') }}" class="profile-account-form" data-snap-on-submit="#profile-password-card">

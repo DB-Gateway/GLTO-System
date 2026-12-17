@@ -1,6 +1,5 @@
 @if($canResolve)
     <div class="transfer-resolution-choices" data-transfer-resolution>
-        <p class="transfer-form-help">{{ $canResubmit ? 'This transfer is still ongoing. Fix the request and continue the transfer, or cancel it to resume RFP submission in the current area.' : 'This transfer is still ongoing. Cancel it to resume RFP submission in the current area.' }}</p>
         <div class="transfer-form-actions">
             @if($canResubmit)
                 <button type="button" class="btn btn-primary" data-transfer-resolution-open aria-haspopup="dialog" aria-controls="transfer-resolution-modal">Fix and continue</button>
@@ -26,14 +25,12 @@
             @csrf
             <input type="hidden" name="transfer_resolution_id" value="{{ $transfer->id }}">
             <input type="hidden" name="to_area" value="{{ $transfer->to_area }}">
-            <p class="transfer-form-help">Continue the transfer from {{ $transfer->from_area }} to {{ $transfer->to_area }}. All previously sent attachments will stay attached to the request.</p>
             <div class="transfer-form-field">
                 <label for="retry_transfer_notes">New remarks <span aria-hidden="true">*</span></label>
                 <textarea id="retry_transfer_notes" name="transfer_notes" class="form-control transfer-reason-input" rows="6" required maxlength="1000" placeholder="Explain how the rejection has been addressed...">{{ (string) old('transfer_resolution_id') === (string) $transfer->id ? old('transfer_notes') : '' }}</textarea>
                 @error('transfer_notes')<p class="transfer-field-error" role="alert">{{ $message }}</p>@enderror
             </div>
             @include('transfers._document-upload', ['documentInputId' => 'rejected_transfer_documents', 'documentExistingCount' => 0])
-            <p class="transfer-form-help">Add up to 10 additional documents if needed. Previously sent files are kept automatically.</p>
             @foreach($errors->get('documents.*') as $documentErrors)
                 @foreach($documentErrors as $documentError)<p class="transfer-field-error" role="alert">{{ $documentError }}</p>@endforeach
             @endforeach

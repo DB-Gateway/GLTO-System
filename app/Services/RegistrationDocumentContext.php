@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Models\LtoRecord;
 use App\Models\PaymentRequest;
 use App\Models\PaymentRequestItem;
+use App\Models\User;
+use Illuminate\Support\Facades\Auth;
 
 /** Add saved plate-request requirements to validation only, without changing vehicle data. */
 class RegistrationDocumentContext
@@ -101,8 +103,9 @@ class RegistrationDocumentContext
     {
         $cs = strtoupper(trim((string) ($vehicle['cs_no'] ?? '')));
         if ($cs !== '') {
-            $records = auth()->user()
-                ? app(LtoRequestWorkflow::class)->visibleRecords(auth()->user()) : LtoRecord::query();
+            $authUser = Auth::user();
+            $records = $authUser instanceof User
+                ? app(LtoRequestWorkflow::class)->visibleRecords($authUser) : LtoRecord::query();
             $record = $records->whereRaw('UPPER(TRIM(cs_no)) = ?', [$cs])->first();
             if ($record) {
                 $vehicle['_plate_request'] = $this->forRecord($record)['_plate_request'];

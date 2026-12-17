@@ -4,14 +4,11 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
-use App\Support\VehicleBrands;
-use App\Support\VehicleBranches;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Str;
 
 class AuthenticatedSessionController extends Controller
 {
@@ -22,20 +19,7 @@ class AuthenticatedSessionController extends Controller
     {
         $request->session()->forget('url.intended');
 
-        $centralAdminAccounts = collect(VehicleBranches::dealerEntries())
-            ->pluck('brand')
-            ->filter()
-            ->map(fn ($brand) => VehicleBrands::normalize($brand))
-            ->filter(fn ($brand) => $brand === 'HONDA')
-            ->unique()
-            ->sort()
-            ->map(fn ($brand) => [
-                'brand' => VehicleBranches::brandLabel($brand),
-                'username' => 'CentralAdmin.'.Str::slug($brand),
-            ])
-            ->values();
-
-        return response()->view('auth.login', compact('centralAdminAccounts'))
+        return response()->view('auth.login')
             ->header('Cache-Control', 'no-store, private');
     }
 

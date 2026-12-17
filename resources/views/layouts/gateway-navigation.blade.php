@@ -10,7 +10,7 @@
 
         <div class="gateway-brand-panel">
             <a href="{{ route('dashboard') }}" class="gateway-brand-link">
-                <img class="gateway-brand-name" src="{{ asset('images/no-bg-gateway-logo.png') }}" alt="Gateway">
+                <img class="gateway-brand-badge" src="{{ asset('images/gateway-logo.png') }}" alt="Gateway">
                 <span class="gateway-brand-system">NEW VEHICLE REGISTRATION SYSTEM</span>
             </a>
         </div>
@@ -77,6 +77,17 @@
             @if(request()->routeIs('users.*')) aria-current="page" @endif>
             <span class="gateway-menu-icon" aria-hidden="true">♙</span>
             <span>User Accounts</span>
+        </a>
+        @endcan
+
+        @can('administer-processing-records')
+        <a class="gateway-menu-link {{ request()->routeIs('admin.activity-logs.*') ? 'is-active' : '' }}"
+            href="{{ route('admin.activity-logs.index') }}" title="Activity Logs"
+            @if(request()->routeIs('admin.activity-logs.*')) aria-current="page" @endif>
+            <span class="gateway-menu-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg>
+            </span>
+            <span>Activity Logs</span>
         </a>
         @endcan
 

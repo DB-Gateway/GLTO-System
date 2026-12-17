@@ -33,7 +33,8 @@ class DatabaseSeeder extends Seeder
                 'role' => User::ROLE_IT_ADMIN,
                 'brand' => null,
                 'branch' => 'Head Office',
-                'region' => 'NCR',
+                'region' => 'ALL',
+                'accessible_areas' => User::REGIONS,
                 'password' => Hash::make('password'),
             ],
             [
@@ -43,7 +44,8 @@ class DatabaseSeeder extends Seeder
                 'role' => User::ROLE_LTO_ADMIN,
                 'brand' => null,
                 'branch' => 'Head Office',
-                'region' => 'NCR',
+                'region' => 'ALL',
+                'accessible_areas' => User::REGIONS,
                 'password' => Hash::make('password'),
             ],
         ];

@@ -39,7 +39,7 @@ class RegistrationDocumentVerificationWorkflowTest extends TestCase
         ]);
         $this->actingAs($this->staff);
 
-        // Replace only OCR/text extraction; actual filename, field and workflow validation still run.
+        // Replace only OCR/text extraction; actual field and workflow validation still run.
         $reader = Mockery::mock(RegistrationDocumentText::class);
         $reader->shouldReceive('extract')->andReturnUsing(function (string $path): string {
             $parts = explode("\n%TEST-TEXT\n", file_get_contents($path), 2);
@@ -366,22 +366,18 @@ class RegistrationDocumentVerificationWorkflowTest extends TestCase
         ]);
     }
 
-    #[DataProvider('invalidFilenames')]
-    public function test_nonmatching_or_nonuppercase_filename_rejects_pair_atomically(string $filename): void
+    #[DataProvider('arbitraryFilenames')]
+    public function test_any_filename_is_accepted_when_document_contents_match(string $filename): void
     {
         [$rfp, $item] = $this->registrationRequest();
-        $files = $this->pair();
+        $files = $this->pair(withPhysicalPlate: false);
         $files['official_receipt'] = $this->pdf('official_receipt', filename: $filename);
-        $files['has_physical_plate'] = '0';
-        $this->postJson(route('rfp.registration.upload', [$rfp, $item]), $files)
-            ->assertUnprocessable()->assertJsonValidationErrors('official_receipt');
-
-        $this->assertSame('Approved', $rfp->fresh()->status);
-        $this->assertDatabaseEmpty('vehicle_registration_documents');
-        $this->assertSame([], Storage::disk('registration_documents')->allFiles());
+        $this->postJson(route('rfp.registration.upload', [$rfp, $item]), [
+            ...$files, 'validation_only' => '1',
+        ])->assertOk()->assertJsonPath('validated', true);
     }
 
-    public static function invalidFilenames(): array
+    public static function arbitraryFilenames(): array
     {
         return [
             'lowercase customer filename' => ['Abram Lance Cuvinar OR.pdf'],
@@ -509,7 +505,7 @@ class RegistrationDocumentVerificationWorkflowTest extends TestCase
         $this->postJson($url, [...$this->pair(['engine_no' => 'WRONG ENGINE']), 'mismatch_acknowledged' => 'invalid'])
             ->assertUnprocessable()->assertJsonValidationErrors('mismatch_acknowledged');
         $this->postJson($url, [
-            ...$this->pair(), 'official_receipt' => $this->pdf('official_receipt', filename: 'WRONG CUSTOMER OR.pdf'),
+            ...$this->pair(), 'official_receipt' => $this->pdf('official_receipt', ['customer' => 'Abram Lance Cuvinar']),
             'mismatch_acknowledged' => '1',
         ])->assertUnprocessable()->assertJsonValidationErrors('official_receipt')->assertJsonMissingPath('mismatch_required');
         $this->assertDatabaseEmpty('vehicle_registration_documents');

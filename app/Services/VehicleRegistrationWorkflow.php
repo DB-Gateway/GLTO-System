@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\RegistrationOverrideRequired;
+use App\Exceptions\RegistrationValidationFailed;
 use App\Models\LtoRecord;
 use App\Models\PaymentRequest;
 use App\Models\PaymentRequestItem;
@@ -25,16 +26,18 @@ class VehicleRegistrationWorkflow
         $this->authorize($user);
         $this->authorizeScopedRequest($rfp, $user);
 
-        DB::transaction(function () use ($rfp, $item, $files, $user, $mismatchAcknowledged) {
-            [$lockedRequest, $lockedItem] = $this->lockRequest($rfp, $user, $item);
-            $this->validateUpload(
-                $lockedRequest,
-                $lockedItem,
-                array_intersect_key($files, VehicleRegistrationDocument::TYPES),
-                $mismatchAcknowledged,
-                requireDocumentPair: false,
-            );
-        });
+        // Read-only precheck: avoid holding exclusive row locks on payment_requests
+        // while PDF parsing / OCR runs, so multiple vehicles can be checked concurrently.
+        $freshRequest = PaymentRequest::query()->findOrFail($rfp->id);
+        $this->authorizeScopedRequest($freshRequest, $user);
+        $freshItem = $freshRequest->items()->with('registrationDocuments', 'record')->findOrFail($item->id);
+        $this->validateUpload(
+            $freshRequest,
+            $freshItem,
+            array_intersect_key($files, VehicleRegistrationDocument::TYPES),
+            $mismatchAcknowledged,
+            requireDocumentPair: false,
+        );
     }
 
     /** @param array<string, UploadedFile> $files */
@@ -49,25 +52,77 @@ class VehicleRegistrationWorkflow
         $newFiles = [];
 
         try {
-            // Use one attempt: retrying a database transaction would also repeat file writes.
-            DB::transaction(function () use ($rfp, $item, $files, $user, $hasPhysicalPlate, $mismatchAcknowledged, $physicalPlateConfirmed, &$newFiles) {
+            // Phase 1 (outside DB lock): run CPU-heavy PDF/OCR verification, attribute extraction,
+            // and UUID-named file storage in parallel across concurrent vehicle uploads.
+            $snapshotRequest = PaymentRequest::query()->findOrFail($rfp->id);
+            $this->authorizeScopedRequest($snapshotRequest, $user);
+            $snapshotItem = $snapshotRequest->items()->with('registrationDocuments', 'record')->findOrFail($item->id);
+            $snapshotDocIds = $snapshotItem->registrationDocuments->pluck('id')->sort()->values()->all();
+
+            $this->validateUpload($snapshotRequest, $snapshotItem, $files, $mismatchAcknowledged);
+            if ($hasPhysicalPlate === true && ! $physicalPlateConfirmed) {
+                throw ValidationException::withMessages([
+                    'physical_plate_confirmed' => 'Confirm that the physical plate is available before recording its availability.',
+                ]);
+            }
+
+            $snapshotVehicle = $this->verification->vehicleForItem($snapshotItem);
+            $mismatches = $mismatchAcknowledged
+                ? $this->verification->mismatchesForFiles($files, $snapshotVehicle, storedDocuments: $snapshotItem->registrationDocuments->all()) : [];
+            $extracted = $this->verification->extractedVehicleAttributes(
+                $files,
+                $snapshotItem->registrationDocuments->all(),
+                $snapshotVehicle
+            );
+
+            $disk = (string) config('registration-documents.disk', 'registration_documents');
+            $stagedUploads = [];
+            foreach ($files as $type => $file) {
+                $directory = "requests/{$snapshotRequest->id}/vehicles/{$snapshotItem->id}";
+                $filename = Str::uuid().'.'.$file->extension();
+                $path = $directory.'/'.$filename;
+                // Track the intended path before writing, so a partial write can be cleaned too.
+                $newFiles[] = ['disk' => $disk, 'path' => $path];
+                $storedPath = $file->storeAs($directory, $filename, $disk);
+                if (! is_string($storedPath) || $storedPath !== $path) {
+                    throw new \RuntimeException('Registration document storage did not return a path.');
+                }
+                app(EmergencyUploadBackup::class)->capture($file, 'vehicle-registrations', $disk, $path);
+                $stagedUploads[$type] = [
+                    'disk' => $disk,
+                    'path' => $path,
+                    'original_name' => $this->safeFilename($file->getClientOriginalName()),
+                    'mime_type' => $file->getMimeType(),
+                    'size' => $file->getSize(),
+                ];
+            }
+
+            // Phase 2 (short DB transaction): acquire locks only for fast state checks and SQL commits.
+            // Use one attempt: retrying a database transaction would also repeat side effects.
+            DB::transaction(function () use ($rfp, $item, $files, $user, $hasPhysicalPlate, $mismatchAcknowledged, $physicalPlateConfirmed, $snapshotDocIds, $mismatches, $extracted, $stagedUploads) {
                 [$lockedRequest, $lockedItem] = $this->lockRequest($rfp, $user, $item);
-                $disk = (string) config('registration-documents.disk', 'registration_documents');
-                $this->validateUpload($lockedRequest, $lockedItem, $files, $mismatchAcknowledged);
+                $this->assertUploadState($lockedRequest, $lockedItem, $files, requireDocumentPair: true);
                 if ($hasPhysicalPlate === true && ! $physicalPlateConfirmed) {
                     throw ValidationException::withMessages([
                         'physical_plate_confirmed' => 'Confirm that the physical plate is available before recording its availability.',
                     ]);
                 }
+
+                $lockedDocIds = $lockedItem->registrationDocuments->pluck('id')->sort()->values()->all();
                 $vehicle = $this->verification->vehicleForItem($lockedItem);
+                if ($lockedDocIds !== $snapshotDocIds) {
+                    $this->verification->validateFiles($files, $vehicle,
+                        mismatchAcknowledged: $mismatchAcknowledged, storedDocuments: $lockedItem->registrationDocuments->all());
+                    $mismatches = $mismatchAcknowledged
+                        ? $this->verification->mismatchesForFiles($files, $vehicle, storedDocuments: $lockedItem->registrationDocuments->all()) : [];
+                    $extracted = $this->verification->extractedVehicleAttributes(
+                        $files,
+                        $lockedItem->registrationDocuments->all(),
+                        $vehicle
+                    );
+                }
+
                 $acceptance = app(RegistrationDocumentAcceptance::class);
-                $mismatches = $mismatchAcknowledged
-                    ? $this->verification->mismatchesForFiles($files, $vehicle, storedDocuments: $lockedItem->registrationDocuments->all()) : [];
-                $extracted = $this->verification->extractedVehicleAttributes(
-                    $files,
-                    $lockedItem->registrationDocuments->all(),
-                    $vehicle
-                );
                 if ($extracted !== []) {
                     if (is_array($lockedItem->unit_snapshot) || $lockedItem->lto_record_id === null) {
                         $lockedItem->update([
@@ -94,22 +149,13 @@ class VehicleRegistrationWorkflow
                 }
 
                 foreach ($files as $type => $file) {
-                    $directory = "requests/{$lockedRequest->id}/vehicles/{$lockedItem->id}";
-                    $filename = Str::uuid().'.'.$file->extension();
-                    $path = $directory.'/'.$filename;
-                    // Track the intended path before writing, so a partial write can be cleaned too.
-                    $newFiles[] = ['disk' => $disk, 'path' => $path];
-                    $storedPath = $file->storeAs($directory, $filename, $disk);
-                    if (! is_string($storedPath) || $storedPath !== $path) {
-                        throw new \RuntimeException('Registration document storage did not return a path.');
-                    }
-
+                    $stored = $stagedUploads[$type];
                     $lockedItem->registrationDocuments()->updateOrCreate(['document_type' => $type], [
-                        'disk' => $disk,
-                        'path' => $path,
-                        'original_name' => $this->safeFilename($file->getClientOriginalName()),
-                        'mime_type' => $file->getMimeType(),
-                        'size' => $file->getSize(),
+                        'disk' => $stored['disk'],
+                        'path' => $stored['path'],
+                        'original_name' => $stored['original_name'],
+                        'mime_type' => $stored['mime_type'],
+                        'size' => $stored['size'],
                         'uploaded_by' => $user->id,
                         'mismatch_accepted_signature' => $mismatchAcknowledged ? $acceptance->forUpload($file, $vehicle) : null,
                         'accepted_mismatches' => $acceptance->forDocument($mismatches, $type),
@@ -210,12 +256,9 @@ class VehicleRegistrationWorkflow
                 throw ValidationException::withMessages(['registration' => 'Physical plate availability cannot be updated for this registration request.']);
             }
 
-            if (! $hasPhysicalPlate && $lockedItem->registrationDocumentsComplete()) {
-                throw ValidationException::withMessages(['has_physical_plate' => 'Choose Undo Request to change physical plate confirmation.']);
-            }
-
             if (! $hasPhysicalPlate && $record && ($record->physical_plate_transmittal_id !== null || $record->dealer_received_plate_at !== null
-                || ($record->usesDocumentScopedTransmittal() && $record->step1TransmittalIncludedPlate()))) {
+                || ($record->usesDocumentScopedTransmittal() && $record->step1TransmittalIncludedPlate())
+                || $record->activeTransferReturnForms()->contains(fn ($form) => $form->isTransmitted() && $form->coversTransferredDocument('physical_plate', $record)))) {
                 throw ValidationException::withMessages(['registration' => '']);
             }
 
@@ -265,18 +308,6 @@ class VehicleRegistrationWorkflow
                 throw ValidationException::withMessages(['has_original_cr' => 'Original CR copy confirmation cannot be updated for this registration request.']);
             }
 
-            $hasFiledTransmittal = $record && collect([
-                $record->customerTransmittal,
-                $record->orCrTransmittal,
-                $record->physicalPlateTransmittal,
-                $record->originalCrTransmittal,
-            ])->contains(fn ($transmittal) => $transmittal?->isTransmitted());
-
-            if (! $record?->wasImportedClosed() && $lockedItem->registrationDocumentsComplete()
-                && ! ($hasOriginalCr && $hasFiledTransmittal)) {
-                throw ValidationException::withMessages(['has_original_cr' => 'Choose Undo Request to change Original CR copy confirmation.']);
-            }
-
             if ($record) {
                 $this->setOriginalCrAvailability($record, $user, $hasOriginalCr);
             } else {
@@ -288,16 +319,19 @@ class VehicleRegistrationWorkflow
     /** Update the vehicle and its request items within the caller's locked transaction. */
     public function setOriginalCrAvailability(LtoRecord $record, User $user, bool $hasOriginalCr): void
     {
-        if (! $hasOriginalCr && $record->usesDocumentScopedTransmittal()
-            && ($record->original_cr_transmittal_id !== null || ($record->customerTransmittal?->includesDocumentFor('original_cr', $record) ?? false)
-                || ($record->physicalPlateTransmittal?->includesDocumentFor('original_cr', $record) ?? false))) {
+        if (! $hasOriginalCr && (
+            ($record->usesDocumentScopedTransmittal()
+                && ($record->original_cr_transmittal_id !== null || ($record->customerTransmittal?->includesDocumentFor('original_cr', $record) ?? false)
+                    || ($record->physicalPlateTransmittal?->includesDocumentFor('original_cr', $record) ?? false)))
+            || $record->activeTransferReturnForms()->contains(fn ($form) => $form->isTransmitted() && $form->coversTransferredDocument('original_cr', $record))
+        )) {
             throw ValidationException::withMessages([
                 'has_original_cr' => 'Undo the transmittal that includes Original CR before undoing its availability.',
             ]);
         }
         if (! $hasOriginalCr && $record->hasBankTransmittalCompleted()) {
             throw ValidationException::withMessages([
-                'has_original_cr' => 'Undo the Bank Transmittal completion before undoing Original CR copy confirmation.',
+                'has_original_cr' => 'Undo the Bank/Company Transmittal completion before undoing Original CR copy confirmation.',
             ]);
         }
 
@@ -452,8 +486,7 @@ class VehicleRegistrationWorkflow
         }
     }
 
-    /** @return array<string, string> */
-    private function validateUpload(PaymentRequest $rfp, PaymentRequestItem $item, array $files, bool $mismatchAcknowledged, bool $requireDocumentPair = true): array
+    private function assertUploadState(PaymentRequest $rfp, PaymentRequestItem $item, array $files, bool $requireDocumentPair = true): void
     {
         if (! $rfp->canUploadRegistrationDocuments() || ($item->record?->isAwaitingTransfer() ?? false)) {
             throw ValidationException::withMessages(['registration' => 'Registration documents can only be uploaded for an active registration request.']);
@@ -479,6 +512,12 @@ class VehicleRegistrationWorkflow
                 ]);
             }
         }
+    }
+
+    /** @return array<string, string> */
+    private function validateUpload(PaymentRequest $rfp, PaymentRequestItem $item, array $files, bool $mismatchAcknowledged, bool $requireDocumentPair = true): array
+    {
+        $this->assertUploadState($rfp, $item, $files, $requireDocumentPair);
 
         return $this->verification->validateFiles($files, $this->verification->vehicleForItem($item),
             mismatchAcknowledged: $mismatchAcknowledged, storedDocuments: $item->registrationDocuments->all());
@@ -538,7 +577,7 @@ class VehicleRegistrationWorkflow
                     $this->verification->validatePair($documents, $vehicle, mismatchAcknowledged: app(RegistrationDocumentAcceptance::class)->storedPairAcknowledged($documents, $vehicle));
                 } catch (RegistrationOverrideRequired $exception) {
                     // New differences require a fresh upload confirmation before sign-off.
-                    throw ValidationException::withMessages($exception->errors());
+                    throw new RegistrationValidationFailed($exception->errors(), $exception->mismatches);
                 }
             }
         } catch (Throwable $exception) {

@@ -4,10 +4,12 @@ namespace App\Services;
 
 use App\Models\LtoRecord;
 use App\Models\PaymentRequestItem;
+use App\Models\User;
 use Dompdf\Canvas;
 use Dompdf\Dompdf;
 use Dompdf\FrameDecorator\Block;
 use Dompdf\Options;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 
 class VehicleReceipt
@@ -29,7 +31,8 @@ class VehicleReceipt
             return false;
         }
 
-        $user = auth()->user();
+        $authUser = Auth::user();
+        $user = $authUser instanceof User ? $authUser : null;
         if ($user) {
             $workflow = app(LtoRequestWorkflow::class);
 
@@ -38,9 +41,8 @@ class VehicleReceipt
                 return false;
             }
 
-            // If vehicle is attached to any payment request not visible to this user, deny
-            $visibleRequestIds = $workflow->visibleRequests($user)->select('payment_requests.id');
-            if ($record->paymentRequests()->whereNotIn('payment_requests.id', $visibleRequestIds)->exists()) {
+            // If vehicle is attached to any unauthorized payment request not visible to this user, deny
+            if ($workflow->hasInaccessiblePaymentRequests($record, $user)) {
                 return false;
             }
         }
@@ -70,9 +72,14 @@ class VehicleReceipt
 
     public function registrationItem(LtoRecord $record): ?PaymentRequestItem
     {
-        // The shared index already loads these relations with its visibility scope.
-        if (! $record->relationLoaded('paymentRequests')) {
-            $visibleRequests = app(LtoRequestWorkflow::class)->visibleRequests(auth()->user())->select('payment_requests.id');
+        $authUser = Auth::user();
+        $user = $authUser instanceof User ? $authUser : null;
+        if ($record->hasReturnedTransfer()) {
+            $record->load(['paymentRequests' => fn ($query) => $query
+                ->where('request_type', LtoRequestWorkflow::REGISTRATION)
+                ->with(['items' => fn ($items) => $items->where('lto_record_id', $record->id)->with('registrationDocuments')])]);
+        } elseif (! $record->relationLoaded('paymentRequests')) {
+            $visibleRequests = app(LtoRequestWorkflow::class)->visibleRequests($user)->select('payment_requests.id');
             $record->load(['paymentRequests' => fn ($query) => $query
                 ->whereIn('payment_requests.id', $visibleRequests)
                 ->with('items.registrationDocuments')]);
@@ -133,20 +140,36 @@ class VehicleReceipt
             }
             $remarks = $draft['receipt_remarks'] ?? '';
         }
-        if ($transmittedItems !== null && $stageTransmittal !== null && $stageTransmittal->stepNumber() > 1) {
-            foreach ($record->documentScopedForms() as $priorForm) {
-                if ($priorForm->stepNumber() >= $stageTransmittal->stepNumber() || $priorForm->isCncDestination() || ! $priorForm->isTransmitted()) {
-                    continue;
-                }
-                $priorStage = $stages->stageForForm($record, $priorForm);
-                if ($priorStage === null) {
-                    continue;
-                }
-                $priorChecks = $stages->checklist($record, $priorStage, $stages->state($record, $priorStage));
-                foreach (['received_or', 'received_cr_photocopy', 'received_cr', 'received_plate'] as $field) {
-                    $checks[$field] = (bool) ($checks[$field] ?? false) || (bool) ($priorChecks[$field] ?? false);
-                }
+
+        $allItemLabels = [
+            'received_or' => 'Official Receipt',
+            'received_cr_photocopy' => 'Certificate of Registration (Photocopy)',
+            'received_cr' => 'Certificate of Registration (Original)',
+            'received_plate' => 'Physical Plate',
+        ];
+        if ($transmittedItems !== null) {
+            $visibleKeys = array_keys(array_filter($transmittedItems));
+            $receiptItems = array_intersect_key($allItemLabels, array_flip($visibleKeys));
+            foreach (array_keys($receiptItems) as $visibleKey) {
+                $checks[$visibleKey] = true;
             }
+        } elseif ($stage === 'plate') {
+            $receiptItems = ['received_plate' => 'Physical Plate'];
+            $checks['received_plate'] = $canReceivePlate;
+        } elseif ($stage === 'original_cr') {
+            $receiptItems = ['received_cr' => 'Certificate of Registration (Original)'];
+            $checks['received_cr'] = (bool) $record->has_original_cr;
+        } elseif ($stage === 'or_cr') {
+            $isFinancing = strtolower(trim((string) ($record->transmittal_type ?? ''))) === 'financing'
+                || strtolower(trim((string) ($record->customerTransmittal?->type ?? ''))) === 'financing'
+                || (float) ($record->outstanding_balance ?? 0) > 0;
+            $visibleKeys = ['received_or', 'received_cr_photocopy', ...(! $isFinancing && $record->has_original_cr ? ['received_cr'] : [])];
+            $receiptItems = array_intersect_key($allItemLabels, array_flip($visibleKeys));
+        } else {
+            $visibleKeys = array_keys(array_filter($checks));
+            $receiptItems = $visibleKeys !== []
+                ? array_intersect_key($allItemLabels, array_flip($visibleKeys))
+                : $allItemLabels;
         }
 
         $item = $this->registrationItem($record);
@@ -184,6 +207,7 @@ class VehicleReceipt
             'receiptTransmittalHeader' => $stageTransmittal?->header(),
             'receiptReceivedBy' => $state['dealer_received_by'] ?? 'customer',
             'receiptChecklist' => $checks,
+            'receiptItems' => $receiptItems,
             'receiptCanReceivePlate' => $canReceivePlate,
             'receiptRemarks' => $remarks,
             'rfp' => $rfp,

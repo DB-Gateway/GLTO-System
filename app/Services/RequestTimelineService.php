@@ -11,7 +11,9 @@ use App\Models\User;
 use App\Models\VehicleRegistrationDocument;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 class RequestTimelineService
@@ -28,7 +30,7 @@ class RequestTimelineService
 
     public function getUserArea(User $user): ?string
     {
-        return $user->region ? RfpRates::canonicalArea($user->region) : null;
+        return $user->assignedArea();
     }
 
     public function isAreaLocked(User $user): bool
@@ -36,11 +38,50 @@ class RequestTimelineService
         return $user->hasRegionalNotificationScope() && $user->assignedArea() !== null;
     }
 
+    /** @return Collection<int, PaymentRequest|LtoRecord> */
     public function getTimelineRequests(
         User $user,
         ?string $areaFilter = null,
         ?string $statusFilter = null,
         ?string $search = null
+    ): Collection {
+        $normalizedStatus = strtolower(trim((string) $statusFilter));
+        $requests = $this->fetchTimelinePaymentRequests($user, $areaFilter, $normalizedStatus, $search);
+        $importedRegistrations = in_array($normalizedStatus, ['processing', 'on_going'], true)
+            ? collect()
+            : $this->fetchTimelineImportedRegistrations($user, $areaFilter, $search);
+
+        /** @var Collection<int, LtoRecord> $allTimelineRecords */
+        $allTimelineRecords = $requests
+            ->flatMap(fn (PaymentRequest $rfp) => $rfp->items->pluck('record'))
+            ->concat($importedRegistrations)
+            ->filter(fn (mixed $record): bool => $record instanceof LtoRecord)
+            ->unique('id')
+            ->values();
+
+        $this->preloadTimelineTransmittals($allTimelineRecords, $user);
+
+        try {
+            foreach ($requests as $rfp) {
+                $rfp->timeline_steps = $this->getTimelineSteps($rfp, $user);
+            }
+            foreach ($importedRegistrations as $record) {
+                $record->timeline_steps = $this->getVehicleTimelineSteps($record, $user);
+            }
+        } finally {
+            $this->preloadedTransmittalForms = null;
+            $this->preloadedEligibleTransmittalUnitIds = null;
+        }
+
+        return $this->sortTimelineEntries($requests, $importedRegistrations);
+    }
+
+    /** @return Collection<int, PaymentRequest> */
+    private function fetchTimelinePaymentRequests(
+        User $user,
+        ?string $areaFilter,
+        string $statusFilter,
+        ?string $search
     ): Collection {
         $query = $this->workflow->visibleRequests($user);
 
@@ -59,16 +100,23 @@ class RequestTimelineService
             });
         } elseif (! empty($areaFilter) && strtoupper($areaFilter) !== 'ALL') {
             $canonicalArea = RfpRates::canonicalArea($areaFilter);
-            if ($user->isCNC() && ! in_array($canonicalArea, $user->cncAreas(), true)) {
+            if (! $user->canAccessArea($canonicalArea)) {
                 $query->whereRaw('1 = 0');
             } else {
                 $aliases = $this->workflow->areaAliases($canonicalArea);
-                $query->whereIn(DB::raw('UPPER(TRIM(from_region))'), $aliases);
+                $query->where(function (Builder $q) use ($aliases, $user) {
+                    $q->whereIn(DB::raw('UPPER(TRIM(from_region))'), $aliases);
+                    if ($user->isLTOSupervisor() || $user->isLTOAdmin() || $user->isITAdmin()) {
+                        $q->orWhere(function (Builder $sub) use ($aliases) {
+                            $sub->where('transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
+                                ->whereIn(DB::raw('UPPER(TRIM(transfer_to_area))'), $aliases);
+                        });
+                    }
+                });
             }
         }
 
         // Status restrictions: default to Processing / Processed requests
-        $statusFilter = strtolower(trim((string) $statusFilter));
         if ($statusFilter === 'processing') {
             $query->whereNotIn('status', ['Cancelled', 'Rejected'])
                 ->where(fn (Builder $ongoing) => $ongoing->whereNotIn('status', ['Closed', 'Completed', 'Registered', 'Finished'])
@@ -110,6 +158,7 @@ class RequestTimelineService
             });
         }
 
+        /** @var Collection<int, PaymentRequest> $requests */
         $requests = $query->with([
             'requestedBy',
             'approvedBy',
@@ -169,80 +218,101 @@ class RequestTimelineService
             $rfp->rfp_short_payments_resolved = true;
         }
 
-        // Imported registrations are completed directly on the vehicle record, so they
-        // do not have a PaymentRequest to be returned by the query above. Surface the
-        // completed records alongside RFPs on the processing timeline.
-        $importedRegistrations = collect();
-        if (! in_array($statusFilter, ['processing', 'on_going'], true)) {
-            $importedQuery = $this->workflow->visibleRecords($user)
-                ->whereNotNull('lto_records.imported_closed_at')
-                ->withRegistrationRequirements();
+        return $requests;
+    }
 
-            if ($this->isAreaLocked($user)) {
-                $userArea = $user->assignedArea();
-                $aliases = $this->workflow->areaAliases($userArea);
+    /**
+     * Imported registrations are completed directly on the vehicle record, so they
+     * do not have a PaymentRequest to be returned by the RFP query.
+     *
+     * @return Collection<int, LtoRecord>
+     */
+    private function fetchTimelineImportedRegistrations(
+        User $user,
+        ?string $areaFilter,
+        ?string $search
+    ): Collection {
+        $importedQuery = $this->workflow->visibleRecords($user)
+            ->whereNotNull('lto_records.imported_closed_at')
+            ->withRegistrationRequirements();
+
+        if ($this->isAreaLocked($user)) {
+            $userArea = $user->assignedArea();
+            $aliases = $this->workflow->areaAliases($userArea);
+            $importedQuery->where(function (Builder $records) use ($aliases, $user) {
+                $records->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases);
+                if ($user->isLTOSupervisor()) {
+                    $records->orWhere(function (Builder $sub) use ($aliases) {
+                        $sub->where('lto_records.transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
+                            ->whereIn(DB::raw('UPPER(TRIM(lto_records.transfer_to_area))'), $aliases);
+                    })->orWhereHas('activeTransferRequest', fn (Builder $transfer) => $transfer->whereIn(DB::raw('UPPER(TRIM(to_area))'), $aliases));
+                }
+            });
+        } elseif (! empty($areaFilter) && strtoupper($areaFilter) !== 'ALL') {
+            $canonicalArea = RfpRates::canonicalArea($areaFilter);
+            if (! $user->canAccessArea($canonicalArea)) {
+                $importedQuery->whereRaw('1 = 0');
+            } else {
+                $aliases = $this->workflow->areaAliases($canonicalArea);
                 $importedQuery->where(function (Builder $records) use ($aliases, $user) {
                     $records->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases);
-                    if ($user->isLTOSupervisor()) {
+                    if ($user->isLTOSupervisor() || $user->isLTOAdmin() || $user->isITAdmin()) {
                         $records->orWhere(function (Builder $sub) use ($aliases) {
                             $sub->where('lto_records.transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
                                 ->whereIn(DB::raw('UPPER(TRIM(lto_records.transfer_to_area))'), $aliases);
                         })->orWhereHas('activeTransferRequest', fn (Builder $transfer) => $transfer->whereIn(DB::raw('UPPER(TRIM(to_area))'), $aliases));
                     }
                 });
-            } elseif (! empty($areaFilter) && strtoupper($areaFilter) !== 'ALL') {
-                $canonicalArea = RfpRates::canonicalArea($areaFilter);
-                if ($user->isCNC() && ! in_array($canonicalArea, $user->cncAreas(), true)) {
-                    $importedQuery->whereRaw('1 = 0');
-                } else {
-                    $importedQuery->whereIn(
-                        DB::raw('UPPER(TRIM(lto_records.region))'),
-                        $this->workflow->areaAliases($canonicalArea)
-                    );
-                }
             }
-
-            if (! empty($search)) {
-                $term = '%'.trim($search).'%';
-                $importedQuery->where(function (Builder $records) use ($term) {
-                    $records->where('lto_records.cs_no', 'like', $term)
-                        ->orWhere('lto_records.customer', 'like', $term)
-                        ->orWhere('lto_records.model', 'like', $term)
-                        ->orWhere('lto_records.brand', 'like', $term)
-                        ->orWhere('lto_records.branch', 'like', $term)
-                        ->orWhere('lto_records.engine_no', 'like', $term)
-                        ->orWhere('lto_records.chassis_no', 'like', $term);
-                });
-            }
-
-            $importedRegistrations = $importedQuery->with([
-                'creator',
-                'updater',
-                'importedClosedBy',
-                'importedRegistrationDocuments.uploadedBy',
-                'customerTransmittal',
-                'orCrTransmittal',
-                'physicalPlateTransmittal',
-                'originalCrTransmittal',
-                'dealerReceiptDocuments',
-                'originalCrConfirmedBy',
-                'bankTransmittalCompletedBy',
-                'latestTransferRequest.requestedBy',
-                'latestTransferRequest.respondedBy',
-                'activeTransferRequest.requestedBy',
-                'activeTransferRequest.respondedBy',
-                'transferRequests.requestedBy',
-                'transferRequests.respondedBy',
-                'transferRequests.documents',
-            ])->latest('lto_records.imported_closed_at')->get();
         }
 
-        $allTimelineRecords = $requests
-            ->flatMap(fn (PaymentRequest $rfp) => $rfp->items->pluck('record'))
-            ->concat($importedRegistrations)
-            ->filter()
-            ->unique('id')
-            ->values();
+        if (! empty($search)) {
+            $term = '%'.trim($search).'%';
+            $importedQuery->where(function (Builder $records) use ($term) {
+                $records->where('lto_records.cs_no', 'like', $term)
+                    ->orWhere('lto_records.customer', 'like', $term)
+                    ->orWhere('lto_records.model', 'like', $term)
+                    ->orWhere('lto_records.brand', 'like', $term)
+                    ->orWhere('lto_records.branch', 'like', $term)
+                    ->orWhere('lto_records.engine_no', 'like', $term)
+                    ->orWhere('lto_records.chassis_no', 'like', $term);
+            });
+        }
+
+        /** @var Collection<int, LtoRecord> $importedRegistrations */
+        $importedRegistrations = $importedQuery->with([
+            'creator',
+            'updater',
+            'importedClosedBy',
+            'importedRegistrationDocuments.uploadedBy',
+            'customerTransmittal',
+            'orCrTransmittal',
+            'physicalPlateTransmittal',
+            'originalCrTransmittal',
+            'dealerReceiptDocuments',
+            'originalCrConfirmedBy',
+            'bankTransmittalCompletedBy',
+            'latestTransferRequest.requestedBy',
+            'latestTransferRequest.respondedBy',
+            'activeTransferRequest.requestedBy',
+            'activeTransferRequest.respondedBy',
+            'transferRequests.requestedBy',
+            'transferRequests.respondedBy',
+            'transferRequests.documents',
+        ])->latest('lto_records.imported_closed_at')->get();
+
+        return $importedRegistrations;
+    }
+
+    /** @param Collection<int, LtoRecord> $allTimelineRecords */
+    private function preloadTimelineTransmittals(Collection $allTimelineRecords, User $user): void
+    {
+        if ($allTimelineRecords->isNotEmpty()) {
+            // Batch-load registration document relations once so per-record status helpers do not N+1 query.
+            (new EloquentCollection($allTimelineRecords->all()))
+                ->loadMissing(['paymentRequests.items.registrationDocuments']);
+        }
+
         $transmittals = app(CustomerTransmittalWorkflow::class);
         $allFormIds = $allTimelineRecords->pluck('customer_transmittal_id')
             ->merge($allTimelineRecords->pluck('or_cr_transmittal_id'))
@@ -266,23 +336,29 @@ class RequestTimelineService
                 ->pluck('id')
                 ->flip()
             : collect();
+    }
 
-        try {
-            foreach ($requests as $rfp) {
-                $rfp->timeline_steps = $this->getTimelineSteps($rfp, $user);
-            }
-            foreach ($importedRegistrations as $record) {
-                $record->timeline_steps = $this->getVehicleTimelineSteps($record, $user);
-            }
-        } finally {
-            $this->preloadedTransmittalForms = null;
-            $this->preloadedEligibleTransmittalUnitIds = null;
-        }
+    /**
+     * @param  Collection<int, PaymentRequest>  $requests
+     * @param  Collection<int, LtoRecord>  $importedRegistrations
+     * @return Collection<int, PaymentRequest|LtoRecord>
+     */
+    private function sortTimelineEntries(Collection $requests, Collection $importedRegistrations): Collection
+    {
+        /** @var Collection<int, PaymentRequest|LtoRecord> $entries */
+        $entries = collect($requests->all())->concat($importedRegistrations->all());
 
-        return $requests->concat($importedRegistrations)
-            ->sortByDesc(fn (PaymentRequest|LtoRecord $entry) => $entry instanceof LtoRecord
-                ? $entry->imported_closed_at?->getTimestamp() ?? $entry->created_at?->getTimestamp() ?? 0
-                : $entry->created_at?->getTimestamp() ?? 0)
+        return $entries
+            ->sortByDesc(static function (mixed $entry): int {
+                if ($entry instanceof LtoRecord) {
+                    return $entry->imported_closed_at?->getTimestamp() ?? $entry->created_at?->getTimestamp() ?? 0;
+                }
+                if ($entry instanceof PaymentRequest) {
+                    return $entry->created_at?->getTimestamp() ?? 0;
+                }
+
+                return 0;
+            })
             ->values();
     }
 
@@ -294,7 +370,7 @@ class RequestTimelineService
         // Step 1: RFP Submission / Created
         $createdTime = $rfp->created_at ? $rfp->created_at->timezone($tz) : null;
         $createdStep = [
-            'title' => 'Request Created (RFP Submitted)',
+            'title' => 'Request for Payment',
             'status' => 'completed',
             'date_time' => $createdTime ? $createdTime->format('M d, Y · g:i A') : null,
             'actor' => $rfp->requestedBy?->name ?: ($rfp->prepared_by ?: 'LTO Staff'),
@@ -313,7 +389,7 @@ class RequestTimelineService
         [$transferSteps, $transferStep, $transferTime] = $this->getTransferHistory($rfp);
 
         if ($rfp->request_type === 'LTO Registration Fees') {
-            $rfp->loadMissing([
+            $missingRelations = [
                 'requestedBy',
                 'approvedBy',
                 'closedBy',
@@ -321,8 +397,11 @@ class RequestTimelineService
                 'items.registrationDocuments.uploadedBy',
                 'items.registrationVerifiedBy',
                 'items.record',
-                'shortPaymentRfps' => fn ($q) => $q->whereIn('payment_requests.id', $this->workflow->visibleRequests($user)->select('payment_requests.id'))->with(['requestedBy', 'approvedBy']),
-            ]);
+            ];
+            if (! $rfp->relationLoaded('shortPaymentRfps')) {
+                $missingRelations['shortPaymentRfps'] = fn ($q) => $q->whereIn('payment_requests.id', $this->workflow->visibleRequests($user)->select('payment_requests.id'))->with(['requestedBy', 'approvedBy']);
+            }
+            $rfp->loadMissing($missingRelations);
 
             // Base Step: Payment Approval
             $isApproved = $rfp->approved_by !== null
@@ -388,8 +467,6 @@ class RequestTimelineService
                 }
             }
 
-            $correctionItem = $rfp->items->firstWhere('registration_correction_requested_at', '!==', null);
-
             $isCncViewer = (bool) $user?->isCNC();
             $allRequirementsComplete = $isCncViewer
                 ? $rfp->registrationDocumentsComplete() && $rfp->items->every(fn ($item) => $item->hasOriginalCrAvailable())
@@ -403,21 +480,17 @@ class RequestTimelineService
                 ? ' Confirm the Original CR Copy before completing registration.'
                 : ' Confirm the Physical Plate and Original CR Copy before completing registration.';
 
-            if ($correctionItem) {
-                $docDetails .= ' [Correction Requested: '.$correctionItem->registration_review_notes.']';
-            }
-
             $docRequirements = $isCncViewer
                 ? [
-                    'Official Receipt (OR)' => $rfp->items->filter(fn ($item) => $item->registrationDocuments->contains('document_type', 'official_receipt'))->count()." / {$totalVehicles}",
-                    'Certificate of Registration (CR)' => $rfp->items->filter(fn ($item) => $item->registrationDocuments->contains('document_type', 'certificate_of_registration'))->count()." / {$totalVehicles}",
-                    'Original CR Copy' => $rfp->items->filter(fn ($item) => $item->hasOriginalCrAvailable())->count()." / {$totalVehicles}",
+                    'Official Receipt (Copy)' => $rfp->items->isNotEmpty() && $rfp->items->every(fn ($item) => $item->registrationDocuments->contains('document_type', 'official_receipt')) ? 'Yes' : 'No',
+                    'Certificate of Registration (Copy)' => $rfp->items->isNotEmpty() && $rfp->items->every(fn ($item) => $item->registrationDocuments->contains('document_type', 'certificate_of_registration')) ? 'Yes' : 'No',
+                    'Certificate of Registration (Original)' => $rfp->items->isNotEmpty() && $rfp->items->every(fn ($item) => $item->hasOriginalCrAvailable()) ? 'Yes' : 'No',
                 ]
                 : [
-                    'Physical Plate Available' => $rfp->items->filter(fn ($item) => $item->hasPhysicalPlateAvailable())->count()." / {$totalVehicles}",
-                    'Official Receipt (OR)' => $rfp->items->filter(fn ($item) => $item->registrationDocuments->contains('document_type', 'official_receipt'))->count()." / {$totalVehicles}",
-                    'Certificate of Registration (CR)' => $rfp->items->filter(fn ($item) => $item->registrationDocuments->contains('document_type', 'certificate_of_registration'))->count()." / {$totalVehicles}",
-                    'Original CR Copy' => $rfp->items->filter(fn ($item) => $item->hasOriginalCrAvailable())->count()." / {$totalVehicles}",
+                    'Official Receipt (Copy)' => $rfp->items->isNotEmpty() && $rfp->items->every(fn ($item) => $item->registrationDocuments->contains('document_type', 'official_receipt')) ? 'Yes' : 'No',
+                    'Certificate of Registration (Copy)' => $rfp->items->isNotEmpty() && $rfp->items->every(fn ($item) => $item->registrationDocuments->contains('document_type', 'certificate_of_registration')) ? 'Yes' : 'No',
+                    'Certificate of Registration (Original)' => $rfp->items->isNotEmpty() && $rfp->items->every(fn ($item) => $item->hasOriginalCrAvailable()) ? 'Yes' : 'No',
+                    'Physical Plate Available' => $rfp->items->isNotEmpty() && $rfp->items->every(fn ($item) => $item->hasPhysicalPlateAvailable()) ? 'Yes' : 'No',
                 ];
 
             $docStep = [
@@ -429,10 +502,6 @@ class RequestTimelineService
                 'details' => $docDetails,
                 'sub_items' => $docsList,
                 'requirements' => $docRequirements,
-                'correction' => $correctionItem ? [
-                    'requested_at' => $correctionItem->registration_correction_requested_at?->timezone($tz)->format('M d, Y · g:i A'),
-                    'notes' => $correctionItem->registration_review_notes,
-                ] : null,
             ];
 
             $hasUnpaidShortPayment = $rfp->hasUnpaidShortPayments();
@@ -448,6 +517,7 @@ class RequestTimelineService
             $isCompletedClosure = ($isClosed || $isFinished) && ! $hasUnpaidShortPayment && $allRequirementsComplete;
 
             // Fetch short payments associated with this registration RFP
+            /** @var Collection<int, PaymentRequest> $shortPayments */
             $shortPayments = ($rfp->relationLoaded('shortPaymentRfps') && ($rfp->shortPaymentRfps->isNotEmpty() || $rfp->rfp_short_payments_resolved))
                 ? $rfp->shortPaymentRfps->sortBy('id')->values()
                 : $this->workflow->visibleRequests($user)
@@ -475,11 +545,7 @@ class RequestTimelineService
                         : 'LTO registration request officially registered with OR and CR uploaded and Physical Plate and Original CR Copy confirmed for every vehicle.')
                     : (! $allRequirementsComplete
                         ? 'On Going: awaiting OR and CR for every vehicle.'
-                        : ($isClosed
-                        ? 'Registration recorded. Awaiting all short payments to be marked as Accomplished before final sign-off (REGISTERED).'
-                        : ($hasUnpaidShortPayment
-                            ? 'Awaiting OR & CR submission and short payments to be marked as Accomplished before completion (REGISTERED).'
-                            : 'Request will automatically be marked as Registered once OR and CR are uploaded for every vehicle (REGISTERED).'))),
+                        : 'Request will automatically be marked as Registered once OR and CR are uploaded for every vehicle (REGISTERED).'),
                 'meta' => array_filter([
                     'Short Payments' => $shortPaymentCount > 0
                         ? $shortPayments->map(fn ($sp) => "{$sp->request_series_code} ({$sp->status})")->implode(', ')
@@ -517,6 +583,7 @@ class RequestTimelineService
             $closedTimeRaw = $rfp->closed_at ?? (in_array($rfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true) ? ($rfp->finished_at ?? $rfp->updated_at) : null);
             $transferTimeRaw = $transferTime;
 
+            /** @var PaymentRequest $sp */
             foreach ($shortPayments as $sp) {
                 $spCreated = $sp->created_at;
 
@@ -547,113 +614,53 @@ class RequestTimelineService
                 }
 
                 $sub1 = "{$parentStepNum}.".($existingSubsteps + 1);
-                $sub2 = "{$parentStepNum}.".($existingSubsteps + 2);
+                $spSteps = [
+                    [
+                        'step_number' => $sub1,
+                        'title' => 'RFP Short Payment',
+                        'status' => 'completed',
+                        'date_time' => $sp->created_at?->timezone($tz)->format('M d, Y · g:i A'),
+                        'actor' => $sp->requestedBy?->name ?: ($sp->prepared_by ?: 'LTO Staff'),
+                        'role_label' => 'Initiated by Staff',
+                        'details' => 'This request has an RFP Short Payment of ₱'.number_format((float) $sp->total_amount, 2)." for {$sp->items->count()} vehicle(s).",
+                        'meta' => array_filter([
+                            'Series' => $sp->request_series_code,
+                            'RFP No' => $sp->rfp_number,
+                            'Amount' => '₱'.number_format((float) $sp->total_amount, 2),
+                            'Payee' => $sp->check_pay_to,
+                        ]),
+                    ],
+                ];
+                if ($isSpFailed) {
+                    $spSteps[] = [
+                        'step_number' => "{$parentStepNum}.".($existingSubsteps + 2),
+                        'title' => $sp->status === 'Cancelled' ? 'Short Payment Cancelled' : 'Short Payment Rejected',
+                        'status' => 'failed',
+                        'date_time' => $sp->updated_at?->timezone($tz)->format('M d, Y · g:i A'),
+                        'actor' => $sp->requestedBy?->name ?: ($sp->prepared_by ?: 'LTO Staff'),
+                        'role_label' => $sp->status,
+                        'details' => 'Short payment of ₱'.number_format((float) $sp->total_amount, 2).' was '.strtolower($sp->status).'.',
+                    ];
+                }
 
                 $baseSteps[$anchor]['short_payments'][] = [
                     'series' => $sp->request_series_code,
                     'rfp_number' => $sp->rfp_number,
                     'amount' => '₱'.number_format((float) $sp->total_amount, 2),
-                    'status' => $sp->status,
-                    'is_paid' => $isSpPaid,
-                    'steps' => [
-                        [
-                            'step_number' => $sub1,
-                            'title' => 'Short Payment Request',
-                            'status' => 'completed',
-                            'date_time' => $sp->created_at?->timezone($tz)->format('M d, Y · g:i A'),
-                            'actor' => $sp->requestedBy?->name ?: ($sp->prepared_by ?: 'LTO Staff'),
-                            'role_label' => 'Initiated by Staff',
-                            'details' => 'Short payment of ₱'.number_format((float) $sp->total_amount, 2)." requested for {$sp->items->count()} vehicle(s).",
-                            'meta' => array_filter([
-                                'Series' => $sp->request_series_code,
-                                'RFP No' => $sp->rfp_number,
-                                'Amount' => '₱'.number_format((float) $sp->total_amount, 2),
-                                'Payee' => $sp->check_pay_to,
-                            ]),
-                        ],
-                        [
-                            'step_number' => $sub2,
-                            'title' => 'Short Payment Accomplished',
-                            'status' => $isSpPaid ? 'completed' : 'current',
-                            'date_time' => $spPaidDate,
-                            'actor' => $isSpPaid ? ($sp->requestedBy?->name ?: ($sp->prepared_by ?: 'LTO Staff')) : 'LTO Staff',
-                            'role_label' => $isSpPaid ? 'Accomplished by Staff' : 'Awaiting Staff Confirmation',
-                            'details' => $isSpPaid
-                                ? 'Short payment of ₱'.number_format((float) $sp->total_amount, 2).' marked as Accomplished by LTO Staff.'
-                                : 'Awaiting LTO Staff to mark the short payment as Accomplished.',
-                            'meta' => array_filter([
-                                'Amount' => '₱'.number_format((float) $sp->total_amount, 2),
-                                'Payee' => $sp->check_pay_to,
-                                'Status' => $sp->displayStatus(),
-                            ]),
-                        ],
-                    ],
+                    'status' => $sp->displayStatus(),
+                    'is_paid' => ! $isSpFailed,
+                    'steps' => $spSteps,
                 ];
             }
 
             $steps = array_values($baseSteps);
         } else {
-            // Short Payment RFP Flow: 1. Created -> 2. Supervisor Approval -> 3. Short Payment Accomplished by Staff
-            // No supervisor closure/settlement step required.
+            // Short Payment RFP Flow: recorded upon request (no separate accomplishment step).
             $steps = array_values($this->appendTransferSteps(['created' => $createdStep], $transferSteps, $rfp->created_at));
             foreach ($steps as $index => &$step) {
                 $step['step_number'] = $index + 1;
             }
             unset($step);
-
-            $isApproved = $rfp->approved_by !== null
-                || $rfp->approved_date !== null
-                || in_array($rfp->status, ['Approved', 'Paid', 'Released', 'Processing', 'To be verified', 'Closed', 'Completed', 'Registered', 'Finished'], true);
-            $isPaid = in_array($rfp->status, ['Paid', 'Closed', 'Completed', 'Registered', 'Finished'], true);
-
-            $approvalDateTime = null;
-            if ($isApproved) {
-                if ($rfp->approved_date) {
-                    $approvalDateTime = Carbon::parse($rfp->approved_date)->format('M d, Y');
-                } elseif ($rfp->updated_at) {
-                    $approvalDateTime = $rfp->updated_at->timezone($tz)->format('M d, Y · g:i A');
-                }
-            }
-
-            $steps[] = [
-                'step_number' => count($steps) + 1,
-                'title' => 'LTO Supervisor Approval',
-                'status' => $isApproved ? 'completed' : ($rfp->status === PaymentRequest::STATUS_FOR_APPROVAL ? 'current' : 'pending'),
-                'date_time' => $approvalDateTime,
-                'actor' => $rfp->approvedBy?->name ?: ($isApproved ? 'LTO Supervisor' : 'Awaiting Supervisor Review'),
-                'role_label' => $isApproved ? 'Approved by Supervisor' : 'Awaiting Approval',
-                'details' => $isApproved
-                    ? "Approved by supervisor for {$rfp->payment_mode} payment to {$rfp->check_pay_to}."
-                    : 'Awaiting LTO Supervisor review and payment authorization.',
-                'meta' => array_filter([
-                    'Payment Mode' => $rfp->payment_mode,
-                    'Payee' => $rfp->check_pay_to,
-                    'Pre-approval' => $rfp->requesting_approver,
-                    'Finance Approver' => $rfp->finance_approver,
-                ]),
-            ];
-
-            $paidDateTime = $isPaid ? $rfp->updated_at?->timezone($tz)->format('M d, Y · g:i A') : null;
-
-            $steps[] = [
-                'step_number' => count($steps) + 1,
-                'title' => 'Short Payment Accomplished',
-                'status' => $isPaid ? 'completed' : ($isApproved ? 'current' : 'pending'),
-                'date_time' => $paidDateTime,
-                'actor' => $isPaid ? ($rfp->requestedBy?->name ?: ($rfp->prepared_by ?: 'LTO Staff')) : 'LTO Staff',
-                'role_label' => $isPaid ? 'Accomplished by Staff' : ($isApproved ? 'Awaiting Staff Confirmation' : 'Requires Prior Approval'),
-                'details' => $isPaid
-                    ? 'Payment of ₱'.number_format((float) $rfp->total_amount, 2).' marked as Accomplished by LTO Staff. Short payment is fully accomplished.'
-                    : ($isApproved
-                        ? 'Approved by supervisor. Awaiting LTO Staff to mark the short payment as Accomplished.'
-                        : 'Awaiting supervisor approval before the short payment can be marked as Accomplished.'),
-                'meta' => array_filter([
-                    'Amount' => '₱'.number_format((float) $rfp->total_amount, 2),
-                    'Payment Mode' => $rfp->payment_mode,
-                    'Payee' => $rfp->check_pay_to,
-                    'Status' => $rfp->displayStatus(),
-                ]),
-            ];
         }
 
         // Handle Cancelled and Rejected requests
@@ -673,15 +680,73 @@ class RequestTimelineService
         return $this->applyLifecycleProgress($steps, in_array($rfp->status, ['Cancelled', 'Rejected'], true), $user);
     }
 
+    /**
+     * Batch-preload vehicle relations, transmittals, and eligibility IDs once before
+     * computing timeline steps for a group of vehicles (e.g., on lto.show).
+     *
+     * @template T
+     *
+     * @param  Collection<int, LtoRecord>  $records
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    public function withPreloadedVehicleTimelines(Collection $records, User $user, callable $callback): mixed
+    {
+        if ($records->isNotEmpty()) {
+            $eloquent = new EloquentCollection($records->all());
+            $eloquent->loadMissing([
+                'creator',
+                'updater',
+                'importedClosedBy',
+                'importedRegistrationDocuments.uploadedBy',
+                'dealerReceiptDocuments',
+                'originalCrConfirmedBy',
+                'bankTransmittalCompletedBy',
+                'latestAcceptedTransferRequest',
+                'latestTransferRequest.requestedBy',
+                'latestTransferRequest.respondedBy',
+                'activeTransferRequest.requestedBy',
+                'activeTransferRequest.respondedBy',
+                'transferRequests.requestedBy',
+                'transferRequests.respondedBy',
+                'transferRequests.documents',
+            ]);
+            $withoutPayments = $eloquent->filter(fn (LtoRecord $r) => ! $r->relationLoaded('paymentRequests'));
+            if ($withoutPayments->isNotEmpty()) {
+                (new EloquentCollection($withoutPayments->all()))->load([
+                    'paymentRequests' => fn ($q) => $q
+                        ->whereIn('payment_requests.id', $this->workflow->visibleRequests($user)->select('payment_requests.id'))
+                        ->with([
+                            'requestedBy', 'approvedBy', 'closedBy', 'finishedBy',
+                            'items.registrationDocuments.uploadedBy', 'items.registrationVerifiedBy', 'shortPaymentDecidedBy',
+                            'activeTransferRequest.requestedBy', 'activeTransferRequest.respondedBy',
+                            'latestTransferRequest.requestedBy', 'latestTransferRequest.respondedBy',
+                        ]),
+                ]);
+            }
+        }
+
+        $prevForms = $this->preloadedTransmittalForms;
+        $prevEligible = $this->preloadedEligibleTransmittalUnitIds;
+        $this->preloadTimelineTransmittals($records, $user);
+
+        try {
+            return $callback();
+        } finally {
+            $this->preloadedTransmittalForms = $prevForms;
+            $this->preloadedEligibleTransmittalUnitIds = $prevEligible;
+        }
+    }
+
     public function getVehicleTimelineSteps(LtoRecord $record, ?User $user = null): array
     {
-        $steps = [];
         $tz = self::TIMEZONE;
         $isCncViewer = (bool) $user?->isCNC();
 
-        $record->loadMissing([
+        $missingRelations = [
             'creator',
             'updater',
+            'latestAcceptedTransferRequest',
             'latestTransferRequest.requestedBy',
             'latestTransferRequest.respondedBy',
             'activeTransferRequest.requestedBy',
@@ -689,104 +754,27 @@ class RequestTimelineService
             'transferRequests.requestedBy',
             'transferRequests.respondedBy',
             'transferRequests.documents',
-            'paymentRequests' => fn ($q) => $q
+        ];
+        if (! $record->relationLoaded('paymentRequests')) {
+            $missingRelations['paymentRequests'] = fn ($q) => $q
                 ->whereIn('payment_requests.id', $this->workflow->visibleRequests($user)->select('payment_requests.id'))
                 ->with(['requestedBy', 'approvedBy', 'closedBy', 'finishedBy',
                     'items.registrationDocuments.uploadedBy', 'items.registrationVerifiedBy', 'shortPaymentDecidedBy',
                     'activeTransferRequest.requestedBy', 'activeTransferRequest.respondedBy',
-                    'latestTransferRequest.requestedBy', 'latestTransferRequest.respondedBy']),
-        ]);
+                    'latestTransferRequest.requestedBy', 'latestTransferRequest.respondedBy']);
+        }
+        $record->loadMissing($missingRelations);
 
-        [$transferSteps, $transferStep, $transferTime] = $this->getTransferHistory($record);
+        [$transferSteps, $transferStep] = $this->getTransferHistory($record);
 
         if ($record->wasImportedClosed()) {
-            $record->loadMissing(['importedClosedBy', 'importedRegistrationDocuments.uploadedBy']);
-            $importTime = $record->imported_closed_at?->timezone($tz)->format('M d, Y · g:i A');
-            $documents = $record->importedRegistrationDocuments->map(fn ($doc) => [
-                'type' => ImportedRegistrationDocument::TYPES[$doc->document_type] ?? $doc->document_type,
-                'cs_no' => $record->cs_no,
-                'name' => $doc->original_name,
-                'size' => number_format($doc->size / 1024, 1).' KB',
-                'date_time' => $doc->created_at?->timezone($tz)->format('M d, Y · g:i A'),
-                'uploader' => $doc->uploadedBy?->name ?: 'LTO Staff',
-            ])->all();
-
-            $isImportedDocsComplete = $isCncViewer
-                ? ($record->registrationDocumentsComplete() && $record->has_original_cr)
-                : $record->registrationRequirementsComplete();
-            $steps = [
-                ['step_number' => 1, 'title' => 'Imported as Registered', 'section' => 'vehicle', 'status' => 'completed',
-                    'date_time' => $importTime, 'actor' => $record->importedClosedBy?->name ?: 'LTO Staff',
-                    'role_label' => 'Source status: Registered',
-                    'details' => 'An existing registration was imported with Registered status. This import does not create an RFP or require supervisor payment approval.',
-                    'meta' => ['CS No.' => $record->cs_no, 'Branch' => $record->branch, 'Area' => $record->region], 'short_payments' => []],
-                ['step_number' => 2, 'title' => $isCncViewer ? 'OR & CR Availability' : 'Physical Plate, OR & CR Availability',
-                    'section' => 'vehicle', 'section_anchor' => '#imported-registration-documents',
-                    'status' => $isImportedDocsComplete ? 'completed' : 'current',
-                    'date_time' => $importTime, 'actor' => $record->importedClosedBy?->name ?: 'LTO Staff',
-                    'role_label' => 'Imported Registration Documents',
-                    'details' => 'Both the Official Receipt and Certificate of Registration must be uploaded.',
-                    'requirements' => $isCncViewer
-                        ? [
-                            'Official Receipt (OR)' => $record->hasOfficialReceipt() ? 'Uploaded' : 'Missing',
-                            'Certificate of Registration (CR)' => $record->hasCertificateOfRegistration() ? 'Uploaded' : 'Missing',
-                            'Original CR Copy' => $record->has_original_cr ? 'Confirmed' : 'Pending',
-                        ]
-                        : [
-                            'Physical Plate Available' => $record->has_physical_plate ? 'Yes' : 'No',
-                            'Official Receipt (OR)' => $record->hasOfficialReceipt() ? 'Uploaded' : 'Missing',
-                            'Certificate of Registration (CR)' => $record->hasCertificateOfRegistration() ? 'Uploaded' : 'Missing',
-                            'Original CR Copy' => $record->has_original_cr ? 'Confirmed' : 'Pending',
-                        ],
-                    'sub_items' => $documents, 'short_payments' => []],
-            ];
-            if ($transferSteps && ! $isCncViewer) {
-                $taggedTransferSteps = array_map(fn (array $step) => [...$step, 'section' => 'transfer'], $transferSteps);
-                array_splice($steps, 1, 0, $taggedTransferSteps);
-            }
-            foreach ($steps as $index => &$step) {
-                $step['step_number'] = $index + 1;
-            }
-            unset($step);
-
-            if ($user?->isDealerPortalViewer()) {
-                $sourceStep = $this->withDealerTransfer([
-                    'title' => 'Registration Request Recorded', 'section' => 'vehicle', 'status' => 'completed',
-                    'date_time' => $importTime, 'actor' => $record->importedClosedBy?->name ?: 'LTO Staff',
-                    'role_label' => 'Imported Registration',
-                    'details' => 'This existing registration was imported and does not require a new RFP.',
-                ], $transferStep);
-                $sourceStep['transfer_history'] = $transferSteps;
-                $closed = $this->workflow->completedRegistrationUnits(LtoRecord::query())->whereKey($record->id)->exists();
-                $transmittalStep = [...$this->customerTransmittalStep(collect([$record]), $user, $record->cs_no), 'section' => 'transmittal'];
-                $receiptStep = [...$this->dealerReceiptStep(collect([$record]), $user), 'section' => 'transmittal', 'section_anchor' => '#dealer-receipt-documents'];
-                $steps = [$steps[0], $sourceStep, $steps[count($steps) - 1], [
-                    'title' => 'Registered', 'section' => 'vehicle', 'status' => $closed ? 'completed' : 'pending',
-                    'date_time' => $closed ? $importTime : null,
-                    'actor' => $record->importedClosedBy?->name ?: 'LTO Staff',
-                    'role_label' => 'LTO Registration',
-                    'details' => $closed ? 'LTO registration is complete.' : 'Awaiting all registration requirements.',
-                ], $transmittalStep, $receiptStep];
-                foreach ($steps as $index => &$step) {
-                    $step['step_number'] = $index + 1;
-                    $step['short_payments'] = [];
-                }
-                unset($step);
-            } else {
-                $transmittalStep = $this->customerTransmittalStep(collect([$record]), $user, $record->cs_no);
-                $transmittalStep['section'] = 'transmittal';
-                $transmittalStep['step_number'] = count($steps) + 1;
-                $transmittalStep['short_payments'] = [];
-                $steps[] = $transmittalStep;
-            }
-
-            return $this->applyLifecycleProgress($steps, false, $user);
+            return $this->buildImportedVehicleTimelineSteps($record, $user, $transferSteps, $transferStep, $isCncViewer);
         }
 
         // Step 1: Vehicle Encoded / Imported
         $createdTime = $record->created_at ? $record->created_at->timezone($tz) : null;
         $encodedStep = [
-            'title' => 'Vehicle Encoded / Imported',
+            'title' => 'Vehicle Uploaded',
             'section' => 'vehicle',
             'status' => 'completed',
             'date_time' => $createdTime ? $createdTime->format('M d, Y · g:i A') : null,
@@ -803,20 +791,216 @@ class RequestTimelineService
             ]),
         ];
 
-        // Primary Registration RFP for this vehicle
+        [
+            $registrationRfp,
+            $acceptedTransfer,
+            $processingArea,
+            $registrationProgress,
+            $isRegistrationSummary,
+            $rfpItem,
+            $progressItem,
+        ] = $this->resolveVehicleRegistrationProgress($record, $user, $isCncViewer);
+
+        $submissionStep = $this->buildVehicleSubmissionStep(
+            $record,
+            $registrationRfp,
+            $registrationProgress,
+            $rfpItem,
+            $processingArea,
+            $isRegistrationSummary
+        );
+
+        [$docStep, $awaitingShortPaymentGeneration] = $this->buildVehicleDocStep(
+            $record,
+            $registrationRfp,
+            $registrationProgress,
+            $rfpItem,
+            $progressItem,
+            $acceptedTransfer,
+            $processingArea,
+            $isRegistrationSummary,
+            $isCncViewer
+        );
+
+        $submissionStep = $this->appendVehicleShortPaymentChecklist(
+            $submissionStep,
+            $record,
+            $registrationRfp,
+            $isRegistrationSummary,
+            $awaitingShortPaymentGeneration,
+            $user
+        );
+
+        $baseSteps = $this->assembleVehicleBaseSteps(
+            $record,
+            $encodedStep,
+            $submissionStep,
+            $docStep,
+            $transferSteps,
+            $transferStep,
+            $acceptedTransfer,
+            $user,
+            $isCncViewer
+        );
+
+        $num = 1;
+        foreach ($baseSteps as &$bStep) {
+            $bStep['step_number'] = $num++;
+            $bStep['short_payments'] = [];
+        }
+        unset($bStep);
+
+        return $this->applyLifecycleProgress(array_values($baseSteps), false, $user);
+    }
+
+    private function buildImportedVehicleTimelineSteps(
+        LtoRecord $record,
+        ?User $user,
+        array $transferSteps,
+        ?array $transferStep,
+        bool $isCncViewer
+    ): array {
+        $tz = self::TIMEZONE;
+        $record->loadMissing(['importedClosedBy', 'importedRegistrationDocuments.uploadedBy']);
+        $importTime = $record->imported_closed_at?->timezone($tz)->format('M d, Y · g:i A');
+        $documents = $record->importedRegistrationDocuments->map(fn ($doc) => [
+            'type' => ImportedRegistrationDocument::TYPES[$doc->document_type] ?? $doc->document_type,
+            'cs_no' => $record->cs_no,
+            'name' => $doc->original_name,
+            'size' => number_format($doc->size / 1024, 1).' KB',
+            'date_time' => $doc->created_at?->timezone($tz)->format('M d, Y · g:i A'),
+            'uploader' => $doc->uploadedBy?->name ?: 'LTO Staff',
+        ])->all();
+
+        $isImportedDocsComplete = $isCncViewer
+            ? ($record->registrationDocumentsComplete() && $record->has_original_cr)
+            : $record->registrationRequirementsComplete();
+        $steps = [
+            ['step_number' => 1, 'title' => 'Imported as Registered', 'section' => 'vehicle', 'status' => 'completed',
+                'date_time' => $importTime, 'actor' => $record->importedClosedBy?->name ?: 'LTO Staff',
+                'role_label' => 'Source status: Registered',
+                'details' => 'An existing registration was imported with Registered status. This import does not create an RFP or require supervisor payment approval.',
+                'meta' => ['CS No.' => $record->cs_no, 'Branch' => $record->branch, 'Area' => $record->region], 'short_payments' => []],
+            ['step_number' => 2, 'title' => $isCncViewer ? 'OR & CR Availability' : 'Physical Plate, OR & CR Availability',
+                'section' => 'vehicle', 'section_anchor' => '#imported-registration-documents',
+                'status' => $isImportedDocsComplete ? 'completed' : 'current',
+                'date_time' => $importTime, 'actor' => $record->importedClosedBy?->name ?: 'LTO Staff',
+                'role_label' => 'Imported Registration Documents',
+                'details' => 'Both the Official Receipt and Certificate of Registration must be uploaded.',
+                'requirements' => $isCncViewer
+                    ? [
+                        'Official Receipt (Copy)' => $record->hasOfficialReceipt() ? 'Yes' : 'No',
+                        'Certificate of Registration (Copy)' => $record->hasCertificateOfRegistration() ? 'Yes' : 'No',
+                        'Certificate of Registration (Original)' => $record->has_original_cr ? 'Yes' : 'No',
+                    ]
+                    : [
+                        'Official Receipt (Copy)' => $record->hasOfficialReceipt() ? 'Yes' : 'No',
+                        'Certificate of Registration (Copy)' => $record->hasCertificateOfRegistration() ? 'Yes' : 'No',
+                        'Certificate of Registration (Original)' => $record->has_original_cr ? 'Yes' : 'No',
+                        'Physical Plate Available' => $record->has_physical_plate ? 'Yes' : 'No',
+                    ],
+                'requirement_dates' => [
+                    'Official Receipt (Copy)' => ($record->importedRegistrationDocuments->firstWhere('document_type', 'official_receipt')?->updated_at ?? $record->importedRegistrationDocuments->firstWhere('document_type', 'official_receipt')?->created_at)?->timezone($tz)->format('M d, Y · g:i A'),
+                    'Certificate of Registration (Copy)' => ($record->importedRegistrationDocuments->firstWhere('document_type', 'certificate_of_registration')?->updated_at ?? $record->importedRegistrationDocuments->firstWhere('document_type', 'certificate_of_registration')?->created_at)?->timezone($tz)->format('M d, Y · g:i A'),
+                    'Certificate of Registration (Original)' => $record->has_original_cr ? ($record->original_cr_confirmed_at ?? $record->updated_at)?->timezone($tz)->format('M d, Y · g:i A') : null,
+                    'Physical Plate Available' => $record->has_physical_plate ? ($record->plate_available_date ? Carbon::parse($record->plate_available_date, $tz)->format('M d, Y') : $record->updated_at?->timezone($tz)->format('M d, Y · g:i A')) : null,
+                ],
+                'sub_items' => $documents, 'short_payments' => []],
+        ];
+        if ($transferSteps && ! $isCncViewer) {
+            $taggedTransferSteps = array_map(fn (array $step) => [...$step, 'section' => 'transfer'], $transferSteps);
+            array_splice($steps, 1, 0, $taggedTransferSteps);
+        }
+        foreach ($steps as $index => &$step) {
+            $step['step_number'] = $index + 1;
+        }
+        unset($step);
+
+        if ($user?->isDealerPortalViewer()) {
+            $sourceStep = $this->withDealerTransfer([
+                'title' => 'Registration Request Recorded', 'section' => 'vehicle', 'status' => 'completed',
+                'date_time' => $importTime, 'actor' => $record->importedClosedBy?->name ?: 'LTO Staff',
+                'role_label' => 'Imported Registration',
+                'details' => 'This existing registration was imported and does not require a new RFP.',
+            ], $transferStep);
+            $sourceStep['transfer_history'] = $transferSteps;
+            $closed = $this->workflow->completedRegistrationUnits(LtoRecord::query())->whereKey($record->id)->exists();
+            $transmittalStep = [...$this->customerTransmittalStep(collect([$record]), $user, $record->cs_no), 'section' => 'transmittal'];
+            $receiptStep = [...$this->dealerReceiptStep(collect([$record]), $user), 'section' => 'transmittal', 'section_anchor' => '#dealer-receipt-documents'];
+            $steps = [$steps[0], $sourceStep, $steps[count($steps) - 1], [
+                'title' => 'Registered', 'section' => 'vehicle', 'status' => $closed ? 'completed' : 'pending',
+                'date_time' => $closed ? $importTime : null,
+                'actor' => $record->importedClosedBy?->name ?: 'LTO Staff',
+                'role_label' => 'LTO Registration',
+                'details' => $closed ? 'LTO registration is complete.' : 'Awaiting all registration requirements.',
+            ], $transmittalStep, $receiptStep];
+            foreach ($steps as $index => &$step) {
+                $step['step_number'] = $index + 1;
+                $step['short_payments'] = [];
+            }
+            unset($step);
+        } else {
+            $transmittalStep = $this->customerTransmittalStep(collect([$record]), $user, $record->cs_no);
+            $transmittalStep['section'] = 'transmittal';
+            $transmittalStep['step_number'] = count($steps) + 1;
+            $transmittalStep['short_payments'] = [];
+            $steps[] = $transmittalStep;
+        }
+
+        return $this->applyLifecycleProgress($steps, false, $user);
+    }
+
+    private function resolveVehicleRegistrationProgress(LtoRecord $record, ?User $user, bool $isCncViewer): array
+    {
         $registrationRfp = $record->paymentRequests->sortByDesc('id')->first(fn (PaymentRequest $request) => $request->request_type === LtoRequestWorkflow::REGISTRATION
             && ! in_array($request->status, ['Cancelled', 'Rejected'], true));
 
-        // Vehicle's specific item within that RFP
+        $acceptedTransfer = $record->latestAcceptedTransferRequest;
+        $processingArea = $acceptedTransfer ? RfpRates::canonicalArea($acceptedTransfer->to_area) : null;
+        $registrationProgress = $registrationRfp;
+        if (! $registrationProgress && $acceptedTransfer && $user) {
+            $canSeeReturnProgress = $acceptedTransfer->isReturnAccepted()
+                || ($acceptedTransfer->hasSignedReturnTransmittal()
+                    && $user->can('view-area-transfers')
+                    && ((($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess())
+                        || $user->canAccessArea((string) $acceptedTransfer->from_area)))
+                || ($isCncViewer && $this->workflow->visibleRecords($user)->whereKey($record->id)->exists());
+            if ($canSeeReturnProgress) {
+                $registrationProgress = $record->paymentRequests()
+                    ->where('payment_requests.request_type', LtoRequestWorkflow::REGISTRATION)
+                    ->whereIn(DB::raw('UPPER(TRIM(payment_requests.from_region))'), $this->workflow->areaAliases($processingArea))
+                    ->whereNotIn('payment_requests.status', ['Cancelled', 'Rejected'])
+                    ->with(['items' => fn ($items) => $items->where('lto_record_id', $record->id)
+                        ->with('registrationDocuments:id,payment_request_item_id,document_type,created_at')])
+                    ->latest('payment_requests.id')
+                    ->first();
+            }
+        }
+        $isRegistrationSummary = $registrationProgress !== null && $registrationRfp === null;
+
         $rfpItem = $registrationRfp
             ? $registrationRfp->items->firstWhere('lto_record_id', $record->id)
             : null;
+        $progressItem = $rfpItem ?? $registrationProgress?->items->firstWhere('lto_record_id', $record->id);
 
-        // Step: RFP Request Submission
+        return [$registrationRfp, $acceptedTransfer, $processingArea, $registrationProgress, $isRegistrationSummary, $rfpItem, $progressItem];
+    }
+
+    private function buildVehicleSubmissionStep(
+        LtoRecord $record,
+        ?PaymentRequest $registrationRfp,
+        ?PaymentRequest $registrationProgress,
+        mixed $rfpItem,
+        ?string $processingArea,
+        bool $isRegistrationSummary
+    ): array {
+        $tz = self::TIMEZONE;
+
         if ($registrationRfp) {
             $rfpCreatedTime = $registrationRfp->created_at ? $registrationRfp->created_at->timezone($tz) : null;
-            $submissionStep = [
-                'title' => 'Request Created (RFP Submitted)',
+
+            return [
+                'title' => 'Request for Payment',
                 'section' => 'request',
                 'status' => 'completed',
                 'date_time' => $rfpCreatedTime ? $rfpCreatedTime->format('M d, Y · g:i A') : null,
@@ -832,77 +1016,53 @@ class RequestTimelineService
                     'Total RFP Amount' => '₱'.number_format((float) $registrationRfp->total_amount, 2),
                 ]),
             ];
-        } else {
-            $submissionStep = [
-                'title' => 'Request Created (RFP Submitted)',
+        }
+
+        if ($isRegistrationSummary) {
+            return [
+                'title' => 'Registration Request Submitted in '.$processingArea,
                 'section' => 'request',
-                'status' => ($record->yana_status === 'For Request' || empty($record->yana_status)) ? 'current' : 'pending',
-                'date_time' => null,
-                'actor' => 'LTO Staff',
-                'role_label' => 'Awaiting RFP Request',
-                'details' => "Vehicle status: '{$record->yana_status}'. Awaiting inclusion in an LTO Registration Payment Request (RFP).",
-                'meta' => array_filter([
-                    'Status' => $record->yana_status,
-                    'Est. Total Fee' => '₱'.number_format((float) $record->total_fee, 2),
-                ]),
+                'status' => 'completed',
+                'date_time' => $registrationProgress->created_at?->timezone($tz)->format('M d, Y · g:i A'),
+                'actor' => $processingArea.' LTO',
+                'role_label' => 'Destination Registration Request',
+                'details' => 'The processing area submitted the registration request after accepting the transfer.',
             ];
         }
 
-        // Step: Payment Approval & Disbursement
-        $approvalDateTimeRaw = null;
-        if ($registrationRfp) {
-            $isApproved = $registrationRfp->approved_by !== null
-                || $registrationRfp->approved_date !== null
-                || in_array($registrationRfp->status, ['Approved', 'Paid', 'Released', 'Processing', 'To be verified', 'Closed', 'Completed', 'Registered', 'Finished'], true);
-            $isPaid = in_array($registrationRfp->status, ['Paid', 'Released', 'Processing', 'To be verified', 'Closed', 'Completed', 'Registered', 'Finished'], true);
+        return [
+            'title' => 'Request for Payment',
+            'section' => 'request',
+            'status' => ($record->yana_status === 'For Request' || empty($record->yana_status)) ? 'current' : 'pending',
+            'date_time' => null,
+            'actor' => 'LTO Staff',
+            'role_label' => 'Awaiting RFP Request',
+            'details' => "Vehicle status: '{$record->yana_status}'. Awaiting inclusion in an LTO Registration Payment Request (RFP).",
+            'meta' => array_filter([
+                'Status' => $record->yana_status,
+                'Est. Total Fee' => '₱'.number_format((float) $record->total_fee, 2),
+            ]),
+        ];
+    }
 
-            $approvalDateTime = null;
-            if ($isApproved) {
-                if ($registrationRfp->approved_date) {
-                    $approvalDateTimeRaw = Carbon::parse($registrationRfp->approved_date);
-                    $approvalDateTime = $approvalDateTimeRaw->format('M d, Y');
-                } elseif ($registrationRfp->updated_at) {
-                    $approvalDateTimeRaw = $registrationRfp->updated_at;
-                    $approvalDateTime = $registrationRfp->updated_at->timezone($tz)->format('M d, Y · g:i A');
-                }
-            }
-
-            $paymentStep = [
-                'title' => $isPaid ? 'Payment Approved & Paid' : 'Payment Approval',
-                'status' => $isPaid ? 'completed' : ($isApproved ? 'completed' : ($registrationRfp->status === PaymentRequest::STATUS_FOR_APPROVAL ? 'current' : 'pending')),
-                'date_time' => $approvalDateTime,
-                'actor' => $registrationRfp->approvedBy?->name ?: ($isApproved ? 'LTO Supervisor / Finance' : 'Awaiting Supervisor Review'),
-                'role_label' => $isPaid ? 'Payment Settled' : ($isApproved ? 'Approved by Supervisor' : 'Awaiting Approval'),
-                'details' => $isPaid
-                    ? "Payment settled and marked as Paid for {$registrationRfp->payment_mode} payment to {$registrationRfp->check_pay_to}."
-                    : ($isApproved
-                        ? "Approved for {$registrationRfp->payment_mode} payment to {$registrationRfp->check_pay_to}."
-                        : 'Awaiting LTO Supervisor review and payment authorization.'),
-                'meta' => array_filter([
-                    'Payment Mode' => $registrationRfp->payment_mode,
-                    'Payee' => $registrationRfp->check_pay_to,
-                ]),
-            ];
-        } else {
-            $paymentStep = [
-                'title' => 'Payment Approval & Settlement',
-                'status' => 'pending',
-                'date_time' => null,
-                'actor' => 'LTO Supervisor / Finance',
-                'role_label' => 'Upcoming Stage',
-                'details' => 'Payment authorization and release will follow after Payment Request (RFP) submission.',
-            ];
-        }
-
-        // Step: Submission of LTO OR & CR
+    private function buildVehicleDocStep(
+        LtoRecord $record,
+        ?PaymentRequest $registrationRfp,
+        ?PaymentRequest $registrationProgress,
+        mixed $rfpItem,
+        mixed $progressItem,
+        ?AreaTransferRequest $acceptedTransfer,
+        ?string $processingArea,
+        bool $isRegistrationSummary,
+        bool $isCncViewer
+    ): array {
+        $tz = self::TIMEZONE;
         $docsList = [];
-        $latestDocTime = null;
+        $docs = $progressItem?->registrationDocuments ?? collect();
+        $latestDocTime = $docs->max('created_at')?->timezone($tz);
         if ($rfpItem) {
             foreach ($rfpItem->registrationDocuments as $doc) {
                 $docTime = $doc->created_at?->timezone($tz);
-                if (! $latestDocTime || ($docTime && $docTime->gt($latestDocTime))) {
-                    $latestDocTime = $docTime;
-                }
                 $docsList[] = [
                     'type' => VehicleRegistrationDocument::TYPES[$doc->document_type] ?? $doc->document_type,
                     'name' => $doc->original_name,
@@ -913,100 +1073,69 @@ class RequestTimelineService
             }
         }
 
-        $isDocStepCompleted = $isCncViewer
-            ? $record->registrationDocumentsComplete() && $record->has_original_cr
-            : $record->registrationRequirementsComplete();
-        $isDocStepCurrent = ! $isDocStepCompleted && ($docsList || ($registrationRfp && in_array($registrationRfp->status, ['Approved', 'Processing', 'Paid', 'For Approval'], true)));
+        $documentsComplete = $progressItem?->registrationDocumentsComplete() ?? $record->registrationDocumentsComplete();
+        $awaitingShortPaymentGeneration = ($registrationProgress?->isExpectingShortPayment() ?? false)
+            || (strtoupper(trim((string) $record->status)) === 'FOR SHORT PAYMENT' && ! ($registrationProgress?->hasActiveOrSettledShortPayment() ?? false));
+        $isDocStepCompleted = $documentsComplete && $record->has_original_cr && ($isCncViewer || $record->has_physical_plate) && ! $awaitingShortPaymentGeneration;
+        $isDocStepCurrent = ! $isDocStepCompleted && ($docs->isNotEmpty()
+            || $awaitingShortPaymentGeneration
+            || ($registrationProgress && in_array($registrationProgress->status, ['Approved', 'Processing', 'Paid', 'For Approval'], true)));
 
-        $docStepStatus = 'pending';
-        if ($isDocStepCompleted) {
-            $docStepStatus = 'completed';
-        } elseif ($isDocStepCurrent) {
-            $docStepStatus = 'current';
-        }
+        $docStepStatus = $isDocStepCompleted ? 'completed' : ($isDocStepCurrent ? 'current' : 'pending');
 
         $docStep = [
-            'title' => $isCncViewer ? 'OR & CR Availability' : 'Physical Plate, OR & CR Availability',
+            'title' => 'LTO Documents Processing',
             'section' => 'request',
             'status' => $docStepStatus,
             'date_time' => $latestDocTime ? $latestDocTime->format('M d, Y · g:i A') : null,
-            'actor' => $docsList ? ($docsList[count($docsList) - 1]['uploader'] ?? 'LTO Staff') : 'LTO Staff',
-            'role_label' => count($docsList) > 0 ? count($docsList).' Document(s) Uploaded' : 'Staff Document Upload',
-            'details' => count($docsList) > 0
-                ? count($docsList)." official registration document(s) uploaded for CS #{$record->cs_no}."
+            'actor' => $docsList ? ($docsList[count($docsList) - 1]['uploader'] ?? 'LTO Staff') : ($isRegistrationSummary ? $processingArea.' LTO' : 'LTO Staff'),
+            'role_label' => $docs->isNotEmpty() ? $docs->count().' Document(s) Uploaded' : 'Staff Document Upload',
+            'details' => $docs->isNotEmpty()
+                ? $docs->count()." official registration document(s) uploaded for CS #{$record->cs_no}."
                 : 'Awaiting Official Receipt (OR) and Certificate of Registration (CR) upload by LTO Staff.',
             'sub_items' => $docsList,
-            'correction' => $rfpItem?->registration_correction_requested_at ? [
-                'requested_at' => $rfpItem->registration_correction_requested_at->timezone($tz)->format('M d, Y · g:i A'),
-                'notes' => $rfpItem->registration_review_notes,
-            ] : null,
             'requirements' => $isCncViewer
                 ? [
-                    'Official Receipt (OR)' => $rfpItem?->registrationDocuments->contains('document_type', 'official_receipt') ? 'Uploaded' : 'Missing',
-                    'Certificate of Registration (CR)' => $rfpItem?->registrationDocuments->contains('document_type', 'certificate_of_registration') ? 'Uploaded' : 'Missing',
-                    'Original CR Copy' => $record->has_original_cr ? 'Confirmed' : 'Pending',
+                    'Official Receipt (Copy)' => $docs->contains('document_type', 'official_receipt') ? 'Yes' : 'No',
+                    'Certificate of Registration (Copy)' => $docs->contains('document_type', 'certificate_of_registration') ? 'Yes' : 'No',
+                    'Certificate of Registration (Original)' => $record->has_original_cr ? 'Yes' : 'No',
                 ]
                 : [
-                    'Physical Plate Available' => $record->has_physical_plate ? 'Yes' : 'No',
-                    'Official Receipt (OR)' => $rfpItem?->registrationDocuments->contains('document_type', 'official_receipt') ? 'Uploaded' : 'Missing',
-                    'Certificate of Registration (CR)' => $rfpItem?->registrationDocuments->contains('document_type', 'certificate_of_registration') ? 'Uploaded' : 'Missing',
-                    'Original CR Copy' => $record->has_original_cr ? 'Confirmed' : 'Pending',
+                    'Official Receipt (Copy)' => $docs->contains('document_type', 'official_receipt') ? 'Yes' : 'No',
+                    'Certificate of Registration (Copy)' => $docs->contains('document_type', 'certificate_of_registration') ? 'Yes' : 'No',
+                    'Certificate of Registration (Original)' => $record->has_original_cr ? 'Yes' : 'No',
+                    'Physical Plate' => $record->has_physical_plate ? 'Yes' : 'No',
                 ],
+            'requirement_dates' => [
+                'Official Receipt (Copy)' => ($docs->firstWhere('document_type', 'official_receipt')?->updated_at ?? $docs->firstWhere('document_type', 'official_receipt')?->created_at)?->timezone($tz)->format('M d, Y · g:i A'),
+                'Certificate of Registration (Copy)' => ($docs->firstWhere('document_type', 'certificate_of_registration')?->updated_at ?? $docs->firstWhere('document_type', 'certificate_of_registration')?->created_at)?->timezone($tz)->format('M d, Y · g:i A'),
+                'Certificate of Registration (Original)' => $record->has_original_cr ? ($record->original_cr_confirmed_at ?? $record->updated_at)?->timezone($tz)->format('M d, Y · g:i A') : null,
+                'Physical Plate' => $record->has_physical_plate ? ($record->plate_available_date ? Carbon::parse($record->plate_available_date, $tz)->format('M d, Y') : ($rfpItem?->updated_at ?? $record->updated_at)?->timezone($tz)->format('M d, Y · g:i A')) : null,
+            ],
+            'transferred_registration' => $acceptedTransfer !== null,
         ];
 
-        // Step: Request Registered / final REGISTERED state
-        $isClosed = $isDocStepCompleted && ! ($registrationRfp?->hasUnpaidShortPayments() ?? false) && ($isCncViewer
+        $isClosed = $isDocStepCompleted && ! ($registrationProgress?->hasUnpaidShortPayments() ?? false) && ($isCncViewer
             || in_array(strtoupper(trim((string) $record->status)), ['CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'LTO PROCESSED'], true)
             || in_array(strtoupper(trim((string) $record->yana_status)), ['CLOSED', 'COMPLETED', 'REGISTERED'], true)
             || ($registrationRfp && in_array($registrationRfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true)));
-
-        $closeDateTime = ($registrationRfp?->finished_at ?? $registrationRfp?->closed_at ?? ($isClosed ? $record->updated_at : null))?->timezone($tz)->format('M d, Y · g:i A');
-
-        $closedStep = [
-            'title' => 'Registered',
-            'section' => 'request',
-            'status' => $isClosed ? 'completed' : 'pending',
-            'date_time' => $closeDateTime,
-            'actor' => ($registrationRfp?->finishedBy?->name ?: $registrationRfp?->closedBy?->name) ?: ($isClosed && $record->updater ? $record->updater->name : 'LTO Staff'),
-            'role_label' => 'Request Registered',
-            'details' => $isClosed
-                ? 'LTO vehicle registration finalized and officially registered.'
-                : (! $isCncViewer && $record->isPartiallyRegistered()
-                    ? 'OR & CR are uploaded. Confirm any remaining items to complete registration.'
-                    : 'On Going until OR & CR are uploaded. Any short payments must also be accomplished before completion.'),
-        ];
-
-        // Base vehicle steps map
-        $baseSteps = [
-            'encoded' => $encodedStep,
-        ];
-        if ($user?->isDealerPortalViewer()) {
-            $baseSteps['submission'] = $this->withDealerTransfer($submissionStep, $transferStep);
-            $baseSteps['submission']['transfer_history'] = $transferSteps;
-        } elseif (! $isCncViewer) {
-            $baseSteps = $this->appendTransferSteps($baseSteps, $transferSteps);
-        }
-        $baseSteps['docs'] = $docStep;
-        if (! $user?->isDealerPortalViewer()) {
-            $baseSteps['submission'] = $submissionStep;
-        }
-        $baseSteps['closed'] = $closedStep;
-        $baseSteps['transmittal'] = [...$this->customerTransmittalStep(collect([$record]), $user, $record->cs_no), 'section' => 'transmittal'];
-        if ($user?->isDealerPortalViewer()) {
-            $baseSteps['received'] = [...$this->dealerReceiptStep(collect([$record]), $user), 'section' => 'transmittal', 'section_anchor' => '#dealer-receipt-documents'];
+        if ($acceptedTransfer && $registrationProgress) {
+            $isClosed = $isDocStepCompleted
+                && $this->workflow->transmittalReadyUnits(LtoRecord::query())->whereKey($record->id)->exists();
         }
 
-        $num = 1;
-        foreach ($baseSteps as $key => &$bStep) {
-            $bStep['step_number'] = $num++;
-            $bStep['short_payments'] = [];
-        }
-        unset($bStep);
+        return [$docStep, $awaitingShortPaymentGeneration];
+    }
 
-        // Milestone reference timestamps for dynamic insertion
-        $closeDateTimeRaw = $registrationRfp?->finished_at ?? $registrationRfp?->closed_at ?? ($isClosed ? $record->updated_at : null);
-
-        // Check for short payment for this vehicle
+    private function appendVehicleShortPaymentChecklist(
+        array $submissionStep,
+        LtoRecord $record,
+        ?PaymentRequest $registrationRfp,
+        bool $isRegistrationSummary,
+        bool $awaitingShortPaymentGeneration,
+        ?User $user
+    ): array {
+        $tz = self::TIMEZONE;
         $hasShortPayment = (float) $record->short_payment_amount > 0
             || (! empty($record->short_payment_status) && strtoupper(trim((string) $record->short_payment_status)) !== 'NONE');
 
@@ -1019,159 +1148,277 @@ class RequestTimelineService
                 ->first();
         }
 
-        if ($hasShortPayment || $shortPaymentRfp) {
-            $spCreatedAt = $shortPaymentRfp?->created_at ?? $record->updated_at;
+        $spStatusRaw = strtoupper(trim((string) ($shortPaymentRfp?->status ?: $record->short_payment_status)));
+        $isSpFailed = in_array($spStatusRaw, ['CANCELLED', 'REJECTED'], true);
+        $isShortPaymentGenerated = ($shortPaymentRfp !== null && ! $isSpFailed)
+            || ($hasShortPayment && ! $isSpFailed && $spStatusRaw !== 'FOR SHORT PAYMENT' && ! $awaitingShortPaymentGeneration);
+        $showShortPaymentStep = $hasShortPayment || $shortPaymentRfp !== null || $awaitingShortPaymentGeneration;
 
-            $vAnchor = 'docs';
-            if ($closeDateTimeRaw && $spCreatedAt && $spCreatedAt->gte($closeDateTimeRaw)) {
-                $vAnchor = 'closed';
-            } elseif ($registrationRfp && in_array($registrationRfp->status, ['For Approval', 'Approved', 'Paid', 'Released', 'Processing', 'To be verified', 'Closed', 'Completed', 'Registered', 'Finished'], true)) {
-                $vAnchor = 'docs';
-            } elseif (isset($transferTime) && $transferTime && $spCreatedAt && $spCreatedAt->gte($transferTime)) {
-                $vAnchor = $user?->isDealerPortalViewer() ? 'submission' : 'transfer';
-            } else {
-                $vAnchor = 'submission';
-            }
+        $rfpChecklistItems = [
+            [
+                'label' => 'RFP Registration',
+                'completed' => $registrationRfp !== null || $isRegistrationSummary,
+                'completed_at' => $submissionStep['date_time'] ?? null,
+            ],
+        ];
+        if ($showShortPaymentStep) {
+            $rfpChecklistItems[] = [
+                'label' => 'RFP Short Payment',
+                'completed' => $isShortPaymentGenerated,
+                'completed_at' => $isShortPaymentGenerated
+                    ? ($shortPaymentRfp?->created_at ?? $record->updated_at)?->timezone($tz)->format('M d, Y · g:i A')
+                    : null,
+            ];
+        }
+        $submissionStep['checklist_items'] = $rfpChecklistItems;
 
-            $spStatusRaw = strtoupper(trim((string) ($shortPaymentRfp?->status ?: $record->short_payment_status)));
-            $isSpPaid = in_array($spStatusRaw, ['PAID', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'], true);
-            $isSpApproved = in_array($spStatusRaw, ['APPROVED', 'PAID', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'], true);
-            $isSpAwaitingApproval = in_array($spStatusRaw, ['FOR APPROVAL', 'FOR SHORT PAYMENT'], true);
-            $isSpFailed = in_array($spStatusRaw, ['CANCELLED', 'REJECTED'], true);
+        return $submissionStep;
+    }
 
-            $spAmount = (float) ($record->short_payment_amount > 0 ? $record->short_payment_amount : ($shortPaymentRfp?->total_amount ?? 0));
-            $parentStepNum = $baseSteps[$vAnchor]['step_number'];
-
-            $spApprovedDate = $isSpApproved ? ($shortPaymentRfp?->approved_date ? Carbon::parse($shortPaymentRfp->approved_date)->format('M d, Y') : $shortPaymentRfp?->updated_at?->timezone($tz)->format('M d, Y · g:i A')) : null;
-            $spPaidDate = $isSpPaid ? ($shortPaymentRfp?->updated_at ?? $record->updated_at)?->timezone($tz)->format('M d, Y · g:i A') : null;
-
-            $baseSteps[$vAnchor]['short_payments'][] = [
-                'series' => $shortPaymentRfp?->request_series_code ?? 'Short Payment',
-                'rfp_number' => $shortPaymentRfp?->rfp_number,
-                'amount' => '₱'.number_format($spAmount, 2),
-                'status' => $shortPaymentRfp?->status ?: $record->short_payment_status,
-                'is_paid' => $isSpPaid,
-                'steps' => [
+    private function assembleVehicleBaseSteps(
+        LtoRecord $record,
+        array $encodedStep,
+        array $submissionStep,
+        array $docStep,
+        array $transferSteps,
+        ?array $transferStep,
+        ?AreaTransferRequest $acceptedTransfer,
+        ?User $user,
+        bool $isCncViewer
+    ): array {
+        $tz = self::TIMEZONE;
+        $baseSteps = [
+            'encoded' => $encodedStep,
+        ];
+        if ($user?->isDealerPortalViewer()) {
+            $baseSteps['submission'] = $this->withDealerTransfer($submissionStep, $transferStep);
+            $baseSteps['submission']['transfer_history'] = $transferSteps;
+        } elseif (! $isCncViewer) {
+            $baseSteps = $this->appendTransferSteps($baseSteps, $transferSteps);
+        }
+        if (! $user?->isDealerPortalViewer()) {
+            $baseSteps['submission'] = $submissionStep;
+        }
+        $baseSteps['docs'] = $docStep;
+        if ($user?->isDealerPortalViewer()) {
+            $dealerTransmitted = $record->dealerReceiptComplete();
+            $dealerTransmittedAt = $dealerTransmitted
+                ? ($record->dealer_receipt_completed_at ?? $record->dealer_receipt_saved_at)?->timezone($tz)->format('M d, Y · g:i A')
+                : null;
+            $baseSteps['transmittal'] = [
+                'title' => 'Transmittal to Customer',
+                'section' => 'transmittal',
+                'section_anchor' => '#dealer-receipt-documents',
+                'status' => $dealerTransmitted ? 'completed' : 'pending',
+                'date_time' => $dealerTransmittedAt,
+                'actor' => 'Dealer',
+                'role_label' => $dealerTransmitted ? 'Completed' : 'Pending',
+                'details' => '',
+                'checklist_items' => [
                     [
-                        'step_number' => "{$parentStepNum}.1",
-                        'title' => 'Short Payment Request',
-                        'status' => 'completed',
-                        'date_time' => ($shortPaymentRfp?->created_at ?? $record->updated_at)?->timezone($tz)->format('M d, Y · g:i A'),
-                        'actor' => $shortPaymentRfp?->requestedBy?->name ?: 'LTO Staff',
-                        'role_label' => 'Initiated by Staff',
-                        'details' => 'Short payment of ₱'.number_format($spAmount, 2).' requested.',
-                        'meta' => array_filter([
-                            'Series' => $shortPaymentRfp?->request_series_code,
-                            'Short Payment Amount' => '₱'.number_format($spAmount, 2),
-                            'Status' => $shortPaymentRfp?->displayStatus() ?: ($spStatusRaw === 'PAID' ? 'Accomplished' : $record->short_payment_status),
-                        ]),
-                    ],
-                    [
-                        'step_number' => "{$parentStepNum}.2",
-                        'title' => 'Short Payment Accomplished',
-                        'status' => $isSpPaid ? 'completed' : 'current',
-                        'date_time' => $spPaidDate,
-                        'actor' => $isSpPaid ? ($shortPaymentRfp?->requestedBy?->name ?: 'LTO Staff') : 'LTO Staff',
-                        'role_label' => $isSpPaid ? 'Accomplished by Staff' : 'Awaiting Staff Confirmation',
-                        'details' => $isSpPaid
-                            ? 'Short payment of ₱'.number_format($spAmount, 2).' marked as Accomplished by LTO Staff.'
-                            : 'Awaiting LTO Staff to mark as Accomplished.',
+                        'label' => 'Transmittal to Customer',
+                        'completed' => $dealerTransmitted,
+                        'completed_at' => $dealerTransmittedAt,
                     ],
                 ],
             ];
+        } elseif ($acceptedTransfer && ($user?->isLtoUser() || $user?->isITAdmin())) {
+            $baseSteps += $this->transferredTransmittalSteps($record, $acceptedTransfer, $user);
+        } else {
+            $baseSteps['transmittal'] = [...$this->customerTransmittalStep(collect([$record]), $user, $record->cs_no), 'section' => 'transmittal'];
         }
 
-        $steps = array_values($baseSteps);
-
-        return $this->applyLifecycleProgress($steps, false, $user);
+        return $baseSteps;
     }
 
+    private function transferredTransmittalSteps(LtoRecord $record, AreaTransferRequest $transfer, ?User $user = null): array
+    {
+        $origin = RfpRates::canonicalArea($transfer->from_area);
+        $destination = RfpRates::canonicalArea($transfer->to_area);
+        $return = $transfer->resolvedReturnTransmittal();
+        $returned = $return?->isTransmitted() ?? false;
+        $accepted = $returned && $transfer->isReturnAccepted();
+
+        $steps = [
+            'transfer_return' => [
+                'title' => CustomerTransmittal::TYPES[CustomerTransmittal::TYPE_TRANSFERRED].' Back to '.$origin,
+                'section' => 'transfer',
+                'transmittal_form_id' => $return?->id,
+                'status' => $returned ? 'completed' : 'pending',
+                'date_time' => $return?->transmitted_at?->timezone(self::TIMEZONE)->format('M d, Y · g:i A'),
+                'actor' => $destination.' LTO',
+                'role_label' => $returned ? 'Signed Return Uploaded' : 'Return Documents to Origin',
+                'details' => 'The processing area returns the registration documents to the origin area.',
+            ],
+            'return_accepted' => [
+                'title' => 'Return Accepted in '.$origin,
+                'section' => 'transfer',
+                'status' => $accepted ? 'completed' : 'pending',
+                'date_time' => $accepted ? $transfer->return_accepted_at?->timezone(self::TIMEZONE)->format('M d, Y · g:i A') : null,
+                'actor' => $transfer->returnAcceptedBy?->name ?: ($origin.' LTO'),
+                'role_label' => $accepted ? 'Accepted in Area Transfers' : 'Awaiting Transmit in Area Transfers',
+                'details' => 'The origin area accepts the returned registration in Area Transfers and transmits to Dealer or CNC.',
+            ],
+        ];
+
+        if ($accepted) {
+            $steps['transmittal'] = [...$this->customerTransmittalStep(collect([$record]), $user, $record->cs_no), 'section' => 'transmittal'];
+        }
+
+        return $steps;
+    }
+
+    /** @param Collection<int, LtoRecord> $records */
     private function customerTransmittalStep(Collection $records, ?User $user = null, ?string $search = null, ?int $expectedCount = null): array
     {
+        /** @var Collection<int, LtoRecord> $records */
         $records = $records->filter()->unique('id')->values();
         $transmittalLabel = $user?->transmittalLabel() ?? 'Transmittal';
         $expectedCount ??= $records->count();
+        $transmittals = app(CustomerTransmittalWorkflow::class);
+        $forms = $this->loadTransmittalStepForms($records, $user, $transmittals);
+
+        if ($user?->isCNC()) {
+            return $this->buildCncTransmittalStep($records, $forms, $user, $transmittalLabel, $expectedCount);
+        }
+
+        return $this->buildStandardTransmittalStep($records, $forms, $user, $transmittals, $transmittalLabel, $search, $expectedCount);
+    }
+
+    /**
+     * @param  Collection<int, LtoRecord>  $records
+     * @return Collection<int, CustomerTransmittal>
+     */
+    private function loadTransmittalStepForms(Collection $records, ?User $user, CustomerTransmittalWorkflow $transmittals): Collection
+    {
         $formIds = $records->pluck('customer_transmittal_id')
             ->merge($records->pluck('or_cr_transmittal_id'))
             ->merge($records->pluck('physical_plate_transmittal_id'))
             ->merge($records->pluck('original_cr_transmittal_id'))
             ->filter()
             ->unique();
-        if ($formIds->isNotEmpty()) {
-            $records->each(fn (LtoRecord $record) => $record->loadMissing(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'bankTransmittalCompletedBy', 'dealerReceiptDocuments']));
-        } elseif ($user?->isCNC()) {
-            $records->each(fn (LtoRecord $record) => $record->loadMissing(['bankTransmittalCompletedBy']));
+
+        if ($records->isNotEmpty()) {
+            $eloquentRecords = new EloquentCollection($records->all());
+            if ($formIds->isNotEmpty()) {
+                $eloquentRecords->loadMissing(['customerTransmittal', 'orCrTransmittal', 'physicalPlateTransmittal', 'originalCrTransmittal', 'bankTransmittalCompletedBy', 'dealerReceiptDocuments']);
+            } elseif ($user?->isCNC()) {
+                $eloquentRecords->loadMissing(['bankTransmittalCompletedBy']);
+            }
         }
-        $transmittals = app(CustomerTransmittalWorkflow::class);
-        $canManage = $transmittals->canManage($user);
+
         $canView = $user?->can('view-customer-transmittals');
-        $forms = $canView && $formIds->isNotEmpty()
-            ? ($this->preloadedTransmittalForms !== null
-                ? $formIds->map(fn ($id) => $this->preloadedTransmittalForms->get($id))->filter()->sortBy('id')->values()
-                : $transmittals->visibleTransmittals($user)->whereKey($formIds)->with([
-                    'records.customerTransmittal', 'records.orCrTransmittal', 'records.physicalPlateTransmittal', 'records.originalCrTransmittal',
-                    'orCrRecords.customerTransmittal', 'orCrRecords.orCrTransmittal', 'orCrRecords.physicalPlateTransmittal', 'orCrRecords.originalCrTransmittal',
-                    'plateRecords.customerTransmittal', 'plateRecords.orCrTransmittal', 'plateRecords.physicalPlateTransmittal', 'plateRecords.originalCrTransmittal',
-                    'originalCrRecords.customerTransmittal', 'originalCrRecords.orCrTransmittal', 'originalCrRecords.physicalPlateTransmittal', 'originalCrRecords.originalCrTransmittal',
-                ])->orderBy('id')->get())
-            : collect();
-
-        if ($user?->isCNC()) {
-            $originalCrReady = $records->filter(fn (LtoRecord $record) => (bool) $record->has_original_cr);
-            $completed = $records->filter(fn (LtoRecord $record) => $record->hasBankTransmittalCompleted() || $record->hasCompletedTransmittal());
-            $complete = $expectedCount > 0 && $completed->count() === $expectedCount;
-            $lastCompleted = $completed
-                ->sortByDesc(fn (LtoRecord $record) => ($record->bank_transmittal_completed_at ?? $record->dealer_receipt_completed_at)?->getTimestamp() ?? 0)
-                ->first();
-            $lastCompletedAt = $lastCompleted?->bank_transmittal_completed_at ?? $lastCompleted?->dealer_receipt_completed_at;
-            $lastCompletedActor = $lastCompleted?->bank_transmittal_completed_at
-                ? ($lastCompleted->bankTransmittalCompletedBy?->name ?: 'CNC')
-                : ($lastCompleted?->dealerReceiptUpdatedBy?->name ?: 'Dealer');
-
-            return [
-                'title' => $transmittalLabel,
-                'transmittal_records' => $records,
-                'status' => $complete ? 'completed' : ($originalCrReady->isNotEmpty() ? 'current' : 'pending'),
-                'date_time' => $complete ? $lastCompletedAt?->timezone(self::TIMEZONE)->format('M d, Y · g:i A') : null,
-                'actor' => $complete ? $lastCompletedActor : 'CNC',
-                'role_label' => $complete
-                    ? 'Completed Transmittal'
-                    : ($records->contains(fn (LtoRecord $record) => $record->hasOriginalCrTransmittedToCnc() && ! $record->hasBankTransmittalCompleted())
-                        ? LtoRequestWorkflow::PENDING_TRANSMITTAL_CNC
-                        : ($originalCrReady->isNotEmpty() ? LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO : 'Awaiting Original CR Copy')),
-                'details' => '',
-                'meta' => [
-                    'Original CR Copy' => $originalCrReady->count().' / '.$expectedCount,
-                    'Completed Bank Transmittals' => $completed->count().' / '.$expectedCount,
-                ],
-                'customer_transmittal' => [
-                    'total' => $expectedCount,
-                    'transmitted' => $completed->count(),
-                    'awaiting_preparation' => max(0, $expectedCount - $originalCrReady->count()),
-                    'awaiting_scan' => max(0, $originalCrReady->count() - $completed->count()),
-                    'prepare_url' => null,
-                    'forms' => $forms->map(fn ($form) => [
-                        'id' => $form->id,
-                        'reference' => $form->reference(), 'header' => $form->header(),
-                        'phase' => $form->isOriginalCr() ? 'original_cr' : 'or_cr',
-                        'transmitted' => $form->isTransmitted(),
-                        'display_status' => $form->displayStatus($user),
-                        'partial' => false,
-                        'url' => route('customer-transmittals.show', $form),
-                        'scan_url' => $form->isTransmitted() ? route('customer-transmittals.preview', $form) : null,
-                        'print_url' => null,
-                        'upload_url' => null,
-                    ])->all(),
-                ],
-            ];
+        if (! $canView || $formIds->isEmpty()) {
+            return collect();
         }
 
-        $transmitted = $records->filter(fn (LtoRecord $record) => $record->hasPhysicalPlateTransmitted()
-            && (! $record->usesDocumentScopedTransmittal()
-                || (($record->hasDealerPlateOnlyReceipt() || $record->hasOrCrTransmittedToDealer())
-                    && ($record->hasOriginalCrTransmittedToDealer() || $record->hasOriginalCrTransmittedToCnc()))));
+        if ($this->preloadedTransmittalForms !== null) {
+            /** @var Collection<int, CustomerTransmittal> $preloaded */
+            $preloaded = $formIds
+                ->map(fn ($id) => $this->preloadedTransmittalForms->get($id))
+                ->filter()
+                ->sortBy('id')
+                ->values();
+
+            return $preloaded;
+        }
+
+        /** @var Collection<int, CustomerTransmittal> $forms */
+        $forms = $transmittals->visibleTransmittals($user)->whereKey($formIds)->with([
+            'records.customerTransmittal', 'records.orCrTransmittal', 'records.physicalPlateTransmittal', 'records.originalCrTransmittal',
+            'orCrRecords.customerTransmittal', 'orCrRecords.orCrTransmittal', 'orCrRecords.physicalPlateTransmittal', 'orCrRecords.originalCrTransmittal',
+            'plateRecords.customerTransmittal', 'plateRecords.orCrTransmittal', 'plateRecords.physicalPlateTransmittal', 'plateRecords.originalCrTransmittal',
+            'originalCrRecords.customerTransmittal', 'originalCrRecords.orCrTransmittal', 'originalCrRecords.physicalPlateTransmittal', 'originalCrRecords.originalCrTransmittal',
+        ])->orderBy('id')->get();
+
+        return $forms;
+    }
+
+    /**
+     * @param  Collection<int, LtoRecord>  $records
+     * @param  Collection<int, CustomerTransmittal>  $forms
+     */
+    private function buildCncTransmittalStep(
+        Collection $records,
+        Collection $forms,
+        User $user,
+        string $transmittalLabel,
+        int $expectedCount
+    ): array {
+        $originalCrReady = $records->filter(fn (LtoRecord $record) => (bool) $record->has_original_cr);
+        $completed = $records->filter(fn (LtoRecord $record) => $record->hasCompletedTransmittal($user));
+        $complete = $expectedCount > 0 && $completed->count() === $expectedCount;
+        $lastCompleted = $completed
+            ->sortByDesc(fn (LtoRecord $record) => ($record->bank_transmittal_completed_at ?? $record->dealer_receipt_completed_at)?->getTimestamp() ?? 0)
+            ->first();
+        $lastCompletedAt = $lastCompleted?->bank_transmittal_completed_at ?? $lastCompleted?->dealer_receipt_completed_at;
+        $lastCompletedActor = $lastCompleted?->bank_transmittal_completed_at
+            ? ($lastCompleted->bankTransmittalCompletedBy?->name ?: 'CNC')
+            : ($lastCompleted?->dealerReceiptUpdatedBy?->name ?: 'Dealer');
+
+        return [
+            'title' => $transmittalLabel,
+            'transmittal_records' => $records,
+            'status' => $complete ? 'completed' : ($originalCrReady->isNotEmpty() ? 'current' : 'pending'),
+            'date_time' => $complete ? $lastCompletedAt?->timezone(self::TIMEZONE)->format('M d, Y · g:i A') : null,
+            'actor' => $complete ? $lastCompletedActor : 'CNC',
+            'role_label' => $complete
+                ? 'Completed Transmittal'
+                : ($records->contains(fn (LtoRecord $record) => $record->hasOriginalCrTransmittedToCnc() && ! $record->hasBankTransmittalCompleted())
+                    ? LtoRequestWorkflow::PENDING_TRANSMITTAL_CNC
+                    : ($originalCrReady->isNotEmpty() ? LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO : 'Awaiting Original CR Copy')),
+            'details' => '',
+            'meta' => [
+                'Original CR Copy' => $originalCrReady->count().' / '.$expectedCount,
+                'Completed Bank/Company Transmittals' => $completed->count().' / '.$expectedCount,
+            ],
+            'customer_transmittal' => [
+                'total' => $expectedCount,
+                'transmitted' => $completed->count(),
+                'awaiting_preparation' => max(0, $expectedCount - $originalCrReady->count()),
+                'awaiting_scan' => max(0, $originalCrReady->count() - $completed->count()),
+                'prepare_url' => null,
+                'items' => [
+                    [
+                        'label' => 'Transmittal to C&C',
+                        'completed' => $complete,
+                        'completed_at' => $complete
+                            ? $lastCompletedAt?->timezone(self::TIMEZONE)->format('M d, Y · g:i A')
+                            : null,
+                    ],
+                ],
+                'forms' => $forms->map(fn (CustomerTransmittal $form) => [
+                    'id' => $form->id,
+                    'reference' => $form->reference(), 'header' => $form->header(),
+                    'phase' => $form->isOriginalCr() ? 'original_cr' : 'or_cr',
+                    'transmitted' => $form->isTransmitted(),
+                    'display_status' => $form->displayStatus($user),
+                    'partial' => false,
+                    'url' => \App\Support\UnifiedShowUrl::forTransmittal($form, $records->first(), $user),
+                    'scan_url' => $form->isTransmitted() ? route('customer-transmittals.preview', $form) : null,
+                    'print_url' => null,
+                    'upload_url' => null,
+                ])->all(),
+            ],
+        ];
+    }
+
+    /**
+     * @param  Collection<int, LtoRecord>  $records
+     * @param  Collection<int, CustomerTransmittal>  $forms
+     */
+    private function buildStandardTransmittalStep(
+        Collection $records,
+        Collection $forms,
+        ?User $user,
+        CustomerTransmittalWorkflow $transmittals,
+        string $transmittalLabel,
+        ?string $search,
+        int $expectedCount
+    ): array {
+        $canManage = $transmittals->canManage($user);
+        $transmitted = $records->filter(fn (LtoRecord $record) => $record->hasAllLtoDocumentsTransmitted());
         $destinationCompleted = $records->filter(fn (LtoRecord $record) => $record->hasCompletedTransmittal());
-        $step1Transmitted = $records->filter(fn (LtoRecord $record) => $record->customerTransmittal?->isTransmitted());
         $complete = $expectedCount > 0 && $transmitted->count() === $expectedCount;
         $destinationComplete = $expectedCount > 0 && $destinationCompleted->count() === $expectedCount;
         $last = $records
@@ -1194,12 +1441,6 @@ class RequestTimelineService
 
             return $record->customerTransmittal !== null;
         })->count();
-        $awaitingPlateStep2 = $records->contains(fn (LtoRecord $record) => $record->hasPartialStep1Transmittal() && ! ($record->physicalPlateTransmittal?->isTransmitted() ?? false));
-        $details = $complete
-            ? ''
-            : ($awaitingPlateStep2
-                ? ''
-                : '');
 
         $pendingStatuses = $records
             ->reject(fn (LtoRecord $record) => $record->hasCompletedTransmittal())
@@ -1210,6 +1451,52 @@ class RequestTimelineService
             default => LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO,
         };
 
+        $allLinkedForms = $records
+            ->flatMap(fn (LtoRecord $record) => [$record->customerTransmittal, $record->orCrTransmittal, $record->physicalPlateTransmittal, $record->originalCrTransmittal])
+            ->filter()
+            ->unique('id');
+        $dealerTransmittedAt = $allLinkedForms
+            ->filter(fn (CustomerTransmittal $form) => ! $form->isCncDestination() && ! $form->isTransferred() && $form->isTransmitted())
+            ->sortByDesc('transmitted_at')
+            ->first()?->transmitted_at?->timezone(self::TIMEZONE)->format('M d, Y · g:i A');
+        $cncTransmittedAt = $allLinkedForms
+            ->filter(fn (CustomerTransmittal $form) => $form->isCncDestination() && $form->isTransmitted())
+            ->sortByDesc('transmitted_at')
+            ->first()?->transmitted_at?->timezone(self::TIMEZONE)->format('M d, Y · g:i A');
+
+        $dealerComplete = $records->isNotEmpty() && $records->every(function (LtoRecord $record): bool {
+            if ($record->usesDocumentScopedTransmittal()) {
+                $needsDealerOriginalCr = (float) ($record->outstanding_balance ?? 0) <= 0;
+
+                return ($record->hasDealerPlateOnlyReceipt() || $record->hasOrCrTransmittedToDealer())
+                    && $record->hasPhysicalPlateTransmitted()
+                    && (! $needsDealerOriginalCr || $record->hasOriginalCrTransmittedToDealer());
+            }
+
+            if ($record->customerTransmittal?->isFinancing()) {
+                return false;
+            }
+
+            return ($record->customerTransmittal?->isTransmitted() ?? false) && $record->hasPhysicalPlateTransmitted();
+        });
+        $cncRecords = $records->filter(fn (LtoRecord $record) => (float) ($record->outstanding_balance ?? 0) > 0 || $record->cncSignedTransmittal() !== null || ($record->originalCrTransmittal?->isCncDestination() ?? false));
+        $cncComplete = $cncRecords->isNotEmpty() && $cncRecords->every(fn (LtoRecord $record) => $record->hasOriginalCrTransmittedToCnc());
+
+        $transmittalItems = [
+            [
+                'label' => 'Transmittal to Dealer',
+                'completed' => $dealerComplete,
+                'completed_at' => $dealerComplete ? $dealerTransmittedAt : null,
+            ],
+        ];
+        if ($cncRecords->isNotEmpty()) {
+            $transmittalItems[] = [
+                'label' => 'Transmittal to C&C',
+                'completed' => $cncComplete,
+                'completed_at' => $cncComplete ? $cncTransmittedAt : null,
+            ];
+        }
+
         return [
             'title' => $transmittalLabel,
             'transmittal_records' => $records,
@@ -1217,10 +1504,10 @@ class RequestTimelineService
             'date_time' => $complete ? $last?->transmitted_at?->timezone(self::TIMEZONE)->format('M d, Y · g:i A') : null,
             'actor' => 'LTO Staff',
             'role_label' => $destinationComplete ? 'Completed Transmittal' : $pendingRoleLabel,
-            'details' => $details,
+            'details' => '',
             'meta' => [
                 'Completed transmittals' => $destinationCompleted->count().' / '.$expectedCount,
-                'Signed transmittal' => $complete ? 'Uploaded' : ($step1Transmitted->isNotEmpty() ? 'Partial Uploaded' : 'Pending'),
+                'Signed transmittal' => $complete ? 'Yes' : 'No',
             ],
             'customer_transmittal' => [
                 'total' => $expectedCount,
@@ -1230,7 +1517,8 @@ class RequestTimelineService
                 'prepare_url' => $eligibleCount > 0 ? route('customer-transmittals.index', array_filter([
                     'transmittal_status' => 'for_transmittal', 'search' => $search,
                 ])) : null,
-                'forms' => $forms->map(fn ($form) => [
+                'items' => $transmittalItems,
+                'forms' => $forms->map(fn (CustomerTransmittal $form) => [
                     'id' => $form->id,
                     'reference' => $form->reference(), 'header' => $form->header(),
                     'phase' => match (true) {
@@ -1241,10 +1529,10 @@ class RequestTimelineService
                     'transmitted' => $form->isTransmitted(),
                     'display_status' => $form->displayStatus($user),
                     'partial' => $form->isPartial(),
-                    'url' => route('customer-transmittals.show', $form),
+                    'url' => \App\Support\UnifiedShowUrl::forTransmittal($form, $records->first(), $user),
                     'scan_url' => $form->isTransmitted() ? route('customer-transmittals.preview', $form) : null,
                     'print_url' => $canManage ? route('customer-transmittals.print', $form) : null,
-                    'upload_url' => $canManage && ! $form->isTransmitted() ? route('customer-transmittals.show', $form).'#signedTransmittal' : null,
+                    'upload_url' => $canManage && ! $form->isTransmitted() ? \App\Support\UnifiedShowUrl::forTransmittal($form, $records->first(), $user, hash: '#signedTransmittal') : null,
                 ])->all(),
             ],
         ];
@@ -1252,7 +1540,10 @@ class RequestTimelineService
 
     public function getCustomerTransmittalTimelineSteps(CustomerTransmittal $transmittal, ?User $user = null): array
     {
-        $user ??= auth()->user();
+        if ($user === null) {
+            $authUser = Auth::user();
+            $user = $authUser instanceof User ? $authUser : null;
+        }
         $transmittalLabel = $user?->transmittalLabel() ?? 'Transmittal';
         $transmittal->loadMissing([
             'preparedBy',
@@ -1324,7 +1615,7 @@ class RequestTimelineService
                 'details' => $readyDetails,
             ],
             [
-                'title' => 'Transmittal Form Prepared',
+                'title' => 'Transmittal Form Created',
                 'status' => 'completed',
                 'date_time' => $transmittal->created_at?->timezone($tz)->format('M d, Y · g:i A'),
                 'actor' => $transmittal->prepared_by_name ?: 'LTO Staff',
@@ -1353,9 +1644,10 @@ class RequestTimelineService
     private function dealerReceiptStep(Collection $records, User $user): array
     {
         $receipts = app(DealerReceiptWorkflow::class);
-        $visible = $this->workflow->visibleRecords($user)->whereKey($records->pluck('id'))
-            ->whereDoesntHave('paymentRequests', fn (Builder $requests) => $requests
-                ->whereNotIn('payment_requests.id', $this->workflow->visibleRequests($user)->select('payment_requests.id')))
+        /** @var Collection<int, LtoRecord> $visible */
+        $visibleQuery = $this->workflow->visibleRecords($user)->whereKey($records->pluck('id'));
+        $this->workflow->withoutInaccessiblePaymentRequests($visibleQuery, $user);
+        $visible = $visibleQuery
             ->with(['dealerReceiptUpdatedBy', 'customerTransmittal', 'physicalPlateTransmittal'])->get();
         $eligibleIds = $receipts->eligibleUnits(LtoRecord::query(), $user)
             ->whereKey($visible->pluck('id'))->pluck('lto_records.id');
@@ -1489,9 +1781,6 @@ class RequestTimelineService
             $total = $step['customer_transmittal']['total'];
             $platesAvailable = $records->every(fn (LtoRecord $record) => (bool) $record->has_physical_plate);
             $originalCopiesAvailable = $records->every(fn (LtoRecord $record) => (bool) $record->has_original_cr);
-            $steps[$index]['requirements'] = [
-                'Physical Plate Available' => $records->filter(fn (LtoRecord $record) => $record->has_physical_plate)->count().' / '.$total,
-            ];
             $documentsReady = $records->count() === $total
                 && $records->every(fn (LtoRecord $record) => $record->isReadyForTransmittal());
             foreach ($steps as $previousIndex => &$previous) {

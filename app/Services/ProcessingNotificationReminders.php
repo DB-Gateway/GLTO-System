@@ -68,7 +68,7 @@ class ProcessingNotificationReminders
         }
 
         $area = RfpRates::canonicalArea((string) $request->from_region);
-        $processor = fn (User $user) => $user->assignedArea() === $area;
+        $processor = fn (User $user) => $user->canAccessArea($area);
         $approval = fn (User $user) => ($user->isITAdmin() || $processor($user)) && $user->can('approve-payment-requests');
         $payment = fn (User $user) => ($user->isITAdmin() || $processor($user)) && $request->canBeMarkedPaidBy($user);
         $reference = $request->request_series_code ?: $request->rfp_number;
@@ -104,7 +104,7 @@ class ProcessingNotificationReminders
         $areas = $transmittal->linkedRecordsQuery()->pluck('region')->map(fn ($area) => RfpRates::canonicalArea((string) $area))->unique();
         foreach ($areas as $area) {
             $this->remind($transmittal, $today, $transmittal->updated_at, $area, $transmittal->reference(),
-                'Signed transmittal upload', fn (User $user) => $user->assignedArea() === $area && $user->can('finish-lto-requests'));
+                'Signed transmittal upload', fn (User $user) => $user->canAccessArea($area) && $user->can('finish-lto-requests'));
         }
     }
 

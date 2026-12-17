@@ -328,17 +328,22 @@
         onCommit: () => { savePreferences(); },
     });
 
-    function renderColumnOrder() {
+    function renderColumnOrder(skipDomIfDefault = false) {
+        const isDefault = columnOrder.every((field, index) => field === defaultOrder[index]);
+        if (!skipDomIfDefault || !isDefault) {
+            columnOrder.forEach(field => {
+                const { header, column, cells } = columnParts.get(field);
+                table.tHead.rows[0].append(header);
+                colgroup.append(column);
+                cells.forEach((cell, rowIndex) => { if (cell) rows[rowIndex].append(cell); });
+                if (field === 'cs_no' && documentsIndex >= 0) {
+                    header.after(headers[documentsIndex]);
+                    column.after(columns[documentsIndex]);
+                    cells.forEach((cell, rowIndex) => { if (cell && documentsCells[rowIndex]) cell.after(documentsCells[rowIndex]); });
+                }
+            });
+        }
         columnOrder.forEach((field, index) => {
-            const { header, column, cells } = columnParts.get(field);
-            table.tHead.rows[0].append(header);
-            colgroup.append(column);
-            cells.forEach((cell, rowIndex) => { if (cell) rows[rowIndex].append(cell); });
-            if (field === 'cs_no' && documentsIndex >= 0) {
-                header.after(headers[documentsIndex]);
-                column.after(columns[documentsIndex]);
-                cells.forEach((cell, rowIndex) => { if (cell && documentsCells[rowIndex]) cell.after(documentsCells[rowIndex]); });
-            }
             const handle = moveHandles.get(field);
             if (handle) handle.setAttribute('aria-label', `Move ${handle.dataset.columnLabel} column, position ${index + 1} of ${columnOrder.length}`);
         });
@@ -363,13 +368,13 @@
         refreshResetButton();
     }
 
-    function renderRowHeight(row) {
+    function renderRowHeight(row, skipResetRefresh = false) {
         const height = customRowHeights[row.dataset.recordId] ?? baseHeight;
         row.style.setProperty('--lto-row-height', `${height}px`);
         const handle = row.querySelector('[data-row-resizer]');
         handle?.setAttribute('aria-valuenow', String(height));
         handle?.setAttribute('aria-valuetext', `${height} pixels`);
-        refreshResetButton();
+        if (!skipResetRefresh) refreshResetButton();
     }
 
     const preferenceBody = () => {
@@ -567,7 +572,7 @@
                 : index + (event.key === 'ArrowRight' ? 1 : -1));
         });
     });
-    renderColumnOrder();
+    renderColumnOrder(true);
 
     headers.forEach((header, index) => {
         if (!header.dataset.sortField) return;
@@ -732,7 +737,8 @@
         widths.splice(0, widths.length, ...defaultWidths);
         tableResizer?.reset();
         renderWidths();
-        rows.forEach(renderRowHeight);
+        rows.forEach(row => renderRowHeight(row, true));
+        refreshResetButton();
         savePreferences();
     });
     retrySave?.addEventListener('click', () => { void flushSave(); });
@@ -740,11 +746,10 @@
         if (document.hidden) void flushSave();
     });
     window.addEventListener('pagehide', () => { void flushSave(); });
-    const help = document.querySelector('[data-column-resize-help]');
-    if (help) help.hidden = false;
     renderWidths();
     table.style.setProperty('--lto-row-height', `${baseHeight}px`);
-    rows.forEach(renderRowHeight);
+    rows.forEach(row => renderRowHeight(row, true));
+    refreshResetButton();
 })();
 
 // Apply the established LTO handles and saved-layout behavior to other data tables.
@@ -832,8 +837,47 @@
         let baseHeight = Number.isFinite(saved.row_height) ? clamp(saved.row_height, 30, 400) : defaultHeight;
         const rowHeights = Object.assign(Object.create(null), Object.fromEntries(Object.entries(saved.row_heights || {}).filter(([key, value]) => safeKey(key) && Number.isFinite(value)).map(([key, value]) => [key, clamp(value, 30, 400)])));
         const widths = Object.create(null), defaults = Object.create(null), customWidths = Object.create(null);
-        columns.forEach(column => {
-            defaults[column.key] = column.defaultWidth ?? (column.selection ? Math.ceil(column.header.getBoundingClientRect().width) || 54 : clamp(column.header.getBoundingClientRect().width || 160, column.minimum, 3000));
+        const autoWidth = table.dataset.tableAutoWidth === 'true';
+        const measuredAutoWidths = Object.create(null);
+        if (autoWidth) {
+            const prevLayout = table.style.tableLayout;
+            const prevWidth = table.style.width;
+            const prevMinWidth = table.style.minWidth;
+            table.style.tableLayout = 'auto';
+            table.style.width = 'max-content';
+            table.style.minWidth = '0';
+            const bodyRows = allRows(table).filter(row => row.cells.length === columns.length);
+            columns.forEach((column, index) => {
+                const headerRect = Math.ceil(column.header.getBoundingClientRect().width || 0);
+                // Reserve space for the reorder grip and resize handle added once .is-resizable is active.
+                const headerWithControls = headerRect > 0 ? headerRect + (column.pinned ? 18 : 42) : 0;
+                let maxCell = 0;
+                for (const row of bodyRows) {
+                    const cell = row.cells[index];
+                    if (!cell) continue;
+                    const rectW = Math.ceil(cell.getBoundingClientRect().width || 0);
+                    const scrollW = Math.ceil(cell.scrollWidth || 0);
+                    maxCell = Math.max(maxCell, rectW, scrollW);
+                }
+                const natural = Math.max(headerWithControls, maxCell);
+                if (natural > 0) {
+                    measuredAutoWidths[column.key] = clamp(natural + 8, column.minimum, 3000);
+                }
+            });
+            table.style.tableLayout = prevLayout;
+            table.style.width = prevWidth;
+            table.style.minWidth = prevMinWidth;
+        }
+        // Batch all header width measurements before mutating header DOM to avoid forced reflows.
+        const measuredHeaderWidths = columns.map(column => (
+            column.defaultWidth !== null || measuredAutoWidths[column.key] !== undefined
+                ? 0
+                : (column.header.getBoundingClientRect().width || 0)
+        ));
+        columns.forEach((column, idx) => {
+            defaults[column.key] = column.defaultWidth
+                ?? measuredAutoWidths[column.key]
+                ?? (column.selection ? Math.max(54, Math.ceil(measuredHeaderWidths[idx])) : clamp(measuredHeaderWidths[idx] || 160, column.minimum, 3000));
             const hasSaved = !column.selection && Number.isFinite(saved.column_widths?.[column.key]);
             if (hasSaved) customWidths[column.key] = clamp(saved.column_widths[column.key], column.minimum, 3000);
             widths[column.key] = hasSaved ? customWidths[column.key] : defaults[column.key];
@@ -1125,20 +1169,35 @@
             renderOrder();
         }
         if (fitWidth) {
+            let resizeRaf = 0;
+            const scheduleRenderWidths = () => {
+                if (resizeRaf) return;
+                const run = () => { resizeRaf = 0; if (table.isConnected) renderWidths(); };
+                if (typeof window.requestAnimationFrame === 'function') resizeRaf = window.requestAnimationFrame(run);
+                else run();
+            };
             if (typeof window.ResizeObserver === 'function') {
-                new window.ResizeObserver(() => { if (table.isConnected) renderWidths(); }).observe(scroller);
+                new window.ResizeObserver(scheduleRenderWidths).observe(scroller);
             } else {
-                window.addEventListener?.('resize', () => { if (table.isConnected) renderWidths(); });
+                window.addEventListener?.('resize', scheduleRenderWidths);
             }
         }
         reset.addEventListener('click', () => { order = [...defaultOrder]; baseHeight = defaultHeight; Object.keys(rowHeights).forEach(key => delete rowHeights[key]); Object.keys(customWidths).forEach(key => delete customWidths[key]); columns.forEach(column => { widths[column.key] = defaults[column.key]; }); tableResizer?.reset(); renderOrder(); refresh(); save(); });
         retry.addEventListener('click', () => { void flush(); });
         states.set(table, { refresh, flush }); refresh(); if (pendingLocal) showStatus('Could not save table settings.', true);
+        return true;
     }
     function refresh(root = document) {
-        if (root.matches?.('[data-table-key][data-resizable-columns]')) initialize(root);
-        root.querySelectorAll('[data-table-key][data-resizable-columns]').forEach(initialize);
-        for (const [table, state] of states) { if (table.isConnected) state.refresh(); else { void state.flush(); states.delete(table); } }
+        const justInitialized = new Set();
+        const tryInit = tbl => {
+            if (!states.has(tbl) && initialize(tbl)) justInitialized.add(tbl);
+        };
+        if (root.matches?.('[data-table-key][data-resizable-columns]')) tryInit(root);
+        root.querySelectorAll('[data-table-key][data-resizable-columns]').forEach(tryInit);
+        for (const [table, state] of states) {
+            if (!table.isConnected) { void state.flush(); states.delete(table); continue; }
+            if (!justInitialized.has(table)) state.refresh();
+        }
     }
     window.LTOTables = { refresh, flush: () => Promise.all([...states.values()].map(state => state.flush())) }; refresh();
     let scheduled = false;

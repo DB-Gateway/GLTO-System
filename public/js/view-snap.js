@@ -563,7 +563,11 @@
 
         const scheduleInitial = () => {
             bindExistingDetails();
-            setTimeout(runInitialSnap, 80);
+            if (typeof window.requestAnimationFrame === 'function') {
+                window.requestAnimationFrame(runInitialSnap);
+            } else {
+                setTimeout(runInitialSnap, 0);
+            }
         };
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', scheduleInitial, { once: true });

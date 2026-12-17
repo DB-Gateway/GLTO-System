@@ -80,7 +80,6 @@ class ShortPaymentParticularsTest extends TestCase
     public static function mismatchedUnitGroups(): array
     {
         return [
-            'different branch' => [['branch' => 'HONDA ALABANG']],
             'different brand' => [['brand' => 'MG']],
             'different area' => [['region' => 'CEBU']],
         ];
@@ -267,28 +266,27 @@ class ShortPaymentParticularsTest extends TestCase
         $this->assertCount(2, $short->fresh()->items);
     }
 
-    public function test_staff_confirms_short_payment_as_accomplished_in_its_view_and_parent_request(): void
+    public function test_short_payment_view_and_parent_request_state_rfp_short_payment_without_accomplished_button(): void
     {
         [$unit, , $registration] = $this->confirmedUnits();
         $short = PaymentRequest::create([
             'rfp_number' => 'STAFF-SHORT', 'request_type' => LtoRequestWorkflow::SHORT_PAYMENT,
-            'brand' => 'HONDA', 'from_region' => 'NCR', 'status' => 'Approved',
+            'brand' => 'HONDA', 'from_region' => 'NCR', 'status' => 'Paid',
             'source_rfp_id' => $registration->id, 'requested_by' => $this->staff->id, 'total_amount' => 125,
         ]);
         $short->items()->create(['lto_record_id' => $unit->id, 'short_type' => 'Fees & Penalties',
             'item_description' => 'Fees & Penalties', 'amount' => 125]);
-        $this->get(route('rfp.show', $short))->assertOk()->assertSee('Mark as Accomplished')
-            ->assertSee('Mark this short payment request as Accomplished?')->assertDontSee('Mark as paid');
-        $this->get(route('rfp.show', $registration))->assertOk()->assertSee('Mark Short Payment Accomplished');
-        $this->postJson(route('rfp.paid', $short))->assertOk()->assertJson([
-            'display_status' => 'Accomplished', 'message' => 'Payment Request STAFF-SHORT marked as Accomplished.',
-        ]);
-        $this->assertSame('Accomplished', $short->fresh()->displayStatus());
-        $this->assertStringContainsString('Marked as Accomplished by', $short->fresh()->notes);
-        $this->assertSame('Paid', $unit->fresh()->short_payment_status);
-        $this->get(route('rfp.show', $short))->assertOk()->assertSee('Accomplished')->assertDontSee('Mark as Accomplished');
-        $this->get(route('rfp.show', $registration))->assertOk()->assertSee('Accomplished')
-            ->assertDontSee('Mark Short Payment Accomplished');
+        $this->get(route('rfp.show', $short))->assertOk()
+            ->assertSee('This request has an RFP Short Payment')
+            ->assertDontSee('Mark as Accomplished')
+            ->assertDontSee('Mark this short payment request as Accomplished?')
+            ->assertDontSee('Mark as paid');
+        $this->get(route('rfp.show', $registration))->assertOk()
+            ->assertSee('This request has an RFP Short Payment')
+            ->assertDontSee('Mark Short Payment Accomplished')
+            ->assertDontSee('awaiting accomplishment');
+        $this->postJson(route('rfp.paid', $short))->assertStatus(422);
+        $this->assertSame('RFP Short Payment', $short->fresh()->displayStatus());
     }
 
     public function test_short_payment_view_locks_rfp_fields_and_selected_unit_and_shows_mvuc_and_penalty_fees_options(): void

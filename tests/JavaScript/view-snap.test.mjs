@@ -8,7 +8,6 @@ const viewSnapScript = readFileSync(new URL('../../public/js/view-snap.js', impo
 const rfpPreviewModeScript = readFileSync(new URL('../../public/js/rfp-preview-mode.js', import.meta.url), 'utf8');
 const rfpTimelineScript = readFileSync(new URL('../../public/js/rfp-timeline.js', import.meta.url), 'utf8');
 const rfpRegistrationEditScript = readFileSync(new URL('../../public/js/rfp-registration-edit.js', import.meta.url), 'utf8');
-const transmittalStagesScript = readFileSync(new URL('../../public/js/transmittal-stages.js', import.meta.url), 'utf8');
 const dealerReceiptScript = readFileSync(new URL('../../public/js/dealer-receipt-documents.js', import.meta.url), 'utf8');
 const ltoComposerScript = readFileSync(new URL('../../public/js/lto-request-composer.js', import.meta.url), 'utf8');
 const unifiedProcessingScript = readFileSync(new URL('../../public/js/unified-processing.js', import.meta.url), 'utf8');
@@ -330,22 +329,6 @@ test('rfp-registration-edit snaps to vehicle card when locking or unlocking in p
     env.window.GLSRfpRegistrationEdit.lock(form);
     assert.equal(article.classList.contains('gls-snap-highlight'), true);
     assert.equal(article.classList.contains('is-highlighted'), true);
-});
-
-test('transmittal-stages snaps to locked stage button when clicked', () => {
-    const alerts = [];
-    const env = createEnv(`<html><body>
-        <div data-transmittal-stages>
-            <button id="lockedStage" type="button" data-transmittal-step-message="Complete Step 1 first.">Step 2</button>
-        </div>
-    </body></html>`, { pathname: '/lto/5' });
-    env.window.GLSDialog = { alert(msg) { alerts.push(msg); } };
-    vm.runInNewContext(transmittalStagesScript, env.context);
-
-    const btn = env.document.getElementById('lockedStage');
-    btn.click();
-    assert.equal(alerts.length, 1);
-    assert.equal(btn.classList.contains('gls-snap-highlight'), true);
 });
 
 test('dealer-receipt-documents snaps to unlocked Step 2 and skipped Step 3 on save', () => {

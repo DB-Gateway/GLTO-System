@@ -55,43 +55,6 @@
                 @include('components.transfer-timeline-details', ['step' => $step])
                 @include('components.dealer-receipt-confirmation', ['step' => $step, 'receiptContext' => 'timeline'])
 
-                {{-- Sub-items: Uploaded OR/CR Documents with their timestamps --}}
-                @if(!empty($step['sub_items']) && count($step['sub_items']) > 0)
-                    <div class="step-subitems-wrap" style="margin-top: 12px; border-top: 1px dashed #e2e8f0; padding-top: 10px;">
-                        <div style="font-size: 11px; font-weight: 700; color: #475569; margin-bottom: 6px;">
-                            Uploaded Verification Documents ({{ count($step['sub_items']) }})
-                        </div>
-                        <div style="display: grid; gap: 6px;">
-                            @foreach($step['sub_items'] as $doc)
-                                <div class="step-doc-item">
-                                    <div>
-                                        <strong>{{ $doc['type'] }}</strong>
-                                        <span style="color:#64748b; font-size:11px;"> · CS: {{ $doc['cs_no'] }}</span>
-                                        <div style="font-family:monospace; font-size:10.5px; color:#475569; margin-top:2px;">
-                                            {{ $doc['name'] }} ({{ $doc['size'] }})
-                                        </div>
-                                    </div>
-                                    <div style="text-align: right;">
-                                        <div class="step-datetime completed" style="font-size: 10.5px; padding: 2px 6px;">
-                                            <svg width="11" height="11" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                                            <span>{{ $doc['date_time'] }}</span>
-                                        </div>
-                                        <div style="font-size: 10px; color: #64748b; margin-top: 2px;">by {{ $doc['uploader'] }}</div>
-                                    </div>
-                                </div>
-                            @endforeach
-                        </div>
-                    </div>
-                @endif
-
-                {{-- Supervisor Correction Notes Alert --}}
-                @if(!empty($step['correction']))
-                    <div class="rfp-registration-feedback" style="margin: 10px 0 0 0;">
-                        <strong>Correction Required · {{ $step['correction']['requested_at'] }}</strong>
-                        <p>{{ $step['correction']['notes'] }}</p>
-                    </div>
-                @endif
-
                 {{-- Short Payment Sub-steps Dropdown --}}
                 @include('rfp._timeline-short-payments', ['shortPayments' => $step['short_payments'] ?? []])
             </div>

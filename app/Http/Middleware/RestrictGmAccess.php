@@ -65,7 +65,7 @@ class RestrictGmAccess
         ];
 
         if ($request->isMethod('GET') || $request->isMethod('HEAD')) {
-            abort_unless($request->routeIs(...$viewRoutes), 403, 'Central Admin accounts can view brand records and requests only.');
+            abort_unless($request->routeIs(...$viewRoutes), 403, 'Central Admin can view records and requests only.');
 
             return $next($request);
         }

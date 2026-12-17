@@ -6,14 +6,54 @@ use App\Models\AreaTransferRequest;
 use App\Models\LtoRecord;
 use App\Models\PaymentRequest;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class RfpSeries
 {
+    public const TRANSACTION_ATTEMPTS = 5;
+
     public static function date(?string $date = null): CarbonImmutable
     {
         return $date ? CarbonImmutable::parse($date, 'Asia/Manila') : CarbonImmutable::now('Asia/Manila');
+    }
+
+    /** Canonical comparison key used for both lookups and DB UNIQUE indexing. */
+    public static function canonicalCode(?string $code): ?string
+    {
+        $stripped = strtoupper(preg_replace('/\s+/', '', trim((string) ($code ?? ''))) ?? '');
+        $canonical = preg_replace('/^RSC-/i', '', $stripped) ?? $stripped;
+
+        return $canonical === '' ? null : substr($canonical, 0, 120);
+    }
+
+    public static function scopeKey(string $brand, string $area, ?string $date = null): string
+    {
+        $day = self::date($date);
+
+        return 'series:'.strtoupper(RfpRates::brandCode($brand)).':'.RfpRates::areaCode($area).':'.$day->format('Y-m');
+    }
+
+    /** Acquire a row-level lock on the series scope without incrementing its counter. */
+    public static function lockScope(string $brand, string $area, ?string $date = null): void
+    {
+        $scope = self::scopeKey($brand, $area, $date);
+        DB::table('payment_request_sequences')->insertOrIgnore(['scope' => $scope, 'value' => 0]);
+        DB::table('payment_request_sequences')->where('scope', $scope)->lockForUpdate()->first();
+    }
+
+    /** Return whether a QueryException represents a duplicate/unique constraint collision. */
+    public static function isDuplicateKeyException(QueryException $exception): bool
+    {
+        $sqlState = (string) ($exception->errorInfo[0] ?? $exception->getCode());
+        $driverCode = (int) ($exception->errorInfo[1] ?? 0);
+        if ($sqlState === '23000' && in_array($driverCode, [1062, 19, 1555, 2067], true)) {
+            return true;
+        }
+        $msg = strtolower($exception->getMessage());
+
+        return str_contains($msg, 'duplicate entry') || str_contains($msg, 'unique constraint failed');
     }
 
     public static function code(string $brand, string $area, ?string $date = null, bool $reserve = false): string
@@ -23,17 +63,8 @@ class RfpSeries
         $areaCode = RfpRates::areaCode($area);
         $prefix = "$brandCode $areaCode {$day->format('m')} ";
         $suffix = ' '.$day->format('y');
-        $scope = 'series:'.strtoupper($brandCode).":$areaCode:".$day->format('Y-m');
-        $initial = 0;
-        $matchPattern = '%'.$areaCode.$day->format('m').'%'.$day->format('y');
-        $existingCodes = PaymentRequest::whereRaw(self::comparisonSql().' LIKE ?', [$matchPattern])->pluck('request_series_code')
-            ->concat(LtoRecord::whereRaw(self::comparisonSql().' LIKE ?', [$matchPattern])->pluck('request_series_code'))
-            ->concat(AreaTransferRequest::whereRaw(self::comparisonSql().' LIKE ?', [$matchPattern])->where('status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)->pluck('request_series_code'));
-        foreach ($existingCodes as $existing) {
-            if (preg_match('/^(?:RSC-)?'.preg_quote($prefix, '/').'(\d+)'.preg_quote($suffix, '/').'$/i', self::normalizeCode($existing), $match)) {
-                $initial = max($initial, (int) $match[1]);
-            }
-        }
+        $scope = self::scopeKey($brand, $area, $date);
+        $initial = self::highestExistingSequence($prefix, $suffix, $areaCode, $day);
 
         $next = self::next($scope, $initial, $reserve);
 
@@ -66,17 +97,16 @@ class RfpSeries
         return $prefix.str_pad($sequence, 3, '0', STR_PAD_LEFT).$suffix;
     }
 
-    /** Claim a custom or automatic code while serializing writes in its series scope. */
+    /** Claim a custom or automatic code while serializing concurrent writers on its scope row. */
     public static function reserveCode(?string $requestedCode, string $brand, string $area, string $date): string
     {
         $code = trim((string) $requestedCode) !== '' ? self::validateCode($requestedCode, $brand, $area, $date) : null;
-        $day = self::date($date);
-        $scope = 'series:'.strtoupper(RfpRates::brandCode($brand)).':'.RfpRates::areaCode($area).':'.$day->format('Y-m');
+        $scope = self::scopeKey($brand, $area, $date);
 
         return DB::transaction(function () use ($code, $brand, $area, $date, $scope) {
             DB::table('payment_request_sequences')->insertOrIgnore(['scope' => $scope, 'value' => 0]);
             $sequence = DB::table('payment_request_sequences')->where('scope', $scope)->lockForUpdate()->first();
-            $candidate = $code ?? self::code($brand, $area, $date);
+            $candidate = $code ?? self::code($brand, $area, $date, reserve: false);
 
             while (self::exists($candidate)) {
                 if ($code === null) {
@@ -97,7 +127,7 @@ class RfpSeries
             ]);
 
             return $candidate;
-        });
+        }, self::TRANSACTION_ATTEMPTS);
     }
 
     public static function exists(string $code, ?int $excludeVehicleId = null, ?int $excludeRfpId = null, ?int $excludeTransferId = null): bool
@@ -107,12 +137,11 @@ class RfpSeries
 
     public static function findDuplicate(string $code, ?int $excludeVehicleId = null, ?int $excludeRfpId = null, ?int $excludeTransferId = null): ?array
     {
-        $normalizedCode = strtoupper(preg_replace('/\s+/', '', $code));
-        if ($normalizedCode === '') {
+        $canonicalCode = self::canonicalCode($code);
+        if ($canonicalCode === null) {
             return null;
         }
 
-        $canonicalCode = preg_replace('/^RSC-/', '', $normalizedCode);
         $comparisonKeys = [$canonicalCode, 'RSC-'.$canonicalCode];
         $vehicle = LtoRecord::whereIn(DB::raw(self::comparisonSql()), $comparisonKeys)
             ->when($excludeVehicleId, fn ($q) => $q->where('id', '!=', $excludeVehicleId))
@@ -130,7 +159,11 @@ class RfpSeries
             ];
         }
 
-        $rfp = PaymentRequest::whereIn(DB::raw(self::comparisonSql()), $comparisonKeys)
+        $rfp = PaymentRequest::query()
+            ->where(function ($q) use ($canonicalCode, $comparisonKeys) {
+                $q->where('request_series_code_canonical', $canonicalCode)
+                    ->orWhereIn(DB::raw(self::comparisonSql()), $comparisonKeys);
+            })
             ->when($excludeRfpId, fn ($q) => $q->where('id', '!=', $excludeRfpId))
             ->first(['id', 'rfp_number', 'from_region', 'brand']);
 
@@ -177,28 +210,7 @@ class RfpSeries
             return $candidate;
         }
 
-        $maxSeq = 0;
-        $existingCodes = PaymentRequest::where('request_series_code', 'like', "% $areaCode {$day->format('m')} %{$suffix}")
-            ->when($excludeRfpId, fn ($q) => $q->where('id', '!=', $excludeRfpId))
-            ->pluck('request_series_code')
-            ->concat(
-                LtoRecord::where('request_series_code', 'like', "% $areaCode {$day->format('m')} %{$suffix}")
-                    ->when($excludeVehicleId, fn ($q) => $q->where('id', '!=', $excludeVehicleId))
-                    ->pluck('request_series_code')
-            )
-            ->concat(
-                AreaTransferRequest::where('request_series_code', 'like', "% $areaCode {$day->format('m')} %{$suffix}")
-                    ->where('status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
-                    ->when($excludeTransferId, fn ($q) => $q->where('id', '!=', $excludeTransferId))
-                    ->pluck('request_series_code')
-            );
-
-        foreach ($existingCodes as $existing) {
-            if (preg_match('/^(?:RSC-)?'.preg_quote($prefix, '/').'(\d+)'.preg_quote($suffix, '/').'$/i', (string) $existing, $match)) {
-                $maxSeq = max($maxSeq, (int) $match[1]);
-            }
-        }
-
+        $maxSeq = self::highestExistingSequence($prefix, $suffix, $areaCode, $day, $excludeVehicleId, $excludeRfpId, $excludeTransferId);
         $seq = $maxSeq + 1;
         do {
             $candidate = $prefix.str_pad((string) $seq, 3, '0', STR_PAD_LEFT).$suffix;
@@ -208,30 +220,99 @@ class RfpSeries
         return $candidate;
     }
 
+    /** Generate (and optionally reserve under lock) a unique monthly RFP number. */
     public static function number(?string $date = null, bool $reserve = true): string
     {
         $day = self::date($date);
         $prefix = 'RFP-'.$day->format('Y-m').'-';
+        $scope = 'number:'.$day->format('Y-m');
+
+        if (! $reserve) {
+            $initial = self::highestExistingRfpNumber($prefix);
+            $seq = max((int) DB::table('payment_request_sequences')->where('scope', $scope)->value('value'), $initial) + 1;
+
+            return $prefix.str_pad((string) $seq, 4, '0', STR_PAD_LEFT);
+        }
+
+        return DB::transaction(function () use ($prefix, $scope) {
+            DB::table('payment_request_sequences')->insertOrIgnore(['scope' => $scope, 'value' => 0]);
+            $sequence = DB::table('payment_request_sequences')->where('scope', $scope)->lockForUpdate()->first();
+            $initial = self::highestExistingRfpNumber($prefix);
+            $next = max((int) $sequence->value, $initial) + 1;
+            $candidate = $prefix.str_pad((string) $next, 4, '0', STR_PAD_LEFT);
+
+            while (PaymentRequest::where('rfp_number', $candidate)->exists()) {
+                $next++;
+                $candidate = $prefix.str_pad((string) $next, 4, '0', STR_PAD_LEFT);
+            }
+
+            DB::table('payment_request_sequences')->where('scope', $scope)->update(['value' => $next]);
+
+            return $candidate;
+        }, self::TRANSACTION_ATTEMPTS);
+    }
+
+    private static function highestExistingRfpNumber(string $prefix): int
+    {
         $initial = 0;
         foreach (PaymentRequest::where('rfp_number', 'like', $prefix.'%')->pluck('rfp_number') as $existing) {
-            if (preg_match('/-(\d+)$/', $existing, $match)) {
+            if (preg_match('/-(\d+)$/', (string) $existing, $match)) {
                 $initial = max($initial, (int) $match[1]);
             }
         }
 
-        return $prefix.str_pad((string) self::next('number:'.$day->format('Y-m'), $initial, $reserve), 4, '0', STR_PAD_LEFT);
+        return $initial;
+    }
+
+    private static function highestExistingSequence(
+        string $prefix,
+        string $suffix,
+        string $areaCode,
+        CarbonImmutable $day,
+        ?int $excludeVehicleId = null,
+        ?int $excludeRfpId = null,
+        ?int $excludeTransferId = null,
+    ): int {
+        $initial = 0;
+        $matchPattern = '%'.$areaCode.$day->format('m').'%'.$day->format('y');
+        $existingCodes = PaymentRequest::whereRaw(self::comparisonSql().' LIKE ?', [$matchPattern])
+            ->when($excludeRfpId, fn ($q) => $q->where('id', '!=', $excludeRfpId))
+            ->pluck('request_series_code')
+            ->concat(
+                LtoRecord::whereRaw(self::comparisonSql().' LIKE ?', [$matchPattern])
+                    ->when($excludeVehicleId, fn ($q) => $q->where('id', '!=', $excludeVehicleId))
+                    ->pluck('request_series_code')
+            )
+            ->concat(
+                AreaTransferRequest::whereRaw(self::comparisonSql().' LIKE ?', [$matchPattern])
+                    ->where('status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
+                    ->when($excludeTransferId, fn ($q) => $q->where('id', '!=', $excludeTransferId))
+                    ->pluck('request_series_code')
+            );
+        foreach ($existingCodes as $existing) {
+            if (preg_match('/^(?:RSC-)?'.preg_quote($prefix, '/').'(\d+)'.preg_quote($suffix, '/').'$/i', self::normalizeCode((string) $existing), $match)) {
+                $initial = max($initial, (int) $match[1]);
+            }
+        }
+
+        return $initial;
     }
 
     private static function normalizeCode(string $code): string
     {
-        return trim(preg_replace('/\s+/', ' ', $code));
+        return trim(preg_replace('/\s+/', ' ', $code) ?? '');
     }
 
-    /** SQLite and MySQL both support these character and string functions. */
+    /** SQLite and MySQL/MariaDB safe UTF-8 whitespace-stripping uppercase expression. */
     private static function comparisonSql(): string
     {
+        $driver = DB::getDriverName();
+        $isMySql = in_array($driver, ['mysql', 'mariadb'], true);
         $expression = 'request_series_code';
-        foreach (["' '", 'CHAR(9)', 'CHAR(10)', 'CHAR(11)', 'CHAR(12)', 'CHAR(13)'] as $whitespace) {
+        $chars = $isMySql
+            ? ["' '", 'CHAR(9 USING utf8mb4)', 'CHAR(10 USING utf8mb4)', 'CHAR(11 USING utf8mb4)', 'CHAR(12 USING utf8mb4)', 'CHAR(13 USING utf8mb4)']
+            : ["' '", 'CHAR(9)', 'CHAR(10)', 'CHAR(11)', 'CHAR(12)', 'CHAR(13)'];
+        foreach ($chars as $whitespace) {
             $expression = "REPLACE($expression, $whitespace, '')";
         }
 
@@ -251,6 +332,6 @@ class RfpSeries
             DB::table('payment_request_sequences')->where('scope', $scope)->update(['value' => $next]);
 
             return $next;
-        });
+        }, self::TRANSACTION_ATTEMPTS);
     }
 }

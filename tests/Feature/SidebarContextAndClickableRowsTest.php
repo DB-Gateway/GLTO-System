@@ -120,7 +120,7 @@ class SidebarContextAndClickableRowsTest extends TestCase
         $ltoAdmin = User::factory()->create(['role' => User::ROLE_LTO_ADMIN, 'status' => 'active']);
         $itAdmin = User::factory()->create(['role' => User::ROLE_IT_ADMIN, 'status' => 'active']);
         $dealer = User::factory()->create(['role' => User::ROLE_DEALERS, 'status' => 'active', 'region' => 'NCR', 'branch' => 'HONDA MAKATI']);
-        $centralAdmin = User::factory()->create(['role' => User::ROLE_CENTRAL_ADMIN, 'status' => 'active', 'brand' => 'HONDA']);
+        $centralAdmin = User::factory()->create(['role' => User::ROLE_CENTRAL_ADMIN, 'status' => 'active', 'region' => 'NCR', 'brand' => 'HONDA', 'branch' => 'HONDA MAKATI']);
         $cnc = User::factory()->create(['role' => User::ROLE_CNC, 'status' => 'active', 'region' => User::CNC_LUZON]);
 
         [$cashRecord] = $this->createRegisteredVehicle($staff, ['cs_no' => 'TXCASH01']);

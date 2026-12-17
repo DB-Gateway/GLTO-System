@@ -30,6 +30,7 @@ function modal(window = {}) {
             appendChild(child) { this.children.push(child); return child; },
             replaceChildren(...children) { text = ''; this.children = children; },
             setAttribute(name, value) { attributes.set(name, String(value)); },
+            removeAttribute(name) { attributes.delete(name); },
             getAttribute(name) { return attributes.get(name); },
             addEventListener(name, listener) {
                 if (!listeners.has(name)) listeners.set(name, []);
@@ -70,11 +71,12 @@ function modal(window = {}) {
     dialog.close = () => { dialog.open = false; dialog.dispatch('close'); };
     dialog.getBoundingClientRect = () => ({ left: 100, right: 700, top: 100, bottom: 600 });
     const names = ['vehicle-picker', 'vehicle', 'vehicle-label', 'tabs', 'document', 'document-title', 'filename', 'document-errors', 'empty', 'general', 'general-errors',
-        'heading', 'description', 'mismatch-fields', 'default-actions', 'mismatch-actions', 'mismatch-confirm', 'mismatch-cancel',
+        'heading', 'description', 'mismatch-fields', 'inline-alert', 'default-actions', 'mismatch-actions', 'mismatch-confirm', 'mismatch-cancel',
         'checking', 'check-status', 'check-progress'];
     const nodes = Object.fromEntries(names.map(name => [name, element(name === 'vehicle' ? 'select' : 'div')]));
     nodes['mismatch-actions'].hidden = true;
     nodes['mismatch-fields'].hidden = true;
+    nodes['inline-alert'].hidden = true;
     nodes.checking.hidden = true;
     nodes['mismatch-cancel'].isCancel = true;
     const close = element('button');
@@ -853,4 +855,481 @@ test('a clean late result and successful save both publish into the open modal',
     ui.mismatchCancel.dispatch('click');
     await orCheck;
 });
+
+test('plate number mismatch hides and disables Accept button even alongside other mismatches', async () => {
+    const ui = modal();
+    const answer = ui.api.requestMismatchConfirmation([
+        { field: 'color', label: 'Color', current: 'WHITE', proposed: 'BLUE', document_type: 'official_receipt' },
+        { field: 'plate_assignment', label: 'Special plate request', current: 'ABC1234', proposed: 'XYZ9999', document_type: 'official_receipt' },
+    ]);
+
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.mismatchConfirm.hidden, true);
+    assert.equal(ui.mismatchConfirm.disabled, true);
+
+    // Attempting to trigger click on the hidden/disabled Accept button must not resolve as accepted
+    ui.mismatchConfirm.dispatch('click');
+    assert.equal(ui.dialog.open, true);
+
+    // Cancelling still works cleanly
+    ui.mismatchCancel.dispatch('click');
+    const result = await answer;
+    assert.equal(result.accepted, false);
+    assert.equal(result.cancelled, true);
+    assert.equal(ui.dialog.open, false);
+});
+
+test('non-overridable customer name error shows System value and OR/CR value cards with soft-disabled Accept that alerts inline inside the modal', () => {
+    const alerts = [];
+    const ui = modal({
+        GLSDialog: {
+            alert(message, options) {
+                alerts.push({ message, options });
+                return Promise.resolve();
+            },
+        },
+    });
+    const entry = ui.api.buildEntry({
+        vehicleLabel: 'Vehicle: CS-88',
+        documents: [
+            { type: 'official_receipt', filename: 'SAMPLE CUSTOMER OR.jpg' },
+            { type: 'certificate_of_registration', filename: 'SAMPLE CUSTOMER CR.jpg' },
+        ],
+        errors: {
+            official_receipt: ['Customer name not matched.'],
+        },
+        mismatches: [
+            {
+                field: 'customer',
+                label: 'Customer name',
+                current: 'SAMPLE CUSTOMER',
+                proposed: 'Sample Customer',
+                document_type: 'official_receipt',
+            },
+        ],
+    });
+
+    assert.equal(ui.api.open(entry), true);
+    assert.equal(ui.dialog.open, true);
+    assert.deepEqual(ui.nodes['document-errors'].children.map(item => item.textContent), ['Customer name not matched.']);
+    assert.equal(ui.mismatchFields.hidden, false);
+    assert.equal(ui.mismatchFields.children.length, 1);
+    assert.equal(ui.mismatchFields.children[0].children[0].textContent, 'Customer name');
+    assert.equal(ui.mismatchFields.children[0].children[1].children[0].textContent, 'System value');
+    assert.equal(ui.mismatchFields.children[0].children[1].children[1].textContent, 'SAMPLE CUSTOMER');
+    assert.equal(ui.mismatchFields.children[0].children[2].children[0].textContent, 'OR value');
+    assert.equal(ui.mismatchFields.children[0].children[2].children[1].textContent, 'Sample Customer');
+    assert.equal(ui.mismatchConfirm.hidden, false);
+    assert.equal(ui.mismatchConfirm.getAttribute('aria-disabled'), 'true');
+    assert.equal(ui.mismatchConfirm.textContent, 'Accept OR and upload');
+    assert.equal(ui.nodes['inline-alert'].hidden, true);
+
+    ui.mismatchConfirm.dispatch('click');
+    assert.equal(ui.dialog.open, true);
+    assert.equal(alerts.length, 0);
+    assert.equal(ui.nodes['inline-alert'].hidden, false);
+    assert.equal(ui.nodes['inline-alert'].textContent, 'Customer Name must be correct to accept file');
+});
+
+test('validation error with customer comparison during open mismatch review shows soft-disabled Accept and alerts inline inside the modal', async () => {
+    const alerts = [];
+    const ui = modal({
+        GLSDialog: {
+            alert(message, options) {
+                alerts.push({ message, options });
+                return Promise.resolve();
+            },
+        },
+    });
+    const answer = ui.api.requestMismatchConfirmation([
+        { field: 'color', label: 'Color', current: 'WHITE', proposed: 'BLUE', document_type: 'certificate_of_registration' },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    ui.api.open(ui.api.buildEntry({
+        documents: [{ type: 'official_receipt', filename: 'SAMPLE CUSTOMER OR.jpg' }],
+        errors: { official_receipt: ['Customer name not matched.'] },
+        mismatches: [
+            {
+                field: 'customer',
+                label: 'Customer name',
+                current: 'SAMPLE CUSTOMER',
+                proposed: 'Not found on document',
+                document_type: 'official_receipt',
+            },
+        ],
+    }));
+
+    // Accept the CR mismatch; the modal should move to the OR validation error with its comparison card.
+    ui.mismatchConfirm.dispatch('click');
+    assert.equal((await answer).accepted, true);
+    assert.equal(ui.dialog.open, true);
+    assert.deepEqual(ui.nodes['document-errors'].children.map(item => item.textContent), ['Customer name not matched.']);
+    assert.equal(ui.mismatchFields.hidden, false);
+    assert.equal(ui.mismatchFields.children.length, 1);
+    assert.equal(ui.mismatchFields.children[0].children[1].children[1].textContent, 'SAMPLE CUSTOMER');
+    assert.equal(ui.mismatchFields.children[0].children[2].children[0].textContent, 'OR value');
+    assert.equal(ui.mismatchFields.children[0].children[2].children[1].textContent, 'Not found on document');
+    assert.equal(ui.mismatchConfirm.hidden, false);
+    assert.equal(ui.mismatchConfirm.getAttribute('aria-disabled'), 'true');
+    assert.equal(ui.mismatchConfirm.textContent, 'Accept OR and upload');
+
+    ui.mismatchConfirm.dispatch('click');
+    assert.equal(ui.dialog.open, true);
+    assert.equal(alerts.length, 0);
+    assert.equal(ui.nodes['inline-alert'].hidden, false);
+    assert.equal(ui.nodes['inline-alert'].textContent, 'Customer Name must be correct to accept file');
+});
+
+test('customer name mismatch disables Accept button even alongside other mismatches and shows inline notice inside modal when clicked', async () => {
+    const alerts = [];
+    const ui = modal({
+        GLSDialog: {
+            alert(message, options) {
+                alerts.push({ message, options });
+                return Promise.resolve();
+            },
+        },
+    });
+    const answer = ui.api.requestMismatchConfirmation([
+        { field: 'color', label: 'Color', current: 'WHITE', proposed: 'BLUE', document_type: 'official_receipt' },
+        { field: 'customer', label: 'Customer name', current: 'SAMPLE CUSTOMER', proposed: 'OTHER CUSTOMER', document_type: 'official_receipt' },
+    ]);
+
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.mismatchConfirm.hidden, false);
+    assert.equal(ui.mismatchConfirm.getAttribute('aria-disabled'), 'true');
+    assert.equal(ui.mismatchConfirm.textContent, 'Accept OR and upload');
+    assert.equal(ui.mismatchFields.children.length, 2);
+
+    // Clicking the disabled Accept button must not accept or open a second modal; it must show the inline notice.
+    ui.mismatchConfirm.dispatch('click');
+    assert.equal(ui.dialog.open, true);
+    assert.equal(alerts.length, 0);
+    assert.equal(ui.nodes['inline-alert'].hidden, false);
+    assert.equal(ui.nodes['inline-alert'].textContent, 'Customer Name must be correct to accept file');
+
+    // Cancelling still works cleanly.
+    ui.mismatchCancel.dispatch('click');
+    const result = await answer;
+    assert.equal(result.accepted, false);
+    assert.equal(result.cancelled, true);
+    assert.equal(ui.dialog.open, false);
+});
+
+test('customer name mismatch while waiting for sibling file shows all issues and alerts inline inside the same modal without opening another modal', async () => {
+    const prompts = [];
+    const ui = modal({
+        GLSDialog: {
+            alert(message) { prompts.push({ type: 'alert', message }); return Promise.resolve(); },
+            confirm(message) { prompts.push({ type: 'confirm', message }); return Promise.resolve(true); },
+        },
+    });
+    const uploads = checkingUploads(ui);
+    const orCheck = uploads.check('official_receipt');
+    const crCheck = uploads.check('certificate_of_registration');
+
+    uploads.respond('official_receipt', {
+        mismatch_required: true,
+        mismatches: [
+            { field: 'customer', label: 'Customer name', current: 'SAMPLE CUSTOMER', proposed: 'OTHER CUSTOMER', document_type: 'official_receipt' },
+            { field: 'color', label: 'Color', current: 'WHITE', proposed: 'BLUE', document_type: 'official_receipt' },
+        ],
+    });
+    await settle();
+
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.nodes.checking.hidden, false);
+    assert.equal(ui.mismatchFields.children.length, 2);
+    assert.equal(ui.mismatchConfirm.hidden, false);
+    assert.equal(ui.mismatchConfirm.getAttribute('aria-disabled'), 'true');
+
+    // Clicking disabled Accept while CR is still checking must NOT open confirm or alert modal;
+    // it must show the inline alert inside #rfp-registration-validation-modal.
+    ui.mismatchConfirm.dispatch('click');
+    assert.equal(prompts.length, 0);
+    assert.equal(ui.nodes['inline-alert'].hidden, false);
+    assert.equal(ui.nodes['inline-alert'].textContent, 'Customer Name must be correct to accept file');
+
+    // Sibling CR finishes cleanly in the same reactive modal.
+    uploads.respond('certificate_of_registration', { success: true, validated: true }, true);
+    await crCheck;
+    assert.equal(ui.nodes.tabs.children[1].dataset.documentState, 'checked');
+
+    // Cancelling OR finishes cleanly.
+    ui.mismatchCancel.dispatch('click');
+    await orCheck;
+    assert.equal(ui.dialog.open, false);
+});
+
+test('each vehicle gets its own dedicated modal so cancelling or accepting only affects that specific vehicle', async () => {
+    const ui = modal();
+    let v89OrResolved = false;
+    let v89CrResolved = false;
+
+    const v88Or = ui.api.requestMismatchConfirmation(
+        [{ field: 'color', label: 'Color', current: 'WHITE', proposed: 'BLUE', document_type: 'official_receipt' }],
+        { itemId: '88', vehicleLabel: 'Vehicle: CS-88', filenames: { official_receipt: 'v88-or.pdf', certificate_of_registration: 'v88-cr.pdf' } },
+    );
+    const v88Cr = ui.api.requestMismatchConfirmation(
+        [{ field: 'engine_no', label: 'Engine number', current: 'ENG-88', proposed: 'ENG-88-X', document_type: 'certificate_of_registration' }],
+        { itemId: '88', vehicleLabel: 'Vehicle: CS-88', filenames: { official_receipt: 'v88-or.pdf', certificate_of_registration: 'v88-cr.pdf' } },
+    );
+
+    // Vehicle 89 mismatches arrive while Vehicle 88's modal is still open — must queue, never merge into Vehicle 88.
+    const v89Or = ui.api.requestMismatchConfirmation(
+        [{ field: 'color', label: 'Color', current: 'RED', proposed: 'GREEN', document_type: 'official_receipt' }],
+        { itemId: '89', vehicleLabel: 'Vehicle: CS-89', filenames: { official_receipt: 'v89-or.pdf', certificate_of_registration: 'v89-cr.pdf' } },
+    ).then(result => { v89OrResolved = true; return result; });
+    const v89Cr = ui.api.requestMismatchConfirmation(
+        [{ field: 'chassis_no', label: 'Chassis number', current: 'CHS-89', proposed: 'CHS-89-X', document_type: 'certificate_of_registration' }],
+        { itemId: '89', vehicleLabel: 'Vehicle: CS-89', filenames: { official_receipt: 'v89-or.pdf', certificate_of_registration: 'v89-cr.pdf' } },
+    ).then(result => { v89CrResolved = true; return result; });
+
+    await settle();
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.nodes['vehicle-label'].hidden, false);
+    assert.equal(ui.nodes['vehicle-label'].textContent, 'Vehicle: CS-88');
+    assert.equal(ui.nodes.filename.textContent, 'v88-or.pdf');
+    assert.equal(ui.mismatchFields.children.length, 1);
+    assert.equal(ui.mismatchFields.children[0].children[2].children[1].textContent, 'BLUE');
+
+    // Vehicle 88: cancel OR, accept CR.
+    ui.mismatchCancel.dispatch('click');
+    const v88OrResult = await v88Or;
+    assert.equal(v88OrResult.cancelled, true);
+    assert.equal(v88OrResult.docType, 'official_receipt');
+    assert.equal(ui.document.events.length, 1);
+    assert.equal(ui.document.events[0].detail.itemId, '88');
+    assert.equal(ui.document.events[0].detail.docType, 'official_receipt');
+    assert.equal(v89OrResolved, false);
+    assert.equal(v89CrResolved, false);
+
+    // Still inside Vehicle 88's modal, now on CR tab.
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.nodes['vehicle-label'].textContent, 'Vehicle: CS-88');
+    assert.equal(ui.nodes.filename.textContent, 'v88-cr.pdf');
+    ui.mismatchConfirm.dispatch('click');
+    const v88CrResult = await v88Cr;
+    assert.equal(v88CrResult.accepted, true);
+    assert.equal(v88CrResult.docType, 'certificate_of_registration');
+
+    // Closing Vehicle 88 automatically opens Vehicle 89's own dedicated modal.
+    await settle();
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.dialog.openings, 2);
+    assert.equal(ui.nodes['vehicle-label'].hidden, false);
+    assert.equal(ui.nodes['vehicle-label'].textContent, 'Vehicle: CS-89');
+    assert.equal(ui.nodes.filename.textContent, 'v89-or.pdf');
+    assert.equal(ui.mismatchFields.children.length, 1);
+    assert.equal(ui.mismatchFields.children[0].children[2].children[1].textContent, 'GREEN');
+
+    // Vehicle 89: accept OR, cancel CR.
+    ui.mismatchConfirm.dispatch('click');
+    const v89OrResult = await v89Or;
+    assert.equal(v89OrResult.accepted, true);
+    assert.equal(v89OrResult.docType, 'official_receipt');
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.nodes.filename.textContent, 'v89-cr.pdf');
+
+    ui.mismatchCancel.dispatch('click');
+    const v89CrResult = await v89Cr;
+    assert.equal(v89CrResult.cancelled, true);
+    assert.equal(v89CrResult.docType, 'certificate_of_registration');
+    assert.equal(ui.dialog.open, false);
+
+    // Cancel events and cancelled history stay strictly scoped to each vehicle.
+    assert.equal(ui.document.events.length, 2);
+    assert.equal(ui.document.events[1].detail.itemId, '89');
+    assert.equal(ui.document.events[1].detail.docType, 'certificate_of_registration');
+    assert.equal(ui.api.getCancelledHistory('88').length, 1);
+    assert.equal(ui.api.getCancelledHistory('88')[0].docType, 'official_receipt');
+    assert.equal(ui.api.getCancelledHistory('89').length, 1);
+    assert.equal(ui.api.getCancelledHistory('89')[0].docType, 'certificate_of_registration');
+});
+
+test('validation errors and pending checks from another vehicle stay isolated and open in a dedicated queued modal', async () => {
+    let confirmCalls = 0;
+    const ui = modal({ GLSDialog: { confirm: async () => { confirmCalls++; return true; } } });
+
+    // Vehicle 89 is checking in the background while Vehicle 88 has an open mismatch review.
+    const v89Token = ui.api.beginMismatchCheck('certificate_of_registration', { itemId: '89', vehicleLabel: 'Vehicle: CS-89' });
+    const v88Answer = ui.api.requestMismatchConfirmation(
+        [{ field: 'color', label: 'Color', current: 'WHITE', proposed: 'BLUE', document_type: 'official_receipt' }],
+        { itemId: '88', vehicleLabel: 'Vehicle: CS-88', filenames: { official_receipt: 'v88-or.pdf' } },
+    );
+
+    // Vehicle 89's background check must not show "Checking..." in Vehicle 88's modal.
+    assert.equal(ui.nodes.checking.hidden, true);
+
+    // Vehicle 89 hits a hard validation error while Vehicle 88's mismatch modal is open — must queue, not mix into Vehicle 88.
+    ui.api.open({
+        itemId: '89',
+        vehicleLabel: 'Vehicle: CS-89',
+        documents: [
+            { type: 'official_receipt', filename: 'v89-or.pdf' },
+            { type: 'certificate_of_registration', filename: 'v89-cr.pdf' },
+        ],
+        errors: {
+            official_receipt: ['Customer name not matched.'],
+            certificate_of_registration: ['Chassis number not matched.'],
+        },
+    });
+    ui.api.endMismatchCheck(v89Token);
+
+    assert.equal(ui.nodes['vehicle-label'].textContent, 'Vehicle: CS-88');
+    assert.equal(ui.mismatchTabs.children[1].disabled, true);
+
+    // Accepting Vehicle 88 must not prompt about Vehicle 89's check and must immediately open Vehicle 89's dedicated modal.
+    ui.mismatchConfirm.dispatch('click');
+    assert.equal((await v88Answer).accepted, true);
+    assert.equal(confirmCalls, 0);
+
+    await settle();
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.nodes['vehicle-label'].textContent, 'Vehicle: CS-89');
+    assert.equal(ui.mismatchCancel.textContent, 'Cancel OR upload');
+
+    // Cancelling OR in Vehicle 89's validation modal cancels only OR and stays open for Vehicle 89's CR error.
+    ui.mismatchCancel.dispatch('click');
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.document.events.length, 1);
+    assert.equal(ui.document.events[0].detail.itemId, '89');
+    assert.equal(ui.document.events[0].detail.docType, 'official_receipt');
+    assert.equal(ui.mismatchCancel.textContent, 'Cancel CR upload');
+    assert.deepEqual(ui.nodes['document-errors'].children.map(item => item.textContent), ['Chassis number not matched.']);
+
+    ui.mismatchCancel.dispatch('click');
+    assert.equal(ui.dialog.open, false);
+    assert.equal(ui.document.events.length, 2);
+    assert.equal(ui.document.events[1].detail.itemId, '89');
+    assert.equal(ui.document.events[1].detail.docType, 'certificate_of_registration');
+});
+
+test('queued validation modals dispatch cancel for the current vehicle before opening the next and reset button state', async () => {
+    const ui = modal();
+    const trace = [];
+    const origDispatch = ui.document.dispatchEvent.bind(ui.document);
+    ui.document.dispatchEvent = event => {
+        trace.push(`cancel:${event.detail.itemId}:${event.detail.docType}`);
+        return origDispatch(event);
+    };
+    const origShowModal = ui.dialog.showModal.bind(ui.dialog);
+    ui.dialog.showModal = () => {
+        trace.push(`open:${ui.nodes['vehicle-label'].textContent}`);
+        return origShowModal();
+    };
+
+    // Vehicle 91 fails validation first; Vehicle 92 fails while Vehicle 91 is open and queues cleanly.
+    ui.api.open({
+        itemId: '91',
+        vehicleLabel: 'Vehicle: CS-91',
+        documents: [{ type: 'official_receipt', filename: 'v91-or.pdf' }],
+        errors: { official_receipt: ['Document not clear.'] },
+    }, { queueIfOpen: true });
+    ui.api.open({
+        itemId: '92',
+        vehicleLabel: 'Vehicle: CS-92',
+        documents: [{ type: 'certificate_of_registration', filename: 'v92-cr.pdf' }],
+        errors: { certificate_of_registration: ['Color not matched.'] },
+    }, { queueIfOpen: true });
+
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.nodes['vehicle-label'].textContent, 'Vehicle: CS-91');
+    assert.equal(ui.mismatchCancel.textContent, 'Cancel OR upload');
+    assert.equal(ui.mismatchCancel.disabled, false);
+
+    ui.mismatchCancel.dispatch('click');
+    await settle();
+
+    // Vehicle 91 cancel must fire before Vehicle 92's modal opens.
+    assert.deepEqual(trace, ['open:Vehicle: CS-91', 'cancel:91:official_receipt', 'open:Vehicle: CS-92']);
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.nodes['vehicle-label'].textContent, 'Vehicle: CS-92');
+    assert.equal(ui.mismatchCancel.textContent, 'Cancel CR upload');
+    assert.equal(ui.mismatchCancel.disabled, false);
+
+    ui.mismatchCancel.dispatch('click');
+    await settle();
+    assert.equal(ui.dialog.open, false);
+
+    // After a cancelled mismatch modal on Vehicle 93, a queued general-error modal on Vehicle 94 resets cancel button state.
+    const v93 = ui.api.requestMismatchConfirmation(
+        [{ field: 'color', label: 'Color', current: 'WHITE', proposed: 'RED', document_type: 'official_receipt' }],
+        { itemId: '93', vehicleLabel: 'Vehicle: CS-93', filenames: { official_receipt: 'v93-or.pdf' } },
+    );
+    ui.api.open({
+        itemId: '94',
+        vehicleLabel: 'Vehicle: CS-94',
+        documents: [],
+        generalErrors: ['The documents could not be checked.'],
+    }, { queueIfOpen: true });
+
+    ui.mismatchCancel.dispatch('click');
+    assert.equal((await v93).cancelled, true);
+    await settle();
+
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.nodes['vehicle-label'].textContent, 'Vehicle: CS-94');
+    assert.equal(ui.mismatchCancel.disabled, false);
+    assert.equal(ui.mismatchCancel.textContent, 'Cancel upload');
+});
+
+test('opening a mismatch review focuses the document with issues instead of an already-checked sibling tab', async () => {
+    const ui = modal();
+
+    // CR already passed validation, then OR is uploaded with a mismatch.
+    ui.api.reportDocumentState('certificate_of_registration', 'checked', {
+        itemId: '95',
+        vehicleLabel: 'Vehicle: CS-95',
+        filename: 'v95-cr.pdf',
+    });
+    const orDecision = ui.api.requestMismatchConfirmation(
+        [{ field: 'color', label: 'Color', current: 'WHITE', proposed: 'BLUE', document_type: 'official_receipt' }],
+        { itemId: '95', vehicleLabel: 'Vehicle: CS-95', filenames: { official_receipt: 'v95-or.pdf', certificate_of_registration: 'v95-cr.pdf' } },
+    );
+
+    await settle();
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.mismatchTabs.children[0].getAttribute('aria-selected'), 'true');
+    assert.equal(ui.mismatchTabs.children[1].getAttribute('aria-selected'), 'false');
+    assert.equal(ui.nodes['document-title'].textContent, 'Official Receipt (OR)');
+    assert.equal(ui.nodes.filename.textContent, 'v95-or.pdf');
+    assert.equal(ui.mismatchFields.hidden, false);
+
+    // User can still switch manually to the checked CR tab to inspect it.
+    ui.mismatchTabs.children[1].dispatch('click');
+    assert.equal(ui.mismatchTabs.children[1].getAttribute('aria-selected'), 'true');
+    assert.equal(ui.nodes['document-title'].textContent, 'Certificate of Registration (CR)');
+
+    ui.mismatchTabs.children[0].dispatch('click');
+    ui.mismatchCancel.dispatch('click');
+    assert.equal((await orDecision).cancelled, true);
+
+    // Reverse: OR already passed validation, then CR is uploaded with a mismatch -> must default to CR.
+    ui.api.reportDocumentState('official_receipt', 'checked', {
+        itemId: '96',
+        vehicleLabel: 'Vehicle: CS-96',
+        filename: 'v96-or.pdf',
+    });
+    const crDecision = ui.api.requestMismatchConfirmation(
+        [{ field: 'color', label: 'Color', current: 'RED', proposed: 'GREEN', document_type: 'certificate_of_registration' }],
+        { itemId: '96', vehicleLabel: 'Vehicle: CS-96', filenames: { official_receipt: 'v96-or.pdf', certificate_of_registration: 'v96-cr.pdf' } },
+    );
+
+    await settle();
+    assert.equal(ui.dialog.open, true);
+    assert.equal(ui.mismatchTabs.children[0].getAttribute('aria-selected'), 'false');
+    assert.equal(ui.mismatchTabs.children[1].getAttribute('aria-selected'), 'true');
+    assert.equal(ui.nodes['document-title'].textContent, 'Certificate of Registration (CR)');
+    assert.equal(ui.nodes.filename.textContent, 'v96-cr.pdf');
+
+    ui.mismatchCancel.dispatch('click');
+    assert.equal((await crDecision).cancelled, true);
+});
+
+
+
+
 

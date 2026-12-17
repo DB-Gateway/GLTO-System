@@ -14,7 +14,7 @@
     $composerThirdPartyPayees = \App\Services\RfpRates::thirdPartyPayees($composerArea, $composerBrand);
     $composerSeries = old('request_series_code', $composerValues['request_series_code'] ?? $requestComposer['suggested_series_code']);
     $composerOtherPayee = old('liaison_officer_other', $composerValues['liaison_officer_other'] ?? '');
-    $composerFromArea = auth()->user()->assignedArea() ?? $composerArea;
+    $composerFromArea = auth()->user()->canAccessArea($composerArea) ? $composerArea : (auth()->user()->assignedArea() ?? $composerArea);
     $composerFrom = 'LTO '.$composerFromArea.' Department';
     $composerPayeesByDepartment = collect($requestComposer['regions'])
         ->mapWithKeys(fn ($departmentArea) => [
@@ -47,6 +47,8 @@
     $composerConvenienceFee = old('convenience_fee', $composerIsRegistration && ! $composerIsThirdParty
         ? $composerLiaisonPreset
         : number_format((float) ($composerThirdPartySchedule['convenience_fee'] ?? $defaultConvenienceFee), 2, '.', ''));
+    $composerShortPaymentDraft = $requestComposer['short_payment_draft'] ?? null;
+    $composerSeriesManual = filter_var(old('request_series_code_manual', $composerValues['request_series_code_manual'] ?? false), FILTER_VALIDATE_BOOLEAN);
     $composerMode = $composerIsRegistration ? 'registration' : 'short_payment';
     $composerIds = $composerRecords->pluck('id')->all();
     $composerShortPayments = collect(old('short_payments', $composerValues['short_payments'] ?? []))->filter(fn ($item) => is_array($item));
@@ -59,9 +61,11 @@
         }
     }
 @endphp
-<form method="POST" action="{{ route('rfp.draft.preview') }}" class="table-card unified-table-card unified-table-card--vehicles unified-request-composer" data-request-composer data-series-url="{{ route('rfp.series') }}" data-brand="{{ $composerBrand }}" data-area="{{ $composerArea }}" data-compose-type="{{ $composerMode }}" data-default-convenience-fee="{{ $defaultConvenienceFee }}" data-default-service-fee="{{ $defaultServiceFee }}" data-third-party-payees="{{ json_encode($composerThirdPartyPayees) }}" data-payees-by-department="{{ json_encode($composerPayeesByDepartment) }}" data-user-id="{{ auth()->id() }}" data-composer-resume="{{ request('composer_resume', '') }}">
+<form method="POST" action="{{ route('rfp.draft.preview') }}" class="table-card unified-table-card unified-table-card--vehicles unified-request-composer" data-request-composer data-series-url="{{ route('rfp.series') }}" @if(!$composerIsRegistration) data-short-payment-draft-url="{{ route('rfp.short-payment-draft.store') }}" data-short-payment-draft-token="{{ $composerShortPaymentDraft?->token ?? '' }}" data-short-payment-draft-update-url="{{ $composerShortPaymentDraft ? route('rfp.short-payment-draft.update', $composerShortPaymentDraft->token) : '' }}" @endif data-brand="{{ $composerBrand }}" data-area="{{ $composerArea }}" data-compose-type="{{ $composerMode }}" data-default-convenience-fee="{{ $defaultConvenienceFee }}" data-default-service-fee="{{ $defaultServiceFee }}" data-third-party-payees="{{ json_encode($composerThirdPartyPayees) }}" data-payees-by-department="{{ json_encode($composerPayeesByDepartment) }}" data-user-id="{{ auth()->id() }}" data-composer-resume="{{ request('composer_resume', '') }}">
     @csrf
     <input type="hidden" name="request_type" value="{{ $composerType }}">
+    <input type="hidden" name="request_series_code_manual" value="{{ $composerSeriesManual ? '1' : '0' }}" data-series-manual-flag>
+    @if(!$composerIsRegistration)<input type="hidden" name="short_payment_draft_token" value="{{ old('short_payment_draft_token', $composerShortPaymentDraft?->token ?? '') }}" data-short-payment-draft-input>@endif
     <input type="hidden" name="brand" value="{{ $composerBrand }}">
     <input type="hidden" name="branch" value="{{ $composerBranch }}">
     <input type="hidden" name="from_region" value="{{ $composerArea }}">
@@ -147,7 +151,7 @@
                     <h2 class="rfp-section-title" style="margin:0 0 4px 0;font-size:14px;font-weight:700;color:#1e293b;">Short Payment Items &amp; Particulars</h2>
                 </div>
                 <button type="button" class="btn btn-secondary btn-sm" id="addShortPaymentBtn">
-                    + Add new short payment
+                    + Other Request Type
                 </button>
             </div>
         </div>
@@ -157,8 +161,13 @@
                     $cardValues = is_array($cardValues) ? $cardValues : [];
                     $selectedUnitId = (string) ($cardValues['lto_record_id'] ?? ($composerRecords->count() === 1 ? $composerRecords->first()->id : ''));
                     $selectedShortType = (string) ($cardValues['item_name'] ?? '');
+                    $plateNumber = (string) ($cardValues['plate_number'] ?? '');
                     $particular = (string) ($cardValues['item_description'] ?? '');
                     $amount = (string) ($cardValues['amount'] ?? '');
+                    $isRegularPlate = $selectedShortType === 'Regular Plate Request';
+                    $isSpecialPlate = $selectedShortType === 'Special Plate Request';
+                    $isPlateType = $isRegularPlate || $isSpecialPlate;
+                    $isFreeTextType = in_array($selectedShortType, ['Balance Plate', 'Penalty', 'MVUC Fees', 'Penalty Fees', 'Fees & Penalties'], true);
                 @endphp
                 <div class="sp-item-card" data-card-index="{{ $cardIdx }}" data-composer-short-payment data-record-id="{{ $selectedUnitId }}">
                     <div class="sp-field">
@@ -173,16 +182,23 @@
                         </select>
                     </div>
                     <div class="sp-field">
-                        <label for="spType_{{ $cardIdx }}">Short Type <span style="color:#ef4444">*</span></label>
+                        <label for="spType_{{ $cardIdx }}">Other Request Type <span style="color:#ef4444">*</span></label>
                         <select id="spType_{{ $cardIdx }}" name="short_payments[{{ $cardIdx }}][item_name]" class="form-control sp-item-name-select" required data-composer-short-type data-composer-shared-field>
-                            <option value="">Select short type...</option>
-                            <option value="MVUC Fees" @selected($selectedShortType === 'MVUC Fees')>MVUC Fees</option>
-                            <option value="Penalty Fees" @selected($selectedShortType === 'Penalty Fees')>Penalty Fees</option>
+                            <option value="">Select request type...</option>
+                            <option value="Regular Plate Request" @selected($selectedShortType === 'Regular Plate Request')>Plate Ending</option>
+                            <option value="Special Plate Request" @selected($selectedShortType === 'Special Plate Request')>Special Plate</option>
+                            <option value="Balance Plate" @selected($selectedShortType === 'Balance Plate')>Balance Plate</option>
+                            <option value="Penalty" @selected($selectedShortType === 'Penalty')>Penalty</option>
                         </select>
                     </div>
                     <div class="sp-field sp-specific-short-text-group">
-                        <label for="spDescription_{{ $cardIdx }}">Particular <span style="color:#ef4444">*</span></label>
-                        <input id="spDescription_{{ $cardIdx }}" type="text" name="short_payments[{{ $cardIdx }}][item_description]" class="form-control sp-desc-input" maxlength="255" placeholder="Enter particular" value="{{ $particular }}" required data-composer-short-desc data-composer-shared-field>
+                        <label for="{{ $isPlateType ? 'spPlate_'.$cardIdx : 'spDescription_'.$cardIdx }}">Details</label>
+                        <div data-composer-plate-field @if(!$isPlateType) hidden @endif>
+                            <input id="spPlate_{{ $cardIdx }}" type="text" name="short_payments[{{ $cardIdx }}][plate_number]" class="form-control sp-plate-number-input" maxlength="{{ $isRegularPlate ? 1 : 255 }}" inputmode="{{ $isRegularPlate ? 'numeric' : 'text' }}" @if($isRegularPlate) pattern="[0-9]" @endif placeholder="{{ $isRegularPlate ? '0–9' : 'Enter special plate details' }}" value="{{ $plateNumber }}" aria-label="Details" @disabled(!$isPlateType) data-composer-plate-number data-composer-shared-field>
+                        </div>
+                        <div data-composer-specific-text-field @if(!$isFreeTextType) hidden @endif>
+                            <input id="spDescription_{{ $cardIdx }}" type="text" name="short_payments[{{ $cardIdx }}][item_description]" class="form-control sp-desc-input" maxlength="255" placeholder="{{ $selectedShortType === 'Penalty' ? 'Enter penalty details' : 'Enter balance plate details' }}" value="{{ $particular }}" aria-label="Details" @disabled(!$isFreeTextType) data-composer-short-desc data-composer-specific-text data-composer-shared-field>
+                        </div>
                     </div>
                     <div class="sp-field">
                         <label for="spAmount_{{ $cardIdx }}">Amount (₱) <span style="color:#ef4444">*</span></label>
@@ -193,11 +209,6 @@
                     </div>
                 </div>
             @endforeach
-        </div>
-        <div style="margin-top:10px;">
-            <button type="button" class="btn btn-outline-secondary btn-sm" id="addShortPaymentBottomBtn">
-                + Add another short payment
-            </button>
         </div>
         <div style="display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;">
             <span style="font-size:12px;font-weight:600;color:#475569;">Request Total:</span>
@@ -210,16 +221,16 @@
     <section class="unified-composer-additional-fees" data-composer-inline-fees aria-label="Additional plate requests">
         <div class="unified-table-heading">
             <div class="unified-table-tools">
-            <span data-composer-fee-limit-info tabindex="0" title="Add up to one plate request for each selected vehicle." aria-label="Plate request limit information: add up to one plate request for each selected vehicle."><button type="button" class="btn btn-secondary btn-sm" data-add-composer-fee>+ Plate Request</button></span>
+            <span data-composer-fee-limit-info tabindex="0" title="Per vehicle: up to one plate request (Plate Ending or Special Plate), plus one Balance Plate and one Penalty." aria-label="Request limit information: per vehicle, up to one plate request (Plate Ending or Special Plate), plus one Balance Plate and one Penalty."><button type="button" class="btn btn-secondary btn-sm" data-add-composer-fee>+ Other Request Type</button></span>
             </div>
         </div>
-        <div class="table-responsive unified-composer-fee-scroll" role="region" aria-label="Plate requests and additional fees" tabindex="0" @if($composerShortPayments->isEmpty()) hidden @endif>
-            <table class="gls-table unified-composer-short-table lto-style-table" data-table-key="lto-composer-plate-requests" data-table-label="Plate requests" data-table-fill-width="true" data-table-row-height="auto" data-resizable-columns>
+        <div class="table-responsive unified-composer-fee-scroll" data-table-compact="true" role="region" aria-label="Plate requests and additional fees" tabindex="0" @if($composerShortPayments->isEmpty()) hidden @endif>
+            <table class="gls-table unified-composer-short-table lto-style-table" data-table-key="lto-composer-plate-requests" data-table-fill-width="true" data-table-label="Plate requests" data-table-row-height="auto" data-resizable-columns>
                 <thead data-composer-fee-head @if($composerShortPayments->isEmpty()) hidden @endif>
                     <tr>
                         <th scope="col" data-column-key="vehicle-customer" data-default-width="320" data-min-width="260">Vehicle / Customer</th>
-                        <th scope="col" data-column-key="plate-request-type" data-default-width="240" data-min-width="200">Plate Request Type <span aria-hidden="true">*</span></th>
-                        <th scope="col" data-column-key="plate-details" data-default-width="320" data-min-width="280">Plate details</th>
+                        <th scope="col" data-column-key="plate-request-type" data-default-width="240" data-min-width="200">Other Request Type <span aria-hidden="true">*</span></th>
+                        <th scope="col" data-column-key="plate-details" data-default-width="320" data-min-width="280">Details</th>
                         <th scope="col" data-column-key="amount" data-default-width="180" data-min-width="160">Amount <span aria-hidden="true">*</span></th>
                         <th scope="col" data-column-key="actions" data-default-width="140" data-min-width="120">Actions</th>
                     </tr>
@@ -233,7 +244,7 @@
         </div>
         <div class="unified-composer-fee-totals">
             <div class="unified-composer-total-cell"><span>Registration Fees</span><strong data-composer-registration-total aria-live="polite">₱0.00</strong></div>
-            <div class="unified-composer-total-cell" data-composer-additional-total-cell @if($composerShortPayments->isEmpty()) hidden @endif><span>Additional Plate Requests</span><strong data-composer-additional-total aria-live="polite">₱0.00</strong></div>
+            <div class="unified-composer-total-cell" data-composer-additional-total-cell @if($composerShortPayments->isEmpty()) hidden @endif><span>Other Request Types</span><strong data-composer-additional-total aria-live="polite">₱0.00</strong></div>
             <div class="unified-composer-total-cell"><span>Registration Request Total</span><strong data-composer-short-total aria-live="polite">₱0.00</strong></div>
         </div>
         <template data-composer-fee-template>@include('lto._additional-fee-row', ['feeIndex' => '__INDEX__', 'feeValues' => []])</template>
@@ -241,6 +252,6 @@
     @endif
     <div class="unified-composer-footer">
         <p id="composerSelectionStatus" data-composer-selection-status aria-live="polite"></p>
-        <div><a href="{{ route('lto.index') }}" class="btn btn-secondary" data-cancel-request-composer>Cancel</a><button type="submit" class="btn btn-primary" data-preview-request aria-describedby="composerSelectionStatus" disabled>Preview request</button></div>
+        <div>@if($composerIsRegistration)<a href="{{ route('lto.index') }}" class="btn btn-secondary" data-cancel-request-composer>Cancel</a>@endif<button type="submit" class="btn btn-primary" data-preview-request aria-describedby="composerSelectionStatus" disabled>Preview request</button></div>
     </div>
 </form>

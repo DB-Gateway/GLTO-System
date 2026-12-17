@@ -98,7 +98,7 @@ test('Undo Request enables the appropriate plate action for each saved answer', 
         const confirm = form.querySelector('[data-confirm-physical-plate]');
         const undo = form.querySelector('[data-undo-physical-plate]');
         assert.equal(confirm.hidden, false);
-        assert.equal(confirm.disabled, true);
+        assert.equal(confirm.disabled, plateAvailable);
         form.querySelector('[data-undo-registration-request]').click();
         assert.equal(confirm.textContent, plateAvailable ? 'Yes' : 'Confirm');
         assert.equal(confirm.classList.contains('is-confirmed-yes'), plateAvailable);

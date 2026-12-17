@@ -11,9 +11,21 @@
     const enable = prompt.querySelector('[data-push-enable]');
     const dismiss = prompt.querySelector('[data-push-dismiss]');
     const storageKey = `glps-push:${config.workerUrl}:${config.userId}`;
+    const sessionSyncKey = `glps-push-session:${config.workerUrl}:${config.userId}:${config.publicKey || ''}`;
     let registrationPromise;
     let enabled = false;
     let busy = false;
+
+    const sessionState = () => {
+        try { return sessionStorage.getItem(sessionSyncKey); }
+        catch { return null; }
+    };
+    const saveSessionState = value => {
+        try {
+            if (value === null) sessionStorage.removeItem(sessionSyncKey);
+            else sessionStorage.setItem(sessionSyncKey, value);
+        } catch { /* Ignore storage restrictions. */ }
+    };
 
     const preference = () => {
         try { return JSON.parse(localStorage.getItem(storageKey) || '{}'); }
@@ -33,9 +45,10 @@
         if (value) prompt.hidden = true;
         message(value ? 'On for this account on this device.' : 'Off on this device.');
     };
-    const request = async (url, method, body) => {
+    const request = async (url, method, body, { silent = false } = {}) => {
         const response = await fetch(url, {
             method, credentials: 'same-origin', cache: 'no-store',
+            glsLoading: silent ? false : undefined,
             headers: {
                 Accept: 'application/json', 'Content-Type': 'application/json',
                 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
@@ -100,19 +113,20 @@
             }
         }
     };
-    const sync = async () => {
+    const sync = async ({ silent = false } = {}) => {
         const worker = await registration();
         const key = applicationKey();
         let subscription = await worker.pushManager.getSubscription();
         const previousKey = subscription?.options.applicationServerKey;
         if (previousKey && String(new Uint8Array(previousKey)) !== String(key)) {
-            await request(config.unsubscribeUrl, 'DELETE', { endpoint: subscription.endpoint });
+            await request(config.unsubscribeUrl, 'DELETE', { endpoint: subscription.endpoint }, { silent });
             await subscription.unsubscribe();
             subscription = null;
         }
         subscription ??= await subscribe(worker, key);
-        await request(config.subscribeUrl, 'POST', subscription.toJSON());
+        await request(config.subscribeUrl, 'POST', subscription.toJSON(), { silent });
         save({ enabled: true });
+        saveSessionState('synced');
         display(true);
         return worker;
     };
@@ -142,6 +156,7 @@
                 const subscription = await worker.pushManager.getSubscription();
                 await request(config.unsubscribeUrl, 'DELETE', subscription ? { endpoint: subscription.endpoint } : {});
                 save({ enabled: false, dismissedUntil: Date.now() + 365 * 86400000 });
+                saveSessionState(null);
                 display(false);
                 if (subscription) await subscription.unsubscribe().catch(() => {});
             }
@@ -170,10 +185,13 @@
         }
     });
     window.addEventListener('online', () => {
-        if (enabled && preference().enabled && !busy) void sync().catch(error => message(error.message));
+        if (enabled && preference().enabled && !busy) void sync({ silent: true }).catch(error => message(error.message));
     });
     window.addEventListener('storage', event => {
-        if (event.key === storageKey && !preference().enabled) display(false);
+        if (event.key === storageKey && !preference().enabled) {
+            saveSessionState(null);
+            display(false);
+        }
     });
 
     const initialize = async () => {
@@ -188,14 +206,28 @@
         }
         if (!config.configured) return message('Desktop notifications are awaiting server setup.');
         if (Notification.permission === 'denied') {
-            await request(config.unsubscribeUrl, 'DELETE', {}).catch(() => {});
+            if (sessionState() !== 'denied') {
+                await request(config.unsubscribeUrl, 'DELETE', {}, { silent: true }).catch(() => {});
+                saveSessionState('denied');
+            }
             return message('Allow notifications in your browser’s site settings, then reload.');
         }
         const settings = preference();
+        if (Notification.permission === 'granted' && settings.enabled) {
+            display(true);
+            toggle.disabled = false;
+            if (sessionState() === 'synced') return;
+            try {
+                await sync({ silent: true });
+            } catch (error) {
+                display(false);
+                throw error;
+            }
+            return;
+        }
         display(false);
         try {
-            if (Notification.permission === 'granted' && settings.enabled) await sync();
-            else if (!(settings.dismissedUntil > Date.now())) prompt.hidden = false;
+            if (!(settings.dismissedUntil > Date.now())) prompt.hidden = false;
         } finally {
             toggle.disabled = false;
         }

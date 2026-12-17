@@ -15,43 +15,40 @@ class TransferRetryTimelineTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_each_retry_continues_the_original_three_steps_and_only_latest_rejection_pauses_processing(): void
+    public function test_each_retry_continues_the_combined_two_steps_and_only_latest_rejection_pauses_processing(): void
     {
         [$source, $destination, $record] = $this->vehicle();
         $first = $this->attempt($record, $source, $destination, 'Rejected', 3, 'Original endorsement', 'Missing signature');
         $timeline = app(TransferTimeline::class);
         $steps = $timeline->steps([$first]);
-        $this->assertSame([1, 2, 3], array_column($steps, 'step_number'));
-        $this->assertSame(['Initiated', 'Area review', 'Rejected'], array_column($steps, 'transfer_phase_title'));
-        $this->assertSame(['completed', 'completed', 'current'], array_column($steps, 'status'));
-        $this->assertSame('Awaiting correction or cancellation', $steps[2]['role_label']);
+        $this->assertSame([1, 2], array_column($steps, 'step_number'));
+        $this->assertSame(['Initiated', 'Rejected'], array_column($steps, 'transfer_phase_title'));
+        $this->assertSame(['completed', 'current'], array_column($steps, 'status'));
+        $this->assertSame('Awaiting correction or cancellation', $steps[1]['role_label']);
 
         $retry = $this->attempt($record, $source, $destination, 'Awaiting Approval', 2, 'Signed endorsement added');
         $steps = $timeline->steps([$first, $retry]);
-        $this->assertSame(range(1, 6), array_column($steps, 'step_number'));
-        $this->assertSame(['completed', 'completed', 'completed', 'completed', 'current', 'pending'], array_column($steps, 'status'));
-        $this->assertSame('Rejected', $steps[2]['transfer_outcome']);
-        $this->assertSame('Missing signature', $steps[2]['transfer_context']['reason']);
-        $this->assertSame(['Resubmitted', 'Area review', 'Awaiting decision'], array_column(array_slice($steps, 3), 'transfer_phase_title'));
-        $this->assertSame('Signed endorsement added', $steps[3]['transfer_context']['remarks']);
+        $this->assertSame(range(1, 4), array_column($steps, 'step_number'));
+        $this->assertSame(['completed', 'completed', 'completed', 'current'], array_column($steps, 'status'));
+        $this->assertSame('Rejected', $steps[1]['transfer_outcome']);
+        $this->assertSame('Missing signature', $steps[1]['transfer_context']['reason']);
+        $this->assertSame(['Resubmitted', 'Area review'], array_column(array_slice($steps, 2), 'transfer_phase_title'));
+        $this->assertSame('Signed endorsement added', $steps[2]['transfer_context']['remarks']);
 
         $retry->update(['status' => 'Rejected', 'response_notes' => 'Please attach authorization.', 'responded_at' => now()->subHour()]);
         $last = $this->attempt($record, $source, $destination, 'Accepted', 1, 'Authorization added');
         $record->update(['transfer_status' => 'Transferred', 'region' => 'CEBU']);
         $steps = $timeline->steps([$first->fresh(), $retry->fresh(), $last]);
-        $this->assertSame(range(1, 9), array_column($steps, 'step_number'));
-        $this->assertSame(array_fill(0, 9, 'completed'), array_column($steps, 'status'));
+        $this->assertSame(range(1, 6), array_column($steps, 'step_number'));
+        $this->assertSame(array_fill(0, 6, 'completed'), array_column($steps, 'status'));
         $decisions = array_values(array_filter($steps, fn ($step) => $step['transfer_phase'] === 'decision'));
         $this->assertSame(['Rejected', 'Rejected', 'Approved'], array_column($decisions, 'transfer_outcome'));
-        $this->assertSame('Accepted', $steps[8]['transfer_phase_title']);
-
-        $this->actingAs($destination)->get(route('transfers.show', $last))->assertOk()
-            ->assertSeeInOrder(['Step 1: Initiated', 'Step 2: Area review', 'Step 3: Rejected', 'Step 4: Resubmitted', 'Step 5: Area review', 'Step 6: Rejected', 'Step 7: Resubmitted', 'Step 8: Area review', 'Step 9: Accepted']);
+        $this->assertSame('Accepted', $steps[5]['transfer_phase_title']);
 
         $processing = app(RequestTimelineService::class)->getVehicleTimelineSteps($record->fresh(), $destination);
         $attemptSteps = array_values(array_filter($processing, fn ($step) => $step['is_transfer'] ?? false));
-        $this->assertCount(9, $attemptSteps);
-        $this->assertSame(range(2, 10), array_column($attemptSteps, 'step_number'));
+        $this->assertCount(6, $attemptSteps);
+        $this->assertSame(range(2, 7), array_column($attemptSteps, 'step_number'));
         $this->assertEmpty(array_filter($attemptSteps, fn ($step) => $step['status'] === 'current'));
     }
 
@@ -105,19 +102,19 @@ class TransferRetryTimelineTest extends TestCase
             'reason' => 'We will process in the source area.', 'previous_status' => 'Rejected',
         ]]]);
         $steps = app(TransferTimeline::class)->steps([$transfer]);
-        $this->assertSame([1, 2, 3, 4], array_column($steps, 'step_number'));
-        $this->assertSame(['Initiated', 'Area review', 'Rejected', 'Cancelled'], array_column($steps, 'transfer_phase_title'));
-        $this->assertSame('Signature missing', $steps[2]['transfer_context']['reason']);
-        $this->assertSame('We will process in the source area.', $steps[3]['details']);
-        $this->assertSame($source->name, $steps[3]['actor']);
-        $this->assertSame(array_fill(0, 4, 'completed'), array_column($steps, 'status'));
+        $this->assertSame([1, 2, 3], array_column($steps, 'step_number'));
+        $this->assertSame(['Initiated', 'Rejected', 'Cancelled'], array_column($steps, 'transfer_phase_title'));
+        $this->assertSame('Signature missing', $steps[1]['transfer_context']['reason']);
+        $this->assertSame('We will process in the source area.', $steps[2]['details']);
+        $this->assertSame($source->name, $steps[2]['actor']);
+        $this->assertSame(array_fill(0, 3, 'completed'), array_column($steps, 'status'));
         $history = $transfer->undo_history;
         $history[0]['undone_at'] = now()->toIso8601String();
         $transfer->update(['status' => 'Rejected', 'undo_history' => $history]);
         $restored = app(TransferTimeline::class)->steps([$transfer]);
-        $this->assertCount(3, $restored);
-        $this->assertSame('current', $restored[2]['status']);
-        $this->assertSame('Signature missing', $restored[2]['transfer_context']['reason']);
+        $this->assertCount(2, $restored);
+        $this->assertSame('current', $restored[1]['status']);
+        $this->assertSame('Signature missing', $restored[1]['transfer_context']['reason']);
     }
 
     private function vehicle(): array

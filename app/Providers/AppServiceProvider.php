@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Models\AccountAreaAccess;
 use App\Models\AreaTransferRequest;
 use App\Models\CustomerTransmittal;
 use App\Models\LtoRecord;
@@ -10,6 +11,9 @@ use App\Models\User;
 use App\Observers\LtoWorkflowObserver;
 use App\Services\RfpRates;
 use App\Services\VehicleFeeCatalog;
+use App\Support\SchemaCache;
+use App\Support\VehicleBranches;
+use App\Support\WorkflowCache;
 use Illuminate\Database\Events\MigrationsEnded;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Http\Events\RequestHandled;
@@ -62,12 +66,19 @@ class AppServiceProvider extends ServiceProvider
         $this->app['events']->listen(RequestHandled::class, static function (): void {
             RfpRates::flushCache();
             VehicleFeeCatalog::flushCache();
+            WorkflowCache::flushRequestMemo();
+            SchemaCache::flush();
+            \App\Services\RegistrationDocumentAcceptance::flushHashMemo();
         });
 
         $this->app['events']->listen(MigrationsEnded::class, static function (): void {
             RfpRates::flushCache();
             VehicleFeeCatalog::flushCache();
             RfpRates::invalidateModelFeeSyncCache();
+            VehicleBranches::clearCache();
+            AccountAreaAccess::flush();
+            SchemaCache::flush();
+            WorkflowCache::bump();
         });
 
         DB::listen(static function (QueryExecuted $query): void {
@@ -94,6 +105,25 @@ class AppServiceProvider extends ServiceProvider
             }
 
             $lower = strtolower($sql);
+            if (str_contains($lower, 'account_area_access')) {
+                AccountAreaAccess::flush();
+            }
+            if (str_contains($lower, 'dealership_branches')) {
+                VehicleBranches::clearCache();
+            }
+            if (str_starts_with($head, 'DROP')
+                || str_starts_with($head, 'ALTER')
+                || str_starts_with($head, 'CREATE')) {
+                SchemaCache::flush();
+            }
+            if (! str_contains($lower, 'cache')
+                && (WorkflowCache::touchesWatchedTable($lower)
+                    || str_starts_with($head, 'DROP')
+                    || str_starts_with($head, 'ALTER')
+                    || str_starts_with($head, 'TRUNCAT'))) {
+                WorkflowCache::bump();
+            }
+
             if (str_contains($lower, 'area_fee_rates')
                 || str_contains($lower, 'scoped_fee_rates')
                 || str_contains($lower, 'fee_payees')
@@ -121,8 +151,10 @@ class AppServiceProvider extends ServiceProvider
 
         Gate::define('create-payment-requests', fn (User $user) => $active($user) && ($user->isLTOStaff() || $user->isLTOSupervisor()));
         Gate::define('manage-vehicle-records', fn (User $user) => $active($user) && ($user->isLTOStaff() || $user->isLTOSupervisor()));
+        Gate::define('edit-vehicle-records', fn (User $user) => $active($user) && $user->isLtoUser());
         Gate::define('upload-registration-documents', fn (User $user) => $active($user) && ($user->isLTOStaff() || $user->isLTOSupervisor()));
         Gate::define('upload-dealer-receipt-documents', fn (User $user) => $active($user) && $user->isDealers());
+        Gate::define('handle-customer-receipts', fn (User $user) => $active($user) && $user->isDealers());
         Gate::define('delete-vehicle-records', fn (User $user) => $active($user) && $user->isITAdmin());
         Gate::define('approve-payment-requests', fn (User $user) => $active($user)
             && ($user->isITAdmin() || $user->isLTOSupervisor()));
@@ -131,7 +163,7 @@ class AppServiceProvider extends ServiceProvider
                 return false;
             }
             if ($rfp && $rfp->request_type === 'LTO Fees - Short Payment') {
-                return ! in_array($rfp->status, ['Paid', 'Closed', 'Completed', 'Registered', 'Finished', 'Cancelled', 'Rejected'], true);
+                return false;
             }
 
             return true;
@@ -154,5 +186,31 @@ class AppServiceProvider extends ServiceProvider
         Gate::define('manage-user-accounts', fn (User $user) => $active($user) && $user->canManageStaff());
         Gate::define('view-fee-amounts', fn (User $user) => $user->canEditFees());
         Gate::define('edit-fee-amounts', fn (User $user) => $user->canEditFees());
+
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Auth\Events\Login::class, function (\Illuminate\Auth\Events\Login $event): void {
+            if ($event->user instanceof User) {
+                \App\Services\UserActivityLogger::record(
+                    module: 'Auth',
+                    action: 'auth.login',
+                    description: "Signed in: {$event->user->name} ({$event->user->role}).",
+                    subject: $event->user,
+                    subjectLabel: $event->user->email ?: $event->user->username ?: $event->user->name,
+                    actor: $event->user,
+                );
+            }
+        });
+
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Auth\Events\Logout::class, function (\Illuminate\Auth\Events\Logout $event): void {
+            if ($event->user instanceof User) {
+                \App\Services\UserActivityLogger::record(
+                    module: 'Auth',
+                    action: 'auth.logout',
+                    description: "Signed out: {$event->user->name} ({$event->user->role}).",
+                    subject: $event->user,
+                    subjectLabel: $event->user->email ?: $event->user->username ?: $event->user->name,
+                    actor: $event->user,
+                );
+            }
+        });
     }
 }

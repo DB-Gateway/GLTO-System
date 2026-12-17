@@ -15,6 +15,7 @@
         let pending = false;
 
         function requestLocked() {
+            if (rfpConfirmations) return false;
             return form
                 ? form.dataset.registrationSaved === 'true' && form.dataset.registrationEditing !== 'true'
                 : control.dataset.originalCrRequestLocked === 'true';
@@ -53,7 +54,7 @@
             try {
                 const dialogTitle = available ? 'Confirm Original CR Copy?' : 'Undo Original CR Copy?';
                 const dialogMessage = available
-                    ? 'Are you sure you want to confirm the Original CR copy? The original will be sent only to CNC for bank transmittal.'
+                    ? 'Are you sure you want to confirm the Original CR copy? The original will be sent only to CNC for bank/company transmittal.'
                     : 'Undo Original CR copy confirmation for this vehicle?';
                 const proceed = window.GLSDialog?.confirm
                     ? await window.GLSDialog.confirm(dialogMessage, {
@@ -84,7 +85,7 @@
                 confirmed = data.has_original_cr;
                 updateButtons();
                 if (value) {
-                    value.textContent = confirmed ? '' : '';
+                    value.textContent = '';
                 }
                 if (rfpConfirmations) {
                     status.hidden = true;

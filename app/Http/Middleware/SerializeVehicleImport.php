@@ -12,11 +12,19 @@ use Symfony\Component\HttpFoundation\Response;
 
 class SerializeVehicleImport
 {
+    public const LOCK_SECONDS = 300;
+
+    public const WAIT_SECONDS = 10;
+
     public function handle(Request $request, Closure $next): Response
     {
         $user = $request->user();
         if (! $user) {
             return $next($request);
+        }
+
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(self::LOCK_SECONDS);
         }
 
         $lockService = app(RequestActivityLock::class);
@@ -33,17 +41,90 @@ class SerializeVehicleImport
             ]);
         }
 
+        $areaLock = Cache::lock('vehicle-import-area:'.$area, self::LOCK_SECONDS);
+        $userLock = Cache::lock('vehicle-import-user:'.$user->id, self::LOCK_SECONDS);
+        $areaAcquired = false;
+        $userAcquired = false;
+        $released = false;
+
+        $sessionId = ($request->route()?->locksFor() && $request->hasSession())
+            ? $request->session()->getId()
+            : null;
+        $sessionBlockDriver = null;
+        if ($sessionId !== null && $sessionId !== '' && app()->bound('session')) {
+            try {
+                $sessionBlockDriver = app('session')->blockDriver();
+            } catch (\Throwable) {
+                $sessionBlockDriver = null;
+            }
+        }
+
+        register_shutdown_function(static function () use (
+            &$released,
+            &$areaAcquired,
+            &$userAcquired,
+            $areaLock,
+            $userLock,
+            $sessionId,
+            $sessionBlockDriver
+        ): void {
+            if ($released) {
+                return;
+            }
+
+            if ($userAcquired) {
+                try {
+                    $userLock->release();
+                } catch (\Throwable) {
+                }
+            }
+
+            if ($areaAcquired) {
+                try {
+                    $areaLock->release();
+                } catch (\Throwable) {
+                }
+            }
+
+            // A fatal error (e.g. PHP timeout or OOM) bypasses StartSession's finally block;
+            // release the route session block lock held by this request so the user is not locked out.
+            if ($sessionId !== null && $sessionId !== '') {
+                try {
+                    Cache::store($sessionBlockDriver)->lock('session:'.$sessionId)->forceRelease();
+                } catch (\Throwable) {
+                }
+            }
+        });
+
         try {
             // Serialize mutations per area AND user so multiple users in the same area cannot collide
-            return Cache::lock('vehicle-import-area:'.$area, 1800)
-                ->block(10, function () use ($request, $next, $user) {
-                    return Cache::lock('vehicle-import-user:'.$user->id, 1800)
-                        ->block(10, fn () => $next($request));
-                });
+            $areaLock->block(self::WAIT_SECONDS);
+            $areaAcquired = true;
+
+            $userLock->block(self::WAIT_SECONDS);
+            $userAcquired = true;
+
+            return $next($request);
         } catch (LockTimeoutException $exception) {
             throw ValidationException::withMessages([
                 'token' => 'Another import action in your area is currently processing. Try again in a moment.',
             ]);
+        } finally {
+            $released = true;
+
+            if ($userAcquired) {
+                try {
+                    $userLock->release();
+                } catch (\Throwable) {
+                }
+            }
+
+            if ($areaAcquired) {
+                try {
+                    $areaLock->release();
+                } catch (\Throwable) {
+                }
+            }
         }
     }
 }

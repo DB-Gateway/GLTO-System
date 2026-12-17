@@ -1,7 +1,7 @@
 <section>
     <header>
         <h2 class="profile-section-heading">{{ __('Delete Account') }}</h2>
-        <p class="profile-section-description">{{ __('Once your account is deleted, all of its resources and data will be permanently deleted. Before deleting your account, please download any data or information that you wish to retain.') }}</p>
+        <p class="profile-section-description">{{ __('Deleting your account permanently removes all of its data.') }}</p>
     </header>
 
     <button type="button" id="profile-delete-account" class="profile-account-button profile-danger-button">{{ __('Delete Account') }}</button>
@@ -12,7 +12,7 @@
             @method('delete')
 
             <h2 id="profile-deletion-title" class="profile-section-heading">{{ __('Are you sure you want to delete your account?') }}</h2>
-            <p id="profile-deletion-description" class="profile-section-description">{{ __('Once your account is deleted, all of its resources and data will be permanently deleted. Please enter your password to confirm you would like to permanently delete your account.') }}</p>
+            <p id="profile-deletion-description" class="profile-section-description">{{ __('Enter your password to permanently delete your account.') }}</p>
 
             <div class="profile-delete-password">
                 <label for="delete_account_password" class="profile-visually-hidden">{{ __('Password') }}</label>

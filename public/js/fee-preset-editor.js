@@ -165,21 +165,27 @@
             const tpConvCell = row.querySelector('[data-preset-tp-conv]');
             const totalCell = row.querySelector('[data-preset-total]');
 
-            if (payeeCell) payeeCell.textContent = isTp ? tpPayee : ltoPayee;
-            if (ltoCell) ltoCell.textContent = money(isTp ? tpLto : ltoFee);
-            if (pnpCell) pnpCell.textContent = money(pnp);
-            if (miscCell) miscCell.textContent = money(misc);
-            if (pnpSopCell) pnpSopCell.textContent = money(pnpSop);
-            if (ltoSopCell) ltoSopCell.textContent = money(ltoSop);
-            if (ltoConvCell) ltoConvCell.textContent = money(ltoConv);
-            if (tpServiceCell) tpServiceCell.textContent = money(tpService);
-            if (tpConvCell) tpConvCell.textContent = money(tpConv);
+            const setCellText = (cell, text) => {
+                if (!cell) return;
+                const inner = cell.querySelector?.(':scope > .unified-cell-content');
+                (inner || cell).textContent = text;
+            };
+
+            setCellText(payeeCell, isTp ? tpPayee : ltoPayee);
+            setCellText(ltoCell, money(isTp ? tpLto : ltoFee));
+            setCellText(pnpCell, money(pnp));
+            setCellText(miscCell, money(misc));
+            setCellText(pnpSopCell, money(pnpSop));
+            setCellText(ltoSopCell, money(ltoSop));
+            setCellText(ltoConvCell, money(ltoConv));
+            setCellText(tpServiceCell, money(tpService));
+            setCellText(tpConvCell, money(tpConv));
 
             const parts = isTp
                 ? [tpLto, tpService, tpConv]
                 : [ltoFee, pnp, misc, pnpSop, ltoSop, ltoConv];
             const cents = parts.reduce((sum, amount) => sum + Math.round(Number(amount || 0) * 100), 0);
-            if (totalCell) totalCell.textContent = money(cents / 100);
+            setCellText(totalCell, money(cents / 100));
         });
 
         globalThis.window?.LTOTables?.refresh?.();

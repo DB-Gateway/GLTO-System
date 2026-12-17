@@ -125,6 +125,60 @@ class EditableRfpSeriesTest extends TestCase
         $this->assertDatabaseHas('payment_request_sequences', ['scope' => 'series:HON:NCR:2026-10', 'value' => 12]);
     }
 
+    public function test_omoda_jaecoo_uses_oj_series_code_prefix_and_refreshes_stale_draft_codes(): void
+    {
+        $this->assertSame('OJ NCR 12 001 26', RfpSeries::code('OMODA & JAECOO', 'NCR', '2026-12-11'));
+        $this->assertSame('OJ NCR 12 001 26', RfpSeries::code('OMODA | JAECOO', 'NCR', '2026-12-11'));
+        $this->assertSame('OJ NCR 12 001 26', RfpSeries::validateCode('oj ncr 12 001 26', 'OMODA & JAECOO', 'NCR', '2026-12-11'));
+
+        $staff = User::factory()->create([
+            'role' => User::ROLE_LTO_STAFF,
+            'status' => 'active',
+            'region' => 'NCR',
+        ]);
+        $record = LtoRecord::create([
+            'brand' => 'OMODA & JAECOO',
+            'branch' => 'OMODA & JAECOO MAKATI',
+            'region' => 'NCR',
+            'model' => 'OMODA C5',
+            'customer' => 'Test Customer',
+            'cs_no' => 'OJ-SERIES-001',
+            'status' => 'Released',
+            'created_by' => $staff->id,
+        ]);
+
+        $token = '04628aeb-bd6b-436c-abef-332aa47fd330';
+        $this->actingAs($staff)
+            ->withSession([
+                'lto_request_drafts' => [
+                    $token => [
+                        'user_id' => $staff->id,
+                        'expires_at' => now()->addMinutes(30)->timestamp,
+                        'values' => [
+                            'request_type' => 'LTO Registration Fees',
+                            'brand' => 'OMODA & JAECOO',
+                            'branch' => 'OMODA & JAECOO MAKATI',
+                            'from_region' => 'NCR',
+                            'from_department' => 'LTO NCR Department',
+                            'to_department' => 'Finance Department',
+                            'requested_date' => '2026-12-11',
+                            'request_series_code' => 'OMO NCR 12 001 26',
+                            'request_series_code_manual' => false,
+                            'payment_mode' => 'Check',
+                            'check_pay_to' => 'LTO',
+                            'record_ids' => [$record->id],
+                        ],
+                    ],
+                ],
+            ])
+            ->get(route('rfp.create', ['draft' => $token]))
+            ->assertOk()
+            ->assertSee('id="seriesCode" form="rfpForm" class="form-control rfp-muted-field" value="OJ NCR 12 001 26" maxlength="100" readonly required', false)
+            ->assertSee('id="previewSeriesCode" style="font-weight:bold">OJ NCR 12 001 26<', false)
+            ->assertSee('id="previewRfpNumber">OJ NCR 12 001 26<', false)
+            ->assertSee('id="previewRfpNumberPage2">OJ NCR 12 001 26<', false);
+    }
+
     private function assertInvalidSeries(callable $action): void
     {
         try {

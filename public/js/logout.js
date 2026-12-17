@@ -51,6 +51,7 @@
                     if (typeof window !== 'undefined' && window.sessionStorage) {
                         window.sessionStorage.clear();
                     }
+                    void window.GLSUploadDrafts?.clearAll?.();
                 } catch (_) {
                     // Browser storage may be restricted.
                 }

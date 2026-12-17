@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\ProfileUpdateRequest;
+use App\Services\EmergencyUploadBackup;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -28,9 +29,10 @@ class ProfileController extends Controller
     /**
      * Update the user's profile information.
      */
-    public function update(ProfileUpdateRequest $request): RedirectResponse
+    public function update(ProfileUpdateRequest $request, EmergencyUploadBackup $backup): RedirectResponse
     {
         $user = $request->user();
+        $beforeProfile = $user->only(['name', 'email', 'email_verified_at']);
         $user->fill($request->safe()->only(['name', 'email']));
 
         if ($user->isDirty('email')) {
@@ -51,9 +53,25 @@ class ProfileController extends Controller
         }
 
         try {
+            if ($newPhotoPath !== null) {
+                $backup->capture($request->file('profile_photo'), 'profile-photos', 'public', $newPhotoPath);
+            }
             if (! $user->saveOrFail()) {
                 throw new RuntimeException('Unable to save the profile changes.');
             }
+            \App\Services\UserActivityLogger::record(
+                module: 'Profile',
+                action: 'profile.updated',
+                description: "Updated own profile ({$user->name}).",
+                subject: $user,
+                subjectLabel: $user->name,
+                beforeState: ['name' => $beforeProfile['name'], 'email' => $beforeProfile['email']],
+                afterState: ['name' => $user->name, 'email' => $user->email],
+                undoHandler: 'undo_profile_updated',
+                undoPayload: ['user_id' => $user->id, 'before' => ['name' => $beforeProfile['name'], 'email' => $beforeProfile['email'], 'email_verified_at' => $beforeProfile['email_verified_at']?->toDateTimeString()]],
+                actor: $user,
+                request: $request,
+            );
         } catch (Throwable $exception) {
             if ($newPhotoPath !== null) {
                 Storage::disk('public')->delete($newPhotoPath);

@@ -11,12 +11,63 @@
     let lastAction = null;
     let releaseBackgroundKeepAlive = null;
 
+    let beforeUnloadBound = false;
+    let navBarEl = null;
+
+    function showNavBar() {
+        try {
+            if (!document.body || typeof document.createElement !== 'function') return;
+            if (!navBarEl || !navBarEl.isConnected) {
+                navBarEl = document.getElementById('glsTopNavProgress');
+                if (!navBarEl) {
+                    navBarEl = document.createElement('div');
+                    navBarEl.id = 'glsTopNavProgress';
+                    navBarEl.className = 'gls-nav-progress';
+                    navBarEl.setAttribute('aria-hidden', 'true');
+                    document.body.appendChild(navBarEl);
+                }
+            }
+            navBarEl.classList.remove('is-done');
+            navBarEl.classList.add('is-active');
+        } catch (_) {
+            // Synthetic DOM environments may omit body/classList.
+        }
+    }
+
+    function hideNavBar() {
+        if (!navBarEl) return;
+        navBarEl.classList.remove('is-active', 'is-done');
+    }
+
+    function onBeforeUnload(event) {
+        // A browser Leave/Stay warning owns interaction while open. Staying on
+        // an import with unsaved files emits no pageshow, so release that navigation.
+        queueMicrotask(() => { if (event.defaultPrevented && (navigating || sidebarNavigationPending)) cancelNavigation(); });
+    }
+
+    function syncBeforeUnloadListener() {
+        const shouldListen = navigating || sidebarNavigationPending;
+        if (shouldListen && !beforeUnloadBound) {
+            window.addEventListener('beforeunload', onBeforeUnload);
+            beforeUnloadBound = true;
+        } else if (!shouldListen && beforeUnloadBound) {
+            window.removeEventListener('beforeunload', onBeforeUnload);
+            beforeUnloadBound = false;
+        }
+    }
+
     function busy() {
         return navigating || tasks.size > 0;
     }
 
+    function hasBackgroundWork() {
+        // Only hold a Web Lock for active mutations/uploads, NOT for plain page navigations
+        // (an active Web Lock during unload disables Chromium/Firefox BFCache).
+        return tasks.size > (tasks.has(navigationToken) ? 1 : 0);
+    }
+
     function syncBackgroundKeepAlive() {
-        if (busy()) {
+        if (hasBackgroundWork()) {
             if (!releaseBackgroundKeepAlive && typeof window.GLSBackgroundLoading?.keepAlive === 'function') {
                 releaseBackgroundKeepAlive = window.GLSBackgroundLoading.keepAlive();
             }
@@ -90,6 +141,8 @@
         navigating = true;
         navigationToken.control = actionControl(preferred);
         tasks.add(navigationToken);
+        syncBeforeUnloadListener();
+        showNavBar();
         render();
         return true;
     }
@@ -98,6 +151,8 @@
         navigating = false;
         sidebarNavigationPending = false;
         tasks.delete(navigationToken);
+        syncBeforeUnloadListener();
+        hideNavBar();
         render();
     }
 
@@ -107,6 +162,8 @@
         tasks.clear();
         activations = new WeakMap();
         lastAction = null;
+        syncBeforeUnloadListener();
+        hideNavBar();
         render();
     }
 
@@ -118,7 +175,9 @@
     }
 
     function safeDialogControl(target) {
-        return target?.closest?.('.gls-system-dialog[open], .rfp-validation-modal[open]');
+        if (target?.closest?.('.gls-system-dialog[open], .rfp-validation-modal[open]')) return true;
+        const viewerClose = target?.closest?.('[data-viewer-close]');
+        return Boolean(viewerClose && viewerClose.closest?.('.document-viewer')?.classList?.contains?.('open'));
     }
 
     function modified(event) {
@@ -160,6 +219,12 @@
         }
     }
 
+    function isDownloadUrl(url) {
+        if (!url) return false;
+        return /(?:^|\/)(?:export|download|pdf)(?:\/|$)/i.test(url.pathname)
+            || url.searchParams.get('download') === '1';
+    }
+
     function navigatesHere(target) {
         return !target || target.toLowerCase() === '_self';
     }
@@ -172,9 +237,11 @@
         if (!href || href.startsWith('#')) return;
         const url = internalUrl(link.href);
         const current = new URL(window.location.href);
-        if (!url || (url.pathname === current.pathname && url.search === current.search && url.hash)) return;
+        if (!url || isDownloadUrl(url) || (url.pathname === current.pathname && url.search === current.search && url.hash)) return;
         if (exempt(event.target)) {
             sidebarNavigationPending = true;
+            syncBeforeUnloadListener();
+            showNavBar();
             return;
         }
         if (!navigation('Loading the next page...', link)) {
@@ -193,17 +260,21 @@
     function ordinaryForm(form, submitter) {
         const target = submitter?.getAttribute('formtarget') || form.target;
         const method = submitter?.getAttribute('formmethod') || form.method;
-        return !exempt(form) && !form.closest('[data-loading-skip]') && navigatesHere(target) && String(method).toLowerCase() !== 'dialog';
+        const action = submitter?.getAttribute('formaction') || form.getAttribute?.('action') || form.action;
+        const url = action ? internalUrl(action) : null;
+        return !exempt(form) && !form.closest('[data-loading-skip]') && !isDownloadUrl(url) && navigatesHere(target) && String(method).toLowerCase() !== 'dialog';
     }
 
     document.addEventListener('submit', event => {
         if (event.defaultPrevented) return;
         if (exempt(event.target)) {
             sidebarNavigationPending = true;
+            syncBeforeUnloadListener();
+            showNavBar();
             return;
         }
         if (!ordinaryForm(event.target, event.submitter)) return;
-        if (!navigation('Submitting your request...', event.submitter || event.target.querySelector('button[type="submit"], input[type="submit"]'))) {
+        if (!navigation('Generating your request...', event.submitter || event.target.querySelector('button[type="submit"], input[type="submit"]'))) {
             stop(event);
             return;
         }
@@ -215,8 +286,12 @@
     const nativeSubmit = window.HTMLFormElement?.prototype.submit;
     if (nativeSubmit) {
         window.HTMLFormElement.prototype.submit = function(...args) {
-            if (exempt(this)) sidebarNavigationPending = true;
-            if (ordinaryForm(this) && !navigation('Submitting your request...', this.querySelector('button[type="submit"], input[type="submit"]'))) return;
+            if (exempt(this)) {
+                sidebarNavigationPending = true;
+                syncBeforeUnloadListener();
+                showNavBar();
+            }
+            if (ordinaryForm(this) && !navigation('Generating your request...', this.querySelector('button[type="submit"], input[type="submit"]'))) return;
             try {
                 return nativeSubmit.apply(this, args);
             } catch (error) {
@@ -273,9 +348,4 @@
 
     window.addEventListener('pageshow', reset);
     window.addEventListener('pagehide', reset);
-    window.addEventListener('beforeunload', event => {
-        // A browser Leave/Stay warning owns interaction while open. Staying on
-        // an import with unsaved files emits no pageshow, so release that navigation.
-        queueMicrotask(() => { if (event.defaultPrevented && (navigating || sidebarNavigationPending)) cancelNavigation(); });
-    });
 })();

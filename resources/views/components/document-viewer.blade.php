@@ -21,7 +21,7 @@
             <div class="document-viewer-actions">
                 <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" data-viewer-new-tab>New tab</a>
                 <a href="#" class="btn btn-secondary btn-sm" data-viewer-download download>Download</a>
-                <button type="button" class="modal-close" data-viewer-close aria-label="Close document preview">&times;</button>
+                <button type="button" class="modal-close" data-viewer-close data-loading-exempt data-allow-repeat aria-label="Close document preview">&times;</button>
             </div>
         </div>
         <div class="modal-body document-viewer-body" data-viewer-body aria-busy="false">
@@ -45,7 +45,10 @@
         </div>
         <div class="modal-footer document-viewer-footer">
             <span data-viewer-audit></span>
-            <button type="button" class="btn btn-secondary btn-sm" data-viewer-close>Close</button>
+            <div style="display:flex;align-items:center;gap:8px;">
+                <button type="submit" class="btn btn-secondary btn-sm" data-viewer-undo hidden>Undo</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-viewer-close data-loading-exempt data-allow-repeat>Close</button>
+            </div>
         </div>
     </div>
 </div>

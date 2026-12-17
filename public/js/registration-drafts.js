@@ -3,8 +3,25 @@
 
     const databaseName = 'GLS_VehicleRegistrationStorage';
     const legacyDatabaseName = 'GLPS_VehicleRegistrationStorage';
+    const migrationFlagKey = 'gls:reg-drafts-migrated-v1';
     const storeName = 'staged_documents';
     let migration = null;
+
+    function isLegacyMigrated() {
+        try {
+            return window.localStorage?.getItem(migrationFlagKey) === '1';
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function markLegacyMigrated() {
+        try {
+            window.localStorage?.setItem(migrationFlagKey, '1');
+        } catch (_) {
+            // Ignore storage restrictions.
+        }
+    }
 
     function open(name) {
         return new Promise((resolve, reject) => {
@@ -40,6 +57,7 @@
     }
 
     async function migrateLegacyDrafts() {
+        if (isLegacyMigrated()) return;
         let current = null;
         let legacy = null;
         try {
@@ -50,7 +68,10 @@
                 read.onsuccess = () => resolve(read.result || []);
                 read.onerror = () => reject(read.error || new Error('Could not read legacy registration drafts.'));
             });
-            if (!records.length) return;
+            if (!records.length) {
+                markLegacyMigrated();
+                return;
+            }
 
             const copy = current.transaction(storeName, 'readwrite');
             const destination = copy.objectStore(storeName);
@@ -69,6 +90,7 @@
             const source = cleanup.objectStore(storeName);
             records.forEach(record => source.delete(record.storage_key));
             await complete(cleanup);
+            markLegacyMigrated();
         } finally {
             if (current) current.close();
             if (legacy) legacy.close();

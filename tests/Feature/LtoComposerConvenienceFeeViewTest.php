@@ -127,6 +127,7 @@ class LtoComposerConvenienceFeeViewTest extends TestCase
         $table = $xpath->query('//table[@id="unifiedProcessingTable"]//section[@data-composer-inline-fees]//table[@data-table-key="lto-composer-plate-requests"]')->item(0);
         $this->assertNotNull($table);
         $this->assertTrue($table->hasAttribute('data-resizable-columns'));
+        $this->assertSame('true', $table->getAttribute('data-table-fill-width'));
         $this->assertFalse($table->hasAttribute('data-table-reorder'));
         $this->assertSame('auto', $table->getAttribute('data-table-row-height'));
         $this->assertSame(0, $xpath->query('./tfoot', $table)->length);

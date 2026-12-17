@@ -75,11 +75,15 @@ function setup() {
     const footerClose = new Element(document, 'button');
     const status = new Element(document, 'p');
     const subtitle = new Element(document, 'p');
+    const loadingOverlay = new Element(document, 'div');
+    loadingOverlay.hidden = true;
+    const loadingText = new Element(document, 'span');
     const controls = [close, frame, footerClose, documents, download, print];
     const nodes = {
         '[data-receipt-frame]': frame, '[data-receipt-print]': print, '[data-receipt-download]': download,
         '[data-receipt-status]': status, '[data-receipt-subtitle]': subtitle, '[data-receipt-close]': close,
-        '[data-receipt-documents]': documents,
+        '[data-receipt-documents]': documents, '[data-receipt-loading]': loadingOverlay,
+        '[data-receipt-loading-text]': loadingText,
     };
     modal.querySelector = selector => nodes[selector] || null;
     modal.querySelectorAll = selector => selector === '[data-receipt-close]'
@@ -134,7 +138,7 @@ function setup() {
         target.dispatchEvent(event);
         return event;
     }
-    return { document, window, modal, frame, print, download, documents, close, footerClose, status, subtitle, timers, printCalls, trigger, open, receipt, load, key };
+    return { document, window, modal, frame, print, download, documents, close, footerClose, status, subtitle, loadingOverlay, loadingText, timers, printCalls, trigger, open, receipt, load, key };
 }
 
 test('the upload link always points to the selected vehicles receipt documents', () => {
@@ -203,10 +207,13 @@ test('Step 3 posts the same checklist and remarks to the preview and PDF', async
     state.document.createElement = tag => {
         if (tag === 'input') return {};
         return {
+            attributes: {},
             fields: [],
+            setAttribute(name, value) { this.attributes[name] = String(value); },
             append(input) { this.fields.push(input); },
             submit() {
                 submissions.push({ method: this.method, url: this.action, target: this.target,
+                    loadingSkip: Object.hasOwn(this.attributes, 'data-loading-skip'),
                     data: Object.fromEntries(this.fields.map(input => [input.name, input.value])) });
             },
             remove() {},
@@ -217,6 +224,7 @@ test('Step 3 posts the same checklist and remarks to the preview and PDF', async
     const [preview] = submissions;
     assert.equal(preview.method, 'POST');
     assert.equal(preview.target, state.frame.name);
+    assert.equal(preview.loadingSkip, true);
     assert.equal(preview.url.split('?')[0], link.href);
     assert.deepEqual(preview.data, {
         _token: 'csrf-token', receipt_remarks: remarks.value,
@@ -229,7 +237,7 @@ test('Step 3 posts the same checklist and remarks to the preview and PDF', async
     const click = { type: 'click' };
     await state.download.dispatchEvent(click);
     assert.equal(click.defaultPrevented, true);
-    assert.deepEqual(submissions[1], { ...preview, url: link.dataset.receiptPdf, target: '_self' });
+    assert.deepEqual(submissions[1], { ...preview, url: link.dataset.receiptPdf, target: '_self', loadingSkip: true });
 
     fieldset.disabled = true;
     state.open(link);
@@ -385,4 +393,120 @@ test('closing during a pending receipt load prevents late readiness from reactiv
     fonts.resolve();
     await pending;
     assertClosed(state, link);
+});
+
+test('clicking Download PDF shows loading screen while generating PDF and hides it when download finishes', async () => {
+    const document = new Target();
+    document.URL = 'http://gls.test/lto/11?modal=1';
+    document.baseURI = document.URL;
+    document.body = new Element(document, 'body');
+    document.body.style.overflow = 'scroll';
+    const createdLinks = [];
+    document.body.append = () => {};
+    document.createElement = tag => {
+        const el = new Element(document, tag);
+        el.clicked = false;
+        el.click = () => { el.clicked = true; };
+        el.remove = () => {};
+        if (tag === 'a') createdLinks.push(el);
+        return el;
+    };
+
+    const modal = new Element(document);
+    modal.setAttribute('aria-hidden', 'true');
+    const frame = new Element(document, 'iframe');
+    frame.src = 'about:blank';
+    const print = new Element(document, 'button');
+    print.disabled = true;
+    const download = new Element(document, 'a');
+    download.setAttribute('aria-disabled', 'true');
+    const close = new Element(document, 'button');
+    const status = new Element(document, 'p');
+    const subtitle = new Element(document, 'p');
+    const loadingOverlay = new Element(document, 'div');
+    loadingOverlay.hidden = true;
+    const loadingText = new Element(document, 'span');
+    const nodes = {
+        '[data-receipt-frame]': frame, '[data-receipt-print]': print, '[data-receipt-download]': download,
+        '[data-receipt-status]': status, '[data-receipt-subtitle]': subtitle, '[data-receipt-close]': close,
+        '[data-receipt-loading]': loadingOverlay, '[data-receipt-loading-text]': loadingText,
+    };
+    modal.querySelector = selector => nodes[selector] || null;
+    modal.querySelectorAll = selector => selector === '[data-receipt-close]' ? [close] : [];
+    document.getElementById = id => id === 'vehicle-receipt-modal' ? modal : null;
+    frame.contentWindow = { location: { href: 'about:blank' }, focus() {}, print() {} };
+
+    const fetchDeferred = deferred();
+    const fetchCalls = [];
+    const revokedUrls = [];
+    class FakeURL extends URL {
+        static createObjectURL() { return 'blob:http://gls.test/pdf-1'; }
+        static revokeObjectURL(url) { revokedUrls.push(url); }
+    }
+    const timers = [];
+    vm.runInNewContext(source, {
+        document,
+        window: { location: { href: document.URL } },
+        URL: FakeURL,
+        URLSearchParams,
+        AbortController,
+        fetch(url, options) {
+            fetchCalls.push({ url, options });
+            return fetchDeferred.promise;
+        },
+        setTimeout(cb) { timers.push(cb); return timers.length; },
+        clearTimeout() {},
+    });
+
+    const opener = new Element(document, 'a');
+    opener.setAttribute('data-receipt-open', '');
+    opener.href = 'http://gls.test/lto/11/receipt';
+    opener.dataset = { receiptLabel: 'CS-11', receiptPdf: 'http://gls.test/lto/11/receipt/pdf?download=1' };
+
+    document.dispatchEvent({ type: 'click', button: 0, target: opener, defaultPrevented: false });
+    const receiptDoc = new Target();
+    receiptDoc.URL = opener.href;
+    receiptDoc.images = [];
+    receiptDoc.fonts = { ready: Promise.resolve() };
+    receiptDoc.querySelector = selector => selector === '[data-vehicle-receipt]' ? {} : null;
+    frame.contentDocument = receiptDoc;
+    await frame.dispatchEvent({ type: 'load' });
+
+    assert.equal(loadingOverlay.hidden, true);
+    assert.equal(download.getAttribute('aria-disabled'), null);
+
+    // Clicking Download PDF immediately shows loading screen and marks button busy.
+    const click = { type: 'click', defaultPrevented: false };
+    const downloadPromise = download.dispatchEvent(click);
+    assert.equal(click.defaultPrevented, true);
+    assert.equal(loadingOverlay.hidden, false);
+    assert.match(loadingText.textContent, /Generating PDF/);
+    assert.equal(download.getAttribute('data-gls-loading'), 'true');
+    assert.equal(download.getAttribute('aria-disabled'), 'true');
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, 'http://gls.test/lto/11/receipt/pdf?download=1');
+    assert.equal(fetchCalls[0].options.glsLoading, false);
+
+    // Resolve PDF fetch -> triggers blob download and hides loading screen.
+    fetchDeferred.resolve({
+        ok: true,
+        headers: {
+            get(name) {
+                if (name.toLowerCase() === 'content-type') return 'application/pdf';
+                if (name.toLowerCase() === 'content-disposition') return 'attachment; filename="receipt-CS-11.pdf"';
+                return null;
+            },
+        },
+        blob: async () => ({ type: 'application/pdf' }),
+    });
+    await downloadPromise;
+
+    assert.equal(loadingOverlay.hidden, true);
+    assert.equal(download.getAttribute('data-gls-loading'), null);
+    assert.equal(download.getAttribute('aria-disabled'), null);
+    assert.match(status.textContent, /PDF downloaded/);
+    assert.equal(createdLinks.length, 1);
+    assert.equal(createdLinks[0].clicked, true);
+    assert.equal(createdLinks[0].getAttribute('download'), 'receipt-CS-11.pdf');
+    assert.equal(createdLinks[0].getAttribute('data-loading-skip'), '');
 });

@@ -12,9 +12,6 @@
 .transfer-show-timeline h2, .transfer-show-summary h2 { margin: 0; color: #0f172a; font-size: 15px; font-weight: 800; }
 .transfer-show-timeline .rfp-timeline-guide-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 12px; margin-bottom: 12px; }
 .transfer-show-timeline .rfp-timeline-guide-header > span { color: #64748b; font-size: 11px; }
-.transfer-show-event + .transfer-show-event { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e2e8f0; }
-.transfer-show-event-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 12px; color: #334155; }
-.transfer-show-event-heading > span { color: #64748b; font-size: 11px; }
 .transfer-timeline-vertical { padding-left: 32px; }
 .transfer-timeline-vertical::before { left: 11px; }
 .transfer-timeline-vertical .step-node { left: -32px; width: 24px; height: 24px; font-size: 11.5px; }
@@ -35,7 +32,7 @@
 .transfer-show-page .transfer-document-info > span { font-size: 12px; }
 .transfer-show-empty { color: #64748b; font-size: 13px; }
 .transfer-reason-card, .transfer-attachments-card, .transfer-review-card { padding: 22px; margin-bottom: 20px; scroll-margin-top: 24px; }
-.transfer-reason-card h2, .transfer-retry-form h2, .transfer-review-card h2 { margin: 0 0 12px; color: #0f172a; font-size: 15px; font-weight: 800; }
+.transfer-reason-card h2, .transfer-review-card h2 { margin: 0 0 12px; color: #0f172a; font-size: 15px; font-weight: 800; }
 .transfer-reason-card { border-left: 4px solid #cbd5e1; }
 .transfer-reason-rejected { border-color: #fecaca; border-left-color: #dc2626; background: #fff7f7; }
 .transfer-reason-rejected h2 { color: #991b1b; }
@@ -43,25 +40,20 @@
 .transfer-reason-meta { margin-top: 12px; color: #64748b; font-size: 12px; }
 .transfer-attachments-card { margin-top: 16px; }
 .transfer-attachments-card:target { outline: 2px solid #93c5fd; outline-offset: 3px; }
-.transfer-attachments-jump { color: #0369a1; text-decoration: underline; text-underline-offset: 2px; }
 .transfer-request-reason-card, .transfer-attachments-card { padding: 22px; margin-bottom: 20px; }
+.transfer-request-reason-card { margin-top: 20px; }
 .transfer-request-reason-card h2 { margin-bottom: 12px; font-size: 15px; }
 .transfer-request-reason-card .transfer-reason-text { font-size: 15px; line-height: 1.75; }
-.transfer-retry-form { margin-top: 22px; padding-top: 20px; border-top: 1px solid #e2e8f0; }
-.transfer-form-help { margin: 0 0 18px; color: #64748b; font-size: 13px; line-height: 1.6; }
 .transfer-form-field { display: grid; gap: 7px; margin-bottom: 18px; }
 .transfer-form-field label { color: #334155; font-size: 12px; font-weight: 700; }
 .transfer-form-field .form-control { width: 100%; }
-.transfer-review-card .transfer-acceptance-fees { margin-bottom: 18px; }
-.transfer-review-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.transfer-review-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .transfer-review-form .transfer-form-field { min-width: 0; }
-.transfer-review-form .transfer-form-field .transfer-form-help { margin: 0; }
 .transfer-review-form .transfer-form-actions { grid-column: 1 / -1; }
 .transfer-form-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 .transfer-field-error { margin: 0; color: #b91c1c; font-size: 12px; }
 .transfer-reject-button { color: #b91c1c; border-color: #fecaca; }
 .transfer-resolution-choices { margin-top: 18px; padding-top: 16px; border-top: 1px solid #fecaca; }
-.transfer-resolution-choices .transfer-form-help { color: #7f1d1d; }
 .transfer-resolution-choices .transfer-form-actions { justify-content: flex-start; }
 .transfer-resolution-choices form { margin: 0; }
 .transfer-resolution-modal { box-sizing: border-box; width: min(620px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; color: #334155; box-shadow: 0 24px 64px rgb(15 23 42 / 25%); }

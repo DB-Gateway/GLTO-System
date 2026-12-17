@@ -20,7 +20,19 @@ class VehicleLtoCosting
             return $rows;
         }
 
-        $handle = fopen(__DIR__.'/../../database/data/vehicle_lto_costing_2026.csv', 'r');
+        $path = __DIR__.'/../../database/data/vehicle_lto_costing_2026.csv';
+        $cacheKey = 'glps:vehicle_lto_costing_rows:'.(@filemtime($path) ?: 0);
+        try {
+            if (\Illuminate\Container\Container::getInstance()->bound('cache')) {
+                $cached = \Illuminate\Support\Facades\Cache::get($cacheKey);
+                if (is_array($cached)) {
+                    return $rows = $cached;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        $handle = fopen($path, 'r');
         $headings = fgetcsv($handle, escape: '');
         $rows = [];
         try {
@@ -39,6 +51,13 @@ class VehicleLtoCosting
             }
         } finally {
             fclose($handle);
+        }
+
+        try {
+            if (\Illuminate\Container\Container::getInstance()->bound('cache')) {
+                \Illuminate\Support\Facades\Cache::put($cacheKey, $rows, 3600);
+            }
+        } catch (\Throwable) {
         }
 
         return $rows;

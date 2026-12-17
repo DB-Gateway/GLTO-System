@@ -74,7 +74,7 @@
                 }
                 const desired = button.dataset.documentAvailable !== 'true';
                 const message = desired
-                    ? 'Are you sure you want to confirm the Original CR copy? The original will be sent only to CNC for bank transmittal.'
+                    ? 'Are you sure you want to confirm the Original CR copy? The original will be sent only to CNC for bank/company transmittal.'
                     : 'Undo Original CR copy confirmation for this vehicle?';
                 const proceed = window.GLSDialog?.confirm
                     ? await window.GLSDialog.confirm(message, {

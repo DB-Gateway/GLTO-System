@@ -48,6 +48,7 @@
 .fee-diff-badge--payee{background:#ccfbf1;color:#0f766e;border:1px solid #99f6e4}
 .fee-diff-badge--area{background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd}
 .fee-diff-badge--brand{background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc}
+.fee-diff-badge--access{background:#e0e7ff;color:#3730a3;border:1px solid #a5b4fc}
 .fee-diff-badge--warn{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
 .fee-brand-prompt-card{background:#f0f9ff;border:1px solid #bae6fd;border-left:4px solid #0284c7;border-radius:8px;padding:16px 18px;margin-bottom:18px;color:#0c4a6e;font-size:13px}
 .fee-brand-prompt-item{background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
@@ -258,12 +259,7 @@
 
         <div class="fees-model-reference-heading">
             <div>
-                <h2>
-                    <span>Schedule Of Fees</span>
-                </h2>
-                @if($mayEditFees)
-                    <p>Export the current Fee Schedule template first, edit specific cells or rows, then import it to review and confirm changes.</p>
-                @endif
+
             </div>
             @if($mayEditFees)
             <div class="fees-template-actions">
@@ -1256,22 +1252,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (runId !== checkRunId || completing) return;
 
             if (serverOutcome && serverOutcome.ok) {
-                const nextValue = Math.min(100, progressValue + Math.max(0, elapsedSteps));
-                setCheckProgressDisplay(nextValue);
-
-                if (nextValue >= 100) {
-                    completing = true;
-                    clearCheckProgressRunner();
-                    setCheckProgressDisplay(100);
-                    setCheckProgressState('saved', 'Verified', 'Template check complete. Opening change review…');
-                    checkFinishTimer = scheduleBgTimeout(() => {
-                        endCheckKeepAlive();
-                        if (runId !== checkRunId) return;
-                        renderPreviewModal(serverOutcome.data, file.name);
-                    }, 500);
-                } else if (nextValue >= 45 && progressItem?.dataset.uploadState !== 'processing') {
-                    setCheckProgressState('processing', 'Checking sheets and calculating changes…');
-                }
+                completing = true;
+                clearCheckProgressRunner();
+                setCheckProgressDisplay(100);
+                setCheckProgressState('saved', 'Verified', 'Template check complete. Opening change review…');
+                checkFinishTimer = scheduleBgTimeout(() => {
+                    endCheckKeepAlive();
+                    if (runId !== checkRunId) return;
+                    renderPreviewModal(serverOutcome.data, file.name);
+                }, 100);
                 return;
             }
 
@@ -1434,12 +1423,14 @@ document.addEventListener('DOMContentLoaded', () => {
         applyBtn.disabled = false;
         cancelBtn.textContent = 'Cancel Import';
 
+        const isRoleAccess = c => String(c.kind || '').startsWith('role_access_');
         const areaChanges = changes.filter(c => (c.kind || '') === 'area');
         const payeeChanges = changes.filter(c => (c.kind || '') === 'payee');
-        const nonPayeeEdits = (Array.isArray(data.edits) ? data.edits : []).filter(e => !['payee', 'area'].includes(e.kind || ''));
-        const nonPayeeAdds = (Array.isArray(data.adds) ? data.adds : []).filter(a => !['payee', 'area'].includes(a.kind || ''));
-        const nonPayeeDeletes = (Array.isArray(data.deletes) ? data.deletes : []).filter(d => !['payee', 'area'].includes(d.kind || ''));
-        const totalChanges = changes.length || (nonPayeeEdits.length + nonPayeeAdds.length + nonPayeeDeletes.length + payeeChanges.length + areaChanges.length);
+        const roleAccessChanges = changes.filter(isRoleAccess);
+        const nonPayeeEdits = (Array.isArray(data.edits) ? data.edits : []).filter(e => !['payee', 'area'].includes(e.kind || '') && !isRoleAccess(e));
+        const nonPayeeAdds = (Array.isArray(data.adds) ? data.adds : []).filter(a => !['payee', 'area'].includes(a.kind || '') && !isRoleAccess(a));
+        const nonPayeeDeletes = (Array.isArray(data.deletes) ? data.deletes : []).filter(d => !['payee', 'area'].includes(d.kind || '') && !isRoleAccess(d));
+        const totalChanges = changes.length || (nonPayeeEdits.length + nonPayeeAdds.length + nonPayeeDeletes.length + payeeChanges.length + areaChanges.length + roleAccessChanges.length);
 
         let html = `
             <div role="status" style="background:#eff6ff;border:1px solid #bfdbfe;border-left:4px solid #3b82f6;padding:14px 16px;border-radius:8px;margin-bottom:18px;color:#1e40af;font-size:13px;line-height:1.5;">
@@ -1496,11 +1487,59 @@ document.addEventListener('DOMContentLoaded', () => {
                 <span class="fee-diff-badge fee-diff-badge--add">+ ${nonPayeeAdds.length} Row(s) to Add</span>
                 <span class="fee-diff-badge fee-diff-badge--delete">&minus; ${nonPayeeDeletes.length} Row(s) to Delete</span>
                 ${payeeChanges.length > 0 ? `<span class="fee-diff-badge fee-diff-badge--payee">👥 ${payeeChanges.length} Payee Update(s)</span>` : ''}
+                ${roleAccessChanges.length > 0 ? `<span class="fee-diff-badge fee-diff-badge--access">👤 ${roleAccessChanges.length} Account / Access Change(s)</span>` : ''}
                 ${areaChanges.length > 0 ? `<span class="fee-diff-badge fee-diff-badge--area">📍 ${areaChanges.length} New Area(s)</span>` : ''}
                 ${newBrands.length > 0 ? `<span class="fee-diff-badge fee-diff-badge--brand">🚗 ${newBrands.length} New Brand(s)</span>` : ''}
                 ${unrecognized.length > 0 ? `<span class="fee-diff-badge fee-diff-badge--warn">&#9888; ${unrecognized.length} Unrecognized Entry(s)</span>` : ''}
             </div>
         `;
+
+        if (roleAccessChanges.length > 0) {
+            html += `
+                <div class="table-card fee-diff-section">
+                    <div class="fee-diff-section-header">
+                        <h4>Account &amp; Role Access Changes (${roleAccessChanges.length})</h4>
+                        <span>Creates or updates accounts across DEALERS ACCESS and ACCOUNTS ACCESS</span>
+                    </div>
+                    <div class="table-responsive fee-diff-scroll">
+                        <table class="gls-table lto-style-table" style="font-size:12px;">
+                            <thead>
+                                <tr>
+                                    <th>Worksheet &amp; Box</th>
+                                    <th>Area</th>
+                                    <th>Account / Dealer</th>
+                                    <th>Role / Field</th>
+                                    <th>Change / Details</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${roleAccessChanges.map(item => {
+                                    const isAdd = item.action === 'add';
+                                    const actionLabel = item.kind === 'role_access_dealer_branch_add'
+                                        ? '+ New Branch'
+                                        : (isAdd ? '+ New Account' : 'Update');
+                                    const actionBadge = isAdd
+                                        ? `<span class="badge" style="background:#dcfce7;color:#166534;font-weight:700;">${actionLabel}</span>`
+                                        : `<span class="badge" style="background:#fef9c3;color:#854d0e;font-weight:700;">${actionLabel}</span>`;
+                                    const detailHtml = isAdd
+                                        ? `<span class="fee-diff-new">${esc(item.summary || '')}</span>`
+                                        : `<span class="fee-diff-old">${esc(item.old_value ?? '—')}</span> <span class="fee-diff-new">${esc(item.new_value ?? '—')}</span>`;
+                                    return `<tr>
+                                        <td><span class="fee-diff-box-code">${esc(item.sheet)}!${esc(item.cell)}</span></td>
+                                        <td>${esc(item.area)}</td>
+                                        <td><strong>${esc(item.target)}</strong></td>
+                                        <td>${esc(item.column)}</td>
+                                        <td>${detailHtml}</td>
+                                        <td>${actionBadge}</td>
+                                    </tr>`;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }
 
         if (areaChanges.length > 0) {
             html += `

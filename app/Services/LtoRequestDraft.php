@@ -26,12 +26,38 @@ class LtoRequestDraft
             'record_ids' => 'nullable|array|min:1|max:1000',
             'record_ids.*' => 'integer|min:1|distinct',
             'composer_resume' => ['nullable', 'string', 'max:80', 'regex:/\A[A-Za-z0-9-]+\z/'],
+            'sp_draft' => ['nullable', 'string', 'max:64', 'regex:/\A[A-Za-z0-9-]+\z/'],
         ]);
         $ids = isset($data['compose_record']) ? [$data['compose_record']] : ($data['record_ids'] ?? []);
         $type = ($data['compose_type'] ?? 'registration') === 'short_payment'
             ? LtoRequestWorkflow::SHORT_PAYMENT : LtoRequestWorkflow::REGISTRATION;
         $context = $this->context($request->user(), $ids, $type);
         $context['values'] = $context['defaults'];
+        $context['short_payment_draft'] = null;
+        if ($type === LtoRequestWorkflow::SHORT_PAYMENT) {
+            $spDraft = app(ShortPaymentDraftService::class)->findActiveForRecords(
+                $context['records']->modelKeys(),
+                $data['sp_draft'] ?? null,
+            );
+            if ($spDraft) {
+                $context['short_payment_draft'] = $spDraft;
+                $saved = is_array($spDraft->payload) ? $spDraft->payload : [];
+                foreach (array_keys($context['defaults']) as $field) {
+                    if ($field === 'request_series_code' && empty($saved['request_series_code_manual'])) {
+                        continue;
+                    }
+                    if (array_key_exists($field, $saved) && is_scalar($saved[$field]) && (string) $saved[$field] !== '') {
+                        $context['values'][$field] = (string) $saved[$field];
+                    }
+                }
+                if (! empty($saved['request_series_code_manual'])) {
+                    $context['values']['request_series_code_manual'] = true;
+                }
+                if (! empty($saved['short_payments']) && is_array($saved['short_payments'])) {
+                    $context['values']['short_payments'] = $saved['short_payments'];
+                }
+            }
+        }
         foreach (array_keys($context['defaults']) as $field) {
             $value = $request->old($field);
             if (is_scalar($value)) {
@@ -56,13 +82,17 @@ class LtoRequestDraft
         $this->workflow->ensureSameRequestGroup($records);
         if ($this->workflow->eligibleRecords($type, $user)->whereKey($ids)->count() !== count($ids)) {
             throw ValidationException::withMessages(['record_ids' => $type === LtoRequestWorkflow::SHORT_PAYMENT
-                ? 'Short payment requires confirmed OR and CR documents and no active short-payment request.'
+                ? 'Short payment requires an existing registration request (or closed import) and no active short-payment request.'
                 : 'One or more vehicles are no longer available for a registration request.']);
         }
         $record = $records->first();
         $region = RfpRates::canonicalArea((string) $record->region);
         $brand = strtoupper(trim($record->brand));
-        $branch = $records->pluck('branch')->filter()->unique()->implode(', ');
+        $branch = $records->pluck('branch')
+            ->map(fn ($b) => trim((string) $b))
+            ->filter()
+            ->unique(fn ($b) => mb_strtoupper($b))
+            ->implode(', ');
         $areaRates = RfpRates::all();
         if (! isset($areaRates[$region])) {
             throw ValidationException::withMessages(['from_region' => 'The selected vehicle has no configured area.']);
@@ -70,7 +100,7 @@ class LtoRequestDraft
         $sourceRfp = null;
         if ($type === LtoRequestWorkflow::SHORT_PAYMENT) {
             $records->load(['paymentRequestItems.registrationDocuments', 'paymentRequestItems.paymentRequest']);
-            $sources = $records->map(fn ($unit) => $unit->confirmedRegistrationItem()?->paymentRequest)->filter()->unique('id');
+            $sources = $records->map(fn ($unit) => $unit->registrationItem()?->paymentRequest)->filter()->unique('id');
             if ($sources->count() === 1) {
                 $candidate = $sources->first();
                 if ($candidate->canCreateShortPayment() && $this->workflow->visibleRequests($user)->whereKey($candidate->id)->exists()) {
@@ -78,8 +108,8 @@ class LtoRequestDraft
                 }
             }
         }
-        $fromArea = $user->assignedArea() ?? $region;
-        $processors = RfpRates::composerPayees($fromArea, $brand);
+        $fromArea = $user->canAccessArea($region) ? $region : ($user->assignedArea() ?? $region);
+        $processors = RfpRates::composerPayeesForArea($fromArea, $brand);
         $defaultPayee = RfpRates::ltoPayeeFor($fromArea, $brand, $record->model);
         $regionRate = $areaRates[$region] ?? [];
         $defaultConvenienceFee = number_format((float) ($regionRate['convenience_fee'] ?? 60.00), 2, '.', '');

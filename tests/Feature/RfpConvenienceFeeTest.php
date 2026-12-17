@@ -102,7 +102,7 @@ class RfpConvenienceFeeTest extends TestCase
         $convenienceCard = $pageXpath->query('//*[@id="rateCardConvenienceCharge"]')->item(0);
         $this->assertNotNull($convenienceCard);
         $this->assertFalse(str_contains($convenienceCard->getAttribute('style'), 'display:none'));
-        $this->assertSame(1, $pageXpath->query('//input[@id="seriesCode" and @name="request_series_code" and @required and not(@readonly)]')->length);
+        $this->assertSame(1, $pageXpath->query('//input[@id="seriesCode" and @name="request_series_code" and @required and @readonly]')->length);
         $this->assertSame(0, $pageXpath->query('//*[@id="previewConvenienceSubtotalRow"] | //*[@id="previewConvenienceFeeRow"] | //*[@id="previewScheduleConvenienceFeeRow"] | //*[@id="previewScheduleSummaryTotal"] | //*[@id="previewScheduleLiasonName"]')->length);
     }
 

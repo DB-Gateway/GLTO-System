@@ -35,6 +35,8 @@
         $currentStepNumber = (int) ($selectedDealerStep['number'] ?? ($receiptForm?->stepNumber() ?? 1));
         $currentStepDestination = $selectedDealerStep['destination'] ?? ($receiptForm?->isCncDestination() ? 'CNC' : 'Dealer');
         $isCncStage = $transmittedItems !== null && $currentStepDestination === 'CNC';
+        $receivingFormId = $receivingFormId ?? ('dealer-receiving-form-'.$receiptVehicle->id);
+        $checkboxIdSuffix = $checkboxIdSuffix ?? '';
     @endphp
     <div class="dealer-receipt-checklist" id="dealer-receipt-confirmation">
         @if($errors->dealerReceiptConfirmation->any())
@@ -78,9 +80,9 @@
                 @endforeach
             </div>
             @if($receiptVehicle->dealer_receipt_saved_at)
-                <p class="dealer-receipt-document-saved">Saved {{ $receiptVehicle->dealer_receipt_saved_at->copy()->timezone('Asia/Manila')->format('M d, Y g:i A') }}</p>
+                <p class="dealer-receipt-document-saved">{{ $receiptVehicle->dealer_receipt_saved_at->copy()->timezone('Asia/Manila')->format('M d, Y, g:i A') }}</p>
             @else
-                <p class="dealer-receipt-document-empty">The dealer has not saved a receiving confirmation.</p>
+                <p class="dealer-receipt-document-empty">Not yet saved.</p>
             @endif
         @else
             @php
@@ -92,7 +94,7 @@
                         ? $receiptStageState
                         : $receivingStages->checklist($receiptVehicle, $receiptStage, $receiptStageState));
             @endphp
-            <form id="dealer-receiving-form-{{ $receiptVehicle->id }}" method="POST" action="{{ route('lto.receipt-confirmation.update', $receiptVehicle) }}" class="dealer-receipt-confirmation" data-dealer-receipt-form data-cs-no="{{ $receiptVehicle->cs_no }}"
+            <form id="{{ $receivingFormId }}" method="POST" action="{{ route('lto.receipt-confirmation.update', $receiptVehicle) }}" class="dealer-receipt-confirmation" data-dealer-receipt-form data-cs-no="{{ $receiptVehicle->cs_no }}" data-stage="{{ $receiptStage }}"
                 @if(auth()->user()->isDealers()) data-confirm="{{ $stageChecklistReadOnly ? 'Confirm receipt of the items on this signed transmittal?' : ($plateFollowUpUnlocked ? 'Save Physical Plate as received? Previously saved OR/CR receiving timestamps will be preserved.' : 'Save only the checked items as received? Unchecked items will remain pending. Use Undo to edit this confirmation after saving.') }}" data-confirm-title="{{ $plateFollowUpUnlocked ? 'Save physical plate receipt?' : 'Save received items?' }}" data-confirm-accept="{{ $plateFollowUpUnlocked ? 'Save physical plate receipt' : 'Save received items' }}" data-confirm-cancel="Keep editing" data-confirm-tone="warning" @endif>
                 @csrf
                 @method('PATCH')
@@ -131,10 +133,10 @@
                                 $isPreserved = (!$stageChecklistReadOnly && $plateFollowUpUnlocked && !$isPlateField && $isCurrentChecked) || $isPriorDealerReceived;
                                 $inputDisabled = $stageChecklistReadOnly || $isPlateLocked || $isPreserved;
                                 $isCncPending = ($ownerStep['destination'] ?? null) === 'CNC' || ($ownerStep === null && $isFinancingReceipt);
-                                $pendingStateLabel = $isCncPending ? 'For submission to bank' : 'For receive by customer';
+                                $pendingStateLabel = $isCncPending ? 'Pending' : 'For receive by customer';
                                 if ($isCncStage) {
                                     $stateLabel = $isDisplayChecked
-                                        ? ($ownerConfirmed ? 'Confirmed (CNC)' : 'For submission to bank')
+                                        ? ($ownerConfirmed ? 'Confirmed (CNC)' : 'Pending')
                                         : 'Not included (CNC)';
                                     $labelTitle = $stateLabel;
                                 } elseif ($isCurrentChecked) {
@@ -186,9 +188,9 @@
                         @endforeach
                     </div>
                     @unless($stageChecklistReadOnly)
-                        <label class="dealer-receipt-remarks" for="dealer-receipt-remarks-{{ $receiptVehicle->id }}">
+                        <label class="dealer-receipt-remarks" for="dealer-receipt-remarks-{{ $receiptVehicle->id }}{{ $checkboxIdSuffix }}">
                             <span>Remarks</span>
-                            <textarea class="form-control" id="dealer-receipt-remarks-{{ $receiptVehicle->id }}" name="receipt_remarks"
+                            <textarea class="form-control" id="dealer-receipt-remarks-{{ $receiptVehicle->id }}{{ $checkboxIdSuffix }}" name="receipt_remarks"
                                 rows="1">{{ !$receiptDisabled ? old('receipt_remarks', $receiptStageState['remarks'] ?? '') : ($receiptStageState['remarks'] ?? '') }}</textarea>
                         </label>
                     @endunless

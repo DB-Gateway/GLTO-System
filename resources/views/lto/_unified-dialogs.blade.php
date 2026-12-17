@@ -13,6 +13,42 @@
         </div>
     </div>
 </div>
+
+<div class="gls-modal" id="selectRfpTypeModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="selectRfpTypeModalTitle" aria-describedby="selectRfpTypeModalDescription">
+    <div class="modal-card">
+        <div class="modal-header">
+            <h3 class="modal-title" id="selectRfpTypeModalTitle">Select RFP type</h3>
+            <button type="button" class="modal-close" data-close-dialog aria-label="Close RFP type selection">&times;</button>
+        </div>
+        <div class="modal-body">
+            <p id="selectRfpTypeModalDescription" style="margin:0 0 12px;color:#475569;font-size:13.5px;line-height:1.45;">
+                Choose which RFP type you want to select all available vehicles for.
+            </p>
+            <div data-select-rfp-type-list style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;"></div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-close-dialog data-modal-autofocus>Cancel</button>
+        </div>
+    </div>
+</div>
+
+<div class="gls-modal" id="selectRequestGroupModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="selectRequestGroupModalTitle" aria-describedby="selectRequestGroupModalDescription">
+    <div class="modal-card">
+        <div class="modal-header">
+            <h3 class="modal-title" id="selectRequestGroupModalTitle" data-select-group-title>Multiple groups available</h3>
+            <button type="button" class="modal-close" data-close-dialog aria-label="Close group selection">&times;</button>
+        </div>
+        <div class="modal-body">
+            <p id="selectRequestGroupModalDescription" data-select-group-description style="margin:0 0 12px;color:#475569;font-size:13.5px;line-height:1.45;">
+                Select one brand and area below to select all of its available vehicles across branches.
+            </p>
+            <div data-select-group-list style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;"></div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-close-dialog data-modal-autofocus>Cancel</button>
+        </div>
+    </div>
+</div>
 @endcan
 
 @can('manage-vehicle-records')

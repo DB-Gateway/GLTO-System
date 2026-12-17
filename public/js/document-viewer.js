@@ -106,6 +106,18 @@
             control('download').href = downloadUrl || '#';
             control('download').download = options.filename || 'registration-document';
             control('download').hidden = !downloadUrl;
+            const undoBtn = control('undo');
+            if (undoBtn) {
+                const undoFormId = options.undoForm || '';
+                const undoFormEl = undoFormId ? document.getElementById(undoFormId) : null;
+                if (undoFormEl) {
+                    undoBtn.setAttribute('form', undoFormId);
+                    undoBtn.hidden = false;
+                } else {
+                    undoBtn.removeAttribute('form');
+                    undoBtn.hidden = true;
+                }
+            }
             loading.hidden = false;
             body.setAttribute('aria-busy', 'true');
             if (typeof window.GLSBackgroundLoading?.keepAlive === 'function') {
@@ -177,7 +189,7 @@
         modal.querySelectorAll('[data-viewer-close]').forEach(button => button.addEventListener('click', close));
         control('retry').addEventListener('click', () => open(currentOptions, true));
         image.addEventListener('click', () => images.classList.toggle('is-zoomed'));
-        const instance = { open, close };
+        const instance = { open, close, isOpen: () => modal.classList.contains('open') };
         modalInstances.set(modal, instance);
         viewers.set(context, instance);
         return instance;
@@ -187,10 +199,25 @@
     window.openRfpDocumentViewer = options => viewer('rfp')?.open(options);
     window.closeRfpDocumentViewer = () => viewer('rfp')?.close();
     window.openLtoDocumentViewer = options => viewer('lto')?.open(options);
-    window.closeLtoDocumentViewer = () => viewer('lto')?.close();
 
     document.addEventListener('click', event => {
-        const trigger = event.target.closest('.rfp-doc-preview-trigger, .lto-doc-preview-trigger, .transfer-doc-preview-trigger, .dealer-receipt-doc-preview-trigger');
+        const closeButton = event.target?.closest?.('[data-viewer-close]');
+        if (closeButton) {
+            const modal = closeButton.closest?.('[data-document-viewer]');
+            if (modal && modal.classList?.contains?.('open')) {
+                event.preventDefault();
+                const instance = modalInstances.get(modal) || viewer(modal.dataset?.documentViewer || 'lto');
+                if (instance?.isOpen?.()) {
+                    instance.close();
+                } else {
+                    modal.classList.remove('open');
+                    modal.setAttribute('aria-hidden', 'true');
+                    document.body.style.overflow = '';
+                }
+                return;
+            }
+        }
+        const trigger = event.target?.closest?.('.rfp-doc-preview-trigger, .lto-doc-preview-trigger, .transfer-doc-preview-trigger, .dealer-receipt-doc-preview-trigger');
         if (!trigger) return;
         const context = trigger.classList.contains('dealer-receipt-doc-preview-trigger') ? 'dealer-receipt'
             : trigger.classList.contains('rfp-doc-preview-trigger') ? 'rfp'
@@ -205,11 +232,23 @@
             filename: trigger.dataset.filename,
             vehicle: trigger.dataset.docVehicle,
             audit: trigger.dataset.audit,
+            undoForm: trigger.dataset.undoForm || '',
             previewSupported: trigger.dataset.previewSupported !== 'false',
             isBlob: false,
         });
     });
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') viewers.forEach(instance => instance.close());
+        if (event.key !== 'Escape') return;
+        let closedAny = false;
+        viewers.forEach(instance => {
+            if (instance.isOpen?.()) {
+                instance.close();
+                closedAny = true;
+            }
+        });
+        if (closedAny) {
+            event.preventDefault?.();
+            event.stopImmediatePropagation?.();
+        }
     });
 })();

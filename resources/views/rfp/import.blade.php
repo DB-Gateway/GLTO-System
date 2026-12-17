@@ -7,12 +7,14 @@
     $draft = $draft ?? [];
     $hasDraft = count($draft) > 0 || old('items') !== null;
     $value = fn($key, $default = '') => old($key, $draft[$key] ?? $default);
-    $selectedArea = $value('from_region', 'NCR');
+    $defaultImportArea = $regions[0] ?? 'NCR';
+    $selectedArea = $value('from_region', $defaultImportArea);
+    $effectiveArea = in_array($selectedArea, $regions, true) ? $selectedArea : $defaultImportArea;
     $selectedBrand = $value('brand');
-    $payeeOptions = \App\Services\RfpRates::payees(in_array($selectedArea, $regions, true) ? $selectedArea : 'NCR');
-    $thirdPartyPayees = \App\Services\RfpRates::thirdPartyPayees(in_array($selectedArea, $regions, true) ? $selectedArea : 'NCR', $selectedBrand ?: null);
+    $payeeOptions = \App\Services\RfpRates::payees($effectiveArea);
+    $thirdPartyPayees = \App\Services\RfpRates::thirdPartyPayees($effectiveArea, $selectedBrand ?: null);
     $selectedPayee = $value('check_pay_to');
-    $isRehistroPayee = \App\Services\RfpRates::isThirdPartyPayee($selectedPayee, in_array($selectedArea, $regions, true) ? $selectedArea : 'NCR', $selectedBrand ?: null);
+    $isRehistroPayee = \App\Services\RfpRates::isThirdPartyPayee($selectedPayee, $effectiveArea, $selectedBrand ?: null);
     $rows = old('items', $draft['items'] ?? []);
     $rows = count($rows) > 0 ? $rows : [['account_number' => '', 'item_description' => '', 'amount' => '']];
 @endphp
@@ -31,7 +33,7 @@
         @csrf
         <input type="hidden" name="items_json" id="importItemsJson" value="">
         <input type="hidden" name="item_count" id="importItemCount" value="{{ count($rows) }}">
-        <div class="rfp-switch-bar"><div><strong>2. Review the request</strong></div><label class="rfp-switch-label" for="importRegistrationSwitch">Registration RFP <span class="rfp-switch"><input type="checkbox" role="switch" id="importRegistrationSwitch" @checked($value('request_type', 'LTO Registration Fees') !== 'LTO Fees - Short Payment')><span class="rfp-switch-track"></span></span></label></div>
+        <div class="rfp-switch-bar"><div><strong>2. Review the request</strong></div><label class="rfp-switch-label" for="importRegistrationSwitch">RFP Registration <span class="rfp-switch"><input type="checkbox" role="switch" id="importRegistrationSwitch" @checked($value('request_type', 'LTO Registration Fees') !== 'LTO Fees - Short Payment')><span class="rfp-switch-track"></span></span></label></div>
         <input type="hidden" name="request_type" id="importRequestType" value="{{ $value('request_type') === 'LTO Fees - Short Payment' ? 'LTO Fees - Short Payment' : 'LTO Registration Fees' }}">
         <div class="rfp-section rfp-section-body">
             <h2 class="rfp-section-title">Form details</h2>
@@ -94,7 +96,9 @@
 <script>
 (() => {
     const rows = document.getElementById('importRows'), areaRates = {{ Js::from($areaRates) }}, area = document.getElementById('importArea'), payee = document.getElementById('importPayee');
-    const thirdPartyPayees = {{ Js::from($thirdPartyPayees ?? ['REHISTRO PH']) }};
+    const payeesByArea = {{ Js::from($payeesByArea ?? []) }};
+    const thirdPartyPayeesByArea = {{ Js::from($thirdPartyPayeesByArea ?? []) }};
+    let thirdPartyPayees = {{ Js::from($thirdPartyPayees ?? ['REHISTRO PH']) }};
     const isThirdPartyPayeeValue = value => {
         const normalized = String(value ?? '').trim().toUpperCase();
         return normalized === 'REHISTRO PH' || normalized.includes('REHISTRO') || (Array.isArray(thirdPartyPayees) && thirdPartyPayees.some(item => String(item ?? '').trim().toUpperCase() === normalized));
@@ -142,6 +146,15 @@
         try { const response = await fetch(url, {headers:{Accept:'application/json'}, signal:seriesRequest.signal}); if (response.ok) { const data = await response.json(); output.value = data.request_series_code || 'Assigned automatically on save'; } } catch (error) { if (error.name !== 'AbortError') output.value = 'Assigned automatically on save'; }
     }
     area.addEventListener('change', () => {
+        const areaPayees = Array.isArray(payeesByArea[area.value]) ? payeesByArea[area.value] : [];
+        if (areaPayees.length > 0) {
+            const currentPayee = payee.value;
+            payee.replaceChildren(new Option('Choose an LTO area', ''), ...areaPayees.map(name => new Option(name, name)));
+            if (areaPayees.includes(currentPayee)) payee.value = currentPayee;
+        }
+        if (Array.isArray(thirdPartyPayeesByArea[area.value])) {
+            thirdPartyPayees = thirdPartyPayeesByArea[area.value];
+        }
         const rate = areaRates[area.value];
         if (rate) { payee.value = rate.payee; document.getElementById('importLiason').value = rate.liaison; document.getElementById('importChannel').value = rate.payment_channel; }
         else payee.value = '';

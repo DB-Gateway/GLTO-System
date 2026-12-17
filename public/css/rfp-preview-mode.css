@@ -24,6 +24,68 @@
     font-weight: 600;
     overflow-wrap: anywhere;
 }
+.rfp-request-summary .rfp-summary-control {
+    display: none;
+    margin-top: 2px;
+}
+.rfp-request-summary .rfp-summary-control .form-control {
+    width: 100%;
+    min-height: 34px;
+    padding: 6px 10px;
+    font-size: 13px;
+    font-weight: 500;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"] .rfp-edit-panel {
+    display: none !important;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"] .rfp-create-grid-container {
+    grid-template-columns: minmax(0, 980px);
+    justify-content: center;
+}
+.rfp-preview-page[data-rfp-orientation="landscape"][data-rfp-inline-edit="true"] .rfp-create-grid-container,
+.rfp-preview-page[data-rfp-orientation="landscape"][data-rfp-mode="preview"] .rfp-create-grid-container {
+    grid-template-columns: minmax(0, 1280px);
+    justify-content: center;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"] .rfp-create-preview-column {
+    order: 1;
+    position: static;
+    max-height: none;
+    overflow: visible;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"] .rfp-create-main-column {
+    order: 2;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-request-summary [data-rfp-summary] {
+    display: none;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-request-summary .rfp-summary-control {
+    display: block;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-request-summary .rfp-summary-control[hidden] {
+    display: none;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-request-summary {
+    border-color: #93c5fd;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.08);
+}
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-approval-container .rfp-account-input,
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-approval-container .rfp-preview-signature-input,
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-document .rfp-preview-signature-input,
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .transmittal-paper .rfp-preview-signature-input {
+    background: #f8fafc;
+    border: 1px dashed #94a3b8;
+    border-radius: 3px;
+    cursor: text;
+}
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-approval-container .rfp-account-input:focus,
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-approval-container .rfp-preview-signature-input:focus,
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .rfp-document .rfp-preview-signature-input:focus,
+.rfp-preview-page[data-rfp-inline-edit="true"][data-rfp-mode="edit"] .transmittal-paper .rfp-preview-signature-input:focus {
+    background: #fff;
+    border-color: #2563eb;
+    outline: none;
+}
 .rfp-table-fees td {
     padding: 12px;
     text-align: right;

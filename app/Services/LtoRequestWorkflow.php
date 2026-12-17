@@ -32,6 +32,8 @@ class LtoRequestWorkflow
 
     public const PENDING_TRANSMITTAL_CNC = 'Pending Transmittal (CNC)';
 
+    public const PENDING_TRANSMITTAL_CUSTOMER = 'Pending Transmittal (Customer)';
+
     public const TRANSMITTAL_STATUS_LABELS = [
         'pending_transit' => self::PENDING_TRANSMITTAL,
         'transmitted' => 'Completed Transmittal',
@@ -57,6 +59,7 @@ class LtoRequestWorkflow
             'PENDING TRANSMITTAL (LTO)',
             'PENDING TRANSMITTAL (DEALER)',
             'PENDING TRANSMITTAL (CNC)',
+            'PENDING TRANSMITTAL (CUSTOMER)',
             'INCOMPLETE TRANSMITTAL',
             'PARTIAL COMPLETED',
             'PARTIALLY COMPLETED',
@@ -69,7 +72,6 @@ class LtoRequestWorkflow
 
         return [
             $normalize($record->brand),
-            $normalize(VehicleBranches::find($record->branch)['branch'] ?? $record->branch),
             RfpRates::canonicalArea((string) $record->region),
         ];
     }
@@ -77,7 +79,7 @@ class LtoRequestWorkflow
     public function ensureSameRequestGroup(Collection $records): void
     {
         if ($records->map(fn ($record) => $this->requestGroupKey($record))->unique()->count() > 1) {
-            throw ValidationException::withMessages(['record_ids' => 'Select vehicles from the same brand, branch and area for one request.']);
+            throw ValidationException::withMessages(['record_ids' => 'Select vehicles from the same brand and area for one request.']);
         }
     }
 
@@ -90,7 +92,39 @@ class LtoRequestWorkflow
         }
 
         if ($user->isCNC()) {
-            return $query->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $this->cncAreaAliases($user));
+            $aliases = $this->cncAreaAliases($user);
+
+            return $query->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+                ->where(fn (Builder $cnc) => $cnc
+                    ->whereHas('originalCrTransmittal', fn (Builder $form) => $form
+                        ->whereIn('customer_transmittals.document_plan->origin_area', $aliases))
+                    ->orWhere(fn (Builder $local) => $local->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases)
+                        ->whereDoesntHave('originalCrTransmittal', fn (Builder $form) => $form
+                            ->whereNotNull('customer_transmittals.document_plan->origin_area'))));
+        }
+
+        if ($user->isCentralAdmin() || $user->isLTOAdmin() || $user->isITAdmin()) {
+            $allowedAreas = $user->accessibleAreas();
+            if ($allowedAreas === []) {
+                return $query->whereRaw('1 = 0');
+            }
+            if (count($allowedAreas) < count(User::REGIONS)) {
+                $aliases = $this->areasAliases($allowedAreas);
+                if ($user->isLTOAdmin() || $user->isITAdmin()) {
+                    return $query->where(function (Builder $q) use ($aliases) {
+                        $q->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases)
+                            ->orWhere(function (Builder $sub) use ($aliases) {
+                                $sub->where('transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
+                                    ->whereIn(DB::raw('UPPER(TRIM(transfer_to_area))'), $aliases);
+                            })->orWhereHas('activeTransferRequest', fn (Builder $transfer) => $transfer->whereIn(DB::raw('UPPER(TRIM(to_area))'), $aliases))
+                            ->orWhere(fn (Builder $incompleteReturn) => $incompleteReturn->withIncompleteReturnedTransferForAreas($aliases));
+                    });
+                }
+
+                return $query->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases);
+            }
+
+            return $query;
         }
 
         if ($user->isDealers() || $user->isGM()) {
@@ -103,10 +137,25 @@ class LtoRequestWorkflow
                 return $query->whereRaw('1 = 0');
             }
 
+            $areaAliases = $this->areaAliases($user->assignedArea());
+            $branchNames = VehicleBranches::namesFor($branch['branch']);
+
             // SQLite uppercases ASCII only; normalize ñ explicitly for Las Piñas.
             // Compare entire names, never substrings, so branches remain isolated.
-            return $this->assignedAreaQuery($query, $user, 'region')
-                ->whereIn(DB::raw("UPPER(REPLACE(TRIM(lto_records.branch), 'ñ', 'Ñ'))"), VehicleBranches::namesFor($branch['branch']));
+            return $query->where(function (Builder $dealerScope) use ($areaAliases, $branchNames, $user) {
+                $dealerScope->where(function (Builder $local) use ($areaAliases, $branchNames) {
+                    $local->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $areaAliases)
+                        ->whereIn(DB::raw("UPPER(REPLACE(TRIM(lto_records.branch), 'ñ', 'Ñ'))"), $branchNames);
+                });
+
+                if ($user->isDealers()) {
+                    $branchJsonExpr = $dealerScope->getGrammar()->wrap('area_transfer_requests.undo_snapshot->before->branch');
+                    $dealerScope->orWhereHas('latestAcceptedTransferRequest', fn (Builder $transfer) => $transfer
+                        ->whereNull('area_transfer_requests.return_accepted_at')
+                        ->whereIn(DB::raw('UPPER(TRIM(area_transfer_requests.from_area))'), $areaAliases)
+                        ->whereIn(DB::raw("UPPER(REPLACE(TRIM(COALESCE({$branchJsonExpr}, '')), 'ñ', 'Ñ'))"), $branchNames));
+                }
+            });
         } elseif ($user->isBrandScopedViewer() || $user->isDealerGM()) {
             $brand = mb_strtoupper(VehicleBrands::normalize($user->brand));
             if ($brand === '') {
@@ -115,26 +164,32 @@ class LtoRequestWorkflow
 
             return $query->whereRaw('UPPER(TRIM(lto_records.brand)) = ?', [$brand]);
         } elseif ($user->isLTOSupervisor()) {
-            $area = $user->assignedArea();
-            if (! $area) {
+            $areas = $user->accessibleAreas();
+            if ($areas === []) {
                 return $query->whereRaw('1 = 0');
             }
-            $aliases = $this->areaAliases($area);
+            $aliases = $this->areasAliases($areas);
             $query->where(function (Builder $q) use ($aliases) {
                 $q->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases)
                     ->orWhere(function (Builder $sub) use ($aliases) {
                         $sub->where('transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
                             ->whereIn(DB::raw('UPPER(TRIM(transfer_to_area))'), $aliases);
-                    })->orWhereHas('activeTransferRequest', fn (Builder $transfer) => $transfer->whereIn(DB::raw('UPPER(TRIM(to_area))'), $aliases));
+                    })->orWhereHas('activeTransferRequest', fn (Builder $transfer) => $transfer->whereIn(DB::raw('UPPER(TRIM(to_area))'), $aliases))
+                    ->orWhere(fn (Builder $incompleteReturn) => $incompleteReturn->withIncompleteReturnedTransferForAreas($aliases));
             });
         } elseif ($user->isLTOStaff()) {
-            $area = $user->assignedArea();
-            if (! $area) {
+            $areas = $user->accessibleAreas();
+            if ($areas === []) {
                 return $query->whereRaw('1 = 0');
             }
-            $aliases = $this->areaAliases($area);
-            $query->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases);
-            $this->scopeRecordToProcessor($query, $user);
+            $aliases = $this->areasAliases($areas);
+            $query->where(function (Builder $staffScope) use ($aliases, $user) {
+                $staffScope->where(function (Builder $local) use ($aliases, $user) {
+                    $local->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases);
+                    $this->scopeRecordToProcessor($local, $user);
+                })->orWhere(fn (Builder $incompleteReturn) => $incompleteReturn
+                    ->withIncompleteReturnedTransferForAreas($aliases, $user->id));
+            });
         }
 
         return $query;
@@ -144,15 +199,23 @@ class LtoRequestWorkflow
     {
         return $query->where(function (Builder $staffQuery) use ($user) {
             $staffQuery->where(function (Builder $transferred) use ($user) {
-                $transferred->whereHas('latestAcceptedTransferRequest', fn (Builder $tr) => $tr->where('assigned_to', $user->id));
+                $transferred->whereHas('latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                    ->whereNull('area_transfer_requests.return_accepted_at')
+                    ->where('assigned_to', $user->id));
             })->orWhere(function (Builder $untransferred) use ($user) {
-                $untransferred->whereDoesntHave('latestAcceptedTransferRequest')
+                $untransferred->whereDoesntHave('latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                    ->whereNull('area_transfer_requests.return_accepted_at'))
                     ->where(function (Builder $own) use ($user) {
                         $own->where('lto_records.created_by', $user->id)
                             ->orWhereHas('paymentRequests', fn (Builder $pr) => $pr->where('requested_by', $user->id))
                             ->orWhere('lto_records.imported_closed_by', $user->id)
                             ->orWhereHas('paymentRequestItems', fn (Builder $pri) => $pri->where('registration_verified_by', $user->id))
-                            ->orWhereHas('paymentRequests', fn (Builder $pr) => $pr->where('closed_by', $user->id)->orWhere('finished_by', $user->id));
+                            ->orWhereHas('paymentRequests', fn (Builder $pr) => $pr->where('closed_by', $user->id)->orWhere('finished_by', $user->id))
+                            ->orWhereHas('latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                                ->whereNotNull('area_transfer_requests.return_accepted_at')
+                                ->where(fn (Builder $originActor) => $originActor
+                                    ->where('area_transfer_requests.requested_by', $user->id)
+                                    ->orWhere('area_transfer_requests.return_accepted_by', $user->id)));
                     });
             });
         });
@@ -160,7 +223,8 @@ class LtoRequestWorkflow
 
     public function scopeRecordUnassignedProcessor(Builder $query): Builder
     {
-        return $query->whereDoesntHave('latestAcceptedTransferRequest')
+        return $query->whereDoesntHave('latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+            ->whereNull('area_transfer_requests.return_accepted_at'))
             ->whereNull('lto_records.created_by')
             ->whereNull('lto_records.imported_closed_by')
             ->whereDoesntHave('paymentRequests', fn (Builder $pr) => $pr->whereNotNull('requested_by'));
@@ -170,15 +234,21 @@ class LtoRequestWorkflow
     {
         return $query->where(function (Builder $staffQuery) use ($user) {
             $staffQuery->where(function (Builder $transferred) use ($user) {
-                $transferred->whereHas('items.record.latestAcceptedTransferRequest', fn (Builder $tr) => $tr->where('assigned_to', $user->id));
+                $transferred->whereHas('items.record.latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                    ->whereNull('area_transfer_requests.return_accepted_at')
+                    ->where('assigned_to', $user->id));
             })->orWhere(function (Builder $untransferred) use ($user) {
-                $untransferred->whereDoesntHave('items.record.latestAcceptedTransferRequest')
+                $untransferred->whereDoesntHave('items.record.latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                    ->whereNull('area_transfer_requests.return_accepted_at'))
                     ->where(function (Builder $own) use ($user) {
                         $own->where('payment_requests.requested_by', $user->id)
                             ->orWhere('payment_requests.closed_by', $user->id)
                             ->orWhere('payment_requests.finished_by', $user->id)
                             ->orWhereHas('items', fn (Builder $pri) => $pri->where('registration_verified_by', $user->id))
-                            ->orWhereHas('items.record', fn (Builder $rec) => $rec->where('created_by', $user->id)->orWhere('imported_closed_by', $user->id));
+                            ->orWhereHas('items.record', fn (Builder $rec) => $rec->where('created_by', $user->id)->orWhere('imported_closed_by', $user->id))
+                            ->orWhereHas('items.record.latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                                ->whereNotNull('area_transfer_requests.return_accepted_at')
+                                ->where('area_transfer_requests.assigned_to', $user->id));
                     });
             });
         });
@@ -186,7 +256,8 @@ class LtoRequestWorkflow
 
     public function scopeRequestUnassignedProcessor(Builder $query): Builder
     {
-        return $query->whereDoesntHave('items.record.latestAcceptedTransferRequest')
+        return $query->whereDoesntHave('items.record.latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+            ->whereNull('area_transfer_requests.return_accepted_at'))
             ->whereNull('payment_requests.requested_by')
             ->whereDoesntHave('items.record', fn (Builder $rec) => $rec->whereNotNull('created_by')->orWhereNotNull('imported_closed_by'));
     }
@@ -196,8 +267,40 @@ class LtoRequestWorkflow
     {
         $query = AreaTransferRequest::query()->where('status', AreaTransferRequest::STATUS_AWAITING_APPROVAL);
         if (! $user->isITAdmin() && ! $user->isLTOAdmin()) {
-            $area = $user->assignedArea();
-            $query->whereIn('to_area', $area ? $this->areaAliases($area) : []);
+            $areas = $user->accessibleAreas();
+            $query->whereIn('to_area', $areas !== [] ? $this->areasAliases($areas) : []);
+        } elseif (! $user->hasAllAreaAccess()) {
+            $areas = $user->accessibleAreas();
+            $query->whereIn('to_area', $areas !== [] ? $this->areasAliases($areas) : []);
+        }
+
+        return $query;
+    }
+
+    /** Signed transfer returns waiting for the origin area to Accept and Transmit in Area Transfers. */
+    public function incomingReturnTransfers(User $user): Builder
+    {
+        $signedReturnForm = fn (Builder $form) => $form
+            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+            ->where('customer_transmittals.status', CustomerTransmittal::STATUS_TRANSMITTED)
+            ->whereNotNull('customer_transmittals.transmitted_at')
+            ->whereNotNull('customer_transmittals.path')
+            ->where('customer_transmittals.path', '!=', '');
+
+        $query = AreaTransferRequest::query()
+            ->where('area_transfer_requests.status', AreaTransferRequest::STATUS_ACCEPTED)
+            ->whereNull('area_transfer_requests.return_accepted_at')
+            ->where(fn (Builder $hasSigned) => $hasSigned
+                ->whereHas('returnTransmittals', $signedReturnForm)
+                ->orWhereHas('returnTransmittal', $signedReturnForm));
+
+        if ((! $user->isITAdmin() && ! $user->isLTOAdmin()) || ! $user->hasAllAreaAccess()) {
+            $areas = $user->accessibleAreas();
+            $aliases = $areas !== [] ? $this->areasAliases($areas) : [];
+            if ($aliases === []) {
+                return $query->whereRaw('1 = 0');
+            }
+            $query->whereIn(DB::raw('UPPER(TRIM(area_transfer_requests.from_area))'), $aliases);
         }
 
         return $query;
@@ -210,20 +313,39 @@ class LtoRequestWorkflow
         }
 
         $query = AreaTransferRequest::query();
-        if ($user->isITAdmin() || $user->isLTOAdmin()) {
+        if (($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess()) {
             return $query;
         }
 
-        $area = $user->assignedArea();
-        $aliases = $area ? $this->areaAliases($area) : [];
+        $areas = $user->accessibleAreas();
+        $aliases = $areas !== [] ? $this->areasAliases($areas) : [];
+        if ($aliases === []) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        if ($user->isITAdmin() || $user->isLTOAdmin()) {
+            return $query->where(fn (Builder $q) => $q->whereIn('from_area', $aliases)->orWhereIn('to_area', $aliases));
+        }
 
         return $query->where(function (Builder $query) use ($aliases, $tab, $user) {
             $query->where(function (Builder $origin) use ($aliases, $user) {
                 $origin->whereIn('from_area', $aliases);
                 if ($user->isLTOStaff()) {
-                    $origin->where(fn (Builder $staff) => $staff->where('requested_by', $user->id)
-                        ->orWhereHas('vehicle', fn (Builder $vehicle) => $vehicle->where('created_by', $user->id))
-                        ->orWhere('status', AreaTransferRequest::STATUS_REJECTED));
+                    $origin->where(function (Builder $staff) use ($user) {
+                        $signedReturnForm = fn (Builder $form) => $form
+                            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                            ->where('customer_transmittals.status', CustomerTransmittal::STATUS_TRANSMITTED)
+                            ->whereNotNull('customer_transmittals.transmitted_at')
+                            ->whereNotNull('customer_transmittals.path')
+                            ->where('customer_transmittals.path', '!=', '');
+
+                        $staff->where('requested_by', $user->id)
+                            ->orWhereHas('vehicle', fn (Builder $vehicle) => $vehicle->where('created_by', $user->id))
+                            ->orWhere('status', AreaTransferRequest::STATUS_REJECTED)
+                            ->orWhere('return_accepted_by', $user->id)
+                            ->orWhereHas('returnTransmittals', $signedReturnForm)
+                            ->orWhereHas('returnTransmittal', $signedReturnForm);
+                    });
                 }
             })->orWhere(function (Builder $destination) use ($aliases, $tab, $user) {
                 $destination->whereIn('to_area', $aliases)
@@ -246,8 +368,9 @@ class LtoRequestWorkflow
         if (! $user->can('view-area-transfers')) {
             return $query->whereRaw('1 = 0');
         }
-        if (! $user->isITAdmin() && ! $user->isLTOAdmin()) {
-            $aliases = $user->assignedArea() ? $this->areaAliases($user->assignedArea()) : [];
+        if ((! $user->isITAdmin() && ! $user->isLTOAdmin()) || ! $user->hasAllAreaAccess()) {
+            $areas = $user->accessibleAreas();
+            $aliases = $areas !== [] ? $this->areasAliases($areas) : [];
             $query->where(fn (Builder $transfer) => $transfer
                 ->whereIn('from_area', $aliases)->orWhereIn('to_area', $aliases));
         }
@@ -266,12 +389,18 @@ class LtoRequestWorkflow
         if (! $transfer) {
             return null;
         }
-        if (! $user->isITAdmin() && ! $user->isLTOAdmin()
-            && ! in_array($user->assignedArea(), [RfpRates::canonicalArea($transfer->from_area), RfpRates::canonicalArea($transfer->to_area)], true)) {
+        if ((! ($user->isITAdmin() || $user->isLTOAdmin()) || ! $user->hasAllAreaAccess())
+            && ! $user->canAccessArea($transfer->from_area)
+            && ! $user->canAccessArea($transfer->to_area)) {
             return null;
         }
 
-        return route('transfers.show', $transfer).($transfer->status === AreaTransferRequest::STATUS_REJECTED ? '#transfer-reason' : '');
+        return \App\Support\UnifiedShowUrl::forTransfer(
+            $transfer,
+            $record,
+            $user,
+            hash: $transfer->status === AreaTransferRequest::STATUS_REJECTED ? '#transfer-reason' : '#section-transfer'
+        );
     }
 
     /** Keep outgoing cards and table filters separate from the receiving area's inbox. */
@@ -283,12 +412,12 @@ class LtoRequestWorkflow
             ->orWhereHas('paymentRequests', fn (Builder $requests) => $requests
                 ->where('payment_requests.transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
                 ->orWhereHas('activeTransferRequest')));
-        if ($user->isITAdmin() || $user->isLTOAdmin()) {
+        if (($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess()) {
             return $query;
         }
 
-        $area = $user->assignedArea();
-        $aliases = $area ? $this->areaAliases($area) : [];
+        $areas = $user->accessibleAreas();
+        $aliases = $areas !== [] ? $this->areasAliases($areas) : [];
 
         return $query->where(fn (Builder $origin) => $origin
             ->whereIn('lto_records.transfer_from_area', $aliases)
@@ -333,31 +462,90 @@ class LtoRequestWorkflow
                         ->whereNull('lto_records.brand')
                         ->orWhereRaw('UPPER(TRIM(lto_records.brand)) <> ?', [$brand])));
         } elseif ($user->isLTOSupervisor()) {
-            $area = $user->assignedArea();
-            if (! $area) {
+            $areas = $user->accessibleAreas();
+            if ($areas === []) {
                 return $query->whereRaw('1 = 0');
             }
-            $aliases = $this->areaAliases($area);
-            $visibleRecords = $this->visibleRecords($user)->select('lto_records.id');
-            $query->where(function (Builder $q) use ($aliases, $visibleRecords) {
-                $q->where(function (Builder $regional) use ($aliases, $visibleRecords) {
+            $aliases = $this->areasAliases($areas);
+            $query->where(function (Builder $q) use ($aliases) {
+                $q->where(function (Builder $regional) use ($aliases) {
                     $regional->whereIn(DB::raw('UPPER(TRIM(payment_requests.from_region))'), $aliases)
-                        ->whereDoesntHave('items.record', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visibleRecords));
+                        ->whereNotExists(function ($sub) use ($aliases) {
+                            $sub->select(DB::raw(1))
+                                ->from('payment_request_items as pri_vis')
+                                ->join('lto_records as rec_vis', 'rec_vis.id', '=', 'pri_vis.lto_record_id')
+                                ->whereColumn('pri_vis.payment_request_id', 'payment_requests.id')
+                                ->where(fn ($outside) => $outside
+                                    ->whereNull('rec_vis.region')
+                                    ->orWhereNotIn(DB::raw('UPPER(TRIM(rec_vis.region))'), $aliases))
+                                ->where(fn ($notPendingFlag) => $notPendingFlag
+                                    ->whereNull('rec_vis.transfer_status')
+                                    ->orWhere('rec_vis.transfer_status', '!=', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
+                                    ->orWhereNull('rec_vis.transfer_to_area')
+                                    ->orWhereNotIn(DB::raw('UPPER(TRIM(rec_vis.transfer_to_area))'), $aliases))
+                                ->whereNotExists(function ($ret) use ($aliases) {
+                                    $ret->select(DB::raw(1))
+                                        ->from('area_transfer_requests as vis_atr')
+                                        ->whereColumn('vis_atr.lto_record_id', 'rec_vis.id')
+                                        ->whereIn(DB::raw('UPPER(TRIM(vis_atr.to_area))'), $aliases)
+                                        ->where(fn ($allowed) => $allowed
+                                            ->where('vis_atr.status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
+                                            ->orWhere(fn ($returned) => $returned
+                                                ->where('vis_atr.status', AreaTransferRequest::STATUS_ACCEPTED)
+                                                ->whereNotNull('vis_atr.return_accepted_at')));
+                                });
+                        });
                 })->orWhere(function (Builder $sub) use ($aliases) {
                     $sub->where('transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
                         ->whereIn(DB::raw('UPPER(TRIM(transfer_to_area))'), $aliases);
                 });
             });
         } elseif ($user->isLTOStaff()) {
-            $area = $user->assignedArea();
-            if (! $area) {
+            $areas = $user->accessibleAreas();
+            if ($areas === []) {
                 return $query->whereRaw('1 = 0');
             }
-            $aliases = $this->areaAliases($area);
-            $visibleRecords = $this->visibleRecords($user)->select('lto_records.id');
+            $aliases = $this->areasAliases($areas);
             $query->whereIn(DB::raw('UPPER(TRIM(payment_requests.from_region))'), $aliases)
-                ->whereDoesntHave('items.record', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visibleRecords));
+                ->whereNotExists(function ($sub) use ($aliases) {
+                    $sub->select(DB::raw(1))
+                        ->from('payment_request_items as pri_vis')
+                        ->join('lto_records as rec_vis', 'rec_vis.id', '=', 'pri_vis.lto_record_id')
+                        ->whereColumn('pri_vis.payment_request_id', 'payment_requests.id')
+                        ->where(fn ($outside) => $outside
+                            ->whereNull('rec_vis.region')
+                            ->orWhereNotIn(DB::raw('UPPER(TRIM(rec_vis.region))'), $aliases))
+                        ->whereNotExists(function ($ret) use ($aliases) {
+                            $ret->select(DB::raw(1))
+                                ->from('area_transfer_requests as ret_atr')
+                                ->whereColumn('ret_atr.lto_record_id', 'rec_vis.id')
+                                ->where('ret_atr.status', AreaTransferRequest::STATUS_ACCEPTED)
+                                ->whereNotNull('ret_atr.return_accepted_at')
+                                ->whereIn(DB::raw('UPPER(TRIM(ret_atr.to_area))'), $aliases);
+                        });
+                });
             $this->scopeRequestToProcessor($query, $user);
+        } elseif ($user->isCentralAdmin() || $user->isLTOAdmin() || $user->isITAdmin()) {
+            $allowedAreas = $user->accessibleAreas();
+            if ($allowedAreas === []) {
+                return $query->whereRaw('1 = 0');
+            }
+            if (count($allowedAreas) < count(User::REGIONS)) {
+                $aliases = $this->areasAliases($allowedAreas);
+                if ($user->isLTOAdmin() || $user->isITAdmin()) {
+                    return $query->where(function (Builder $q) use ($aliases) {
+                        $q->whereIn(DB::raw('UPPER(TRIM(payment_requests.from_region))'), $aliases)
+                            ->orWhere(function (Builder $sub) use ($aliases) {
+                                $sub->where('transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
+                                    ->whereIn(DB::raw('UPPER(TRIM(transfer_to_area))'), $aliases);
+                            });
+                    });
+                }
+
+                return $query->whereIn(DB::raw('UPPER(TRIM(payment_requests.from_region))'), $aliases);
+            }
+
+            return $query;
         } elseif ($user->isDealers() || $user->isGM()) {
             // Without linked vehicles, a request cannot be attributed to a branch.
             // Mixed-branch requests must not expose another dealer's vehicles.
@@ -372,8 +560,77 @@ class LtoRequestWorkflow
         return $query;
     }
 
+    /** Exclude vehicles attached to any PaymentRequest outside this user's scope, except completed destination RFPs of returned transfers. */
+    public function withoutInaccessiblePaymentRequests(Builder $query, User $user): Builder
+    {
+        $visibleRequestIds = $this->visibleRequests($user)->select('payment_requests.id');
+
+        return $query->whereDoesntHave('paymentRequests', fn (Builder $requests) => $requests
+            ->whereNotIn('payment_requests.id', $visibleRequestIds)
+            ->whereNotExists(function ($sub) {
+                $sub->select(DB::raw(1))
+                    ->from('area_transfer_requests')
+                    ->whereColumn('area_transfer_requests.lto_record_id', 'lto_records.id')
+                    ->where('area_transfer_requests.status', AreaTransferRequest::STATUS_ACCEPTED)
+                    ->whereNotNull('area_transfer_requests.return_accepted_at')
+                    ->whereRaw('UPPER(TRIM(area_transfer_requests.to_area)) = UPPER(TRIM(payment_requests.from_region))');
+            }));
+    }
+
+    public function hasInaccessiblePaymentRequests(LtoRecord $record, User $user): bool
+    {
+        $visibleRequestIds = $this->visibleRequests($user)->select('payment_requests.id');
+        $nonVisible = $record->paymentRequests()
+            ->whereNotIn('payment_requests.id', $visibleRequestIds)
+            ->get(['payment_requests.id', 'payment_requests.from_region']);
+
+        if ($nonVisible->isEmpty()) {
+            return false;
+        }
+
+        $returnedAreas = $record->transferRequests()
+            ->where('area_transfer_requests.status', AreaTransferRequest::STATUS_ACCEPTED)
+            ->whereNotNull('area_transfer_requests.return_accepted_at')
+            ->pluck('to_area')
+            ->map(fn ($area) => RfpRates::canonicalArea((string) $area))
+            ->filter()
+            ->unique()
+            ->all();
+
+        if ($returnedAreas === []) {
+            return true;
+        }
+
+        return $nonVisible->contains(fn (PaymentRequest $pr) => ! in_array(RfpRates::canonicalArea((string) $pr->from_region), $returnedAreas, true));
+    }
+
+    public function isReturnedTransferRegistrationRequest(PaymentRequest $rfp, LtoRecord $record): bool
+    {
+        $rfpArea = RfpRates::canonicalArea((string) $rfp->from_region);
+        if ($rfpArea === '') {
+            return false;
+        }
+
+        return $record->transferRequests()
+            ->where('area_transfer_requests.status', AreaTransferRequest::STATUS_ACCEPTED)
+            ->whereNotNull('area_transfer_requests.return_accepted_at')
+            ->get(['to_area'])
+            ->contains(fn (AreaTransferRequest $transfer) => RfpRates::canonicalArea((string) $transfer->to_area) === $rfpArea);
+    }
+
+    public function isActiveTransferRegistrationRequest(PaymentRequest $rfp, LtoRecord $record): bool
+    {
+        $rfpArea = RfpRates::canonicalArea((string) $rfp->from_region);
+        if ($rfpArea === '') {
+            return false;
+        }
+
+        return $record->latestAcceptedTransferRequest()
+            ->whereNull('area_transfer_requests.return_accepted_at')
+            ->get(['to_area'])
+            ->contains(fn (AreaTransferRequest $transfer) => RfpRates::canonicalArea((string) $transfer->to_area) === $rfpArea);
+    }
     /**
-     * @param  Builder<PaymentRequest>  $query
      * @return Builder<PaymentRequest>
      */
     public function ongoingRegistrationRequests(Builder $query): Builder
@@ -421,25 +678,8 @@ class LtoRequestWorkflow
 
     public function processingShortPaymentUnits(Builder $query): Builder
     {
-        $ongoingStatuses = array_map(
-            'strtoupper',
-            array_diff(PaymentRequest::STATUSES, ['Cancelled', 'Rejected', 'Paid', 'Accomplished', 'Closed', 'Completed', 'Registered', 'Finished'])
-        );
-
-        return $query->where(function (Builder $q) use ($ongoingStatuses) {
-            $q->where(function (Builder $sub) {
-                $sub->whereIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'])
-                    ->where(function (Builder $spStatus) {
-                        $spStatus->whereNull('lto_records.short_payment_status')
-                            ->orWhereNotIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED']);
-                    })
-                    ->whereDoesntHave('paymentRequests', fn (Builder $pr) => $pr
-                        ->where('request_type', self::SHORT_PAYMENT)
-                        ->whereIn(DB::raw('UPPER(TRIM(payment_requests.status))'), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED']));
-            })->orWhereHas('paymentRequests', fn (Builder $pr) => $pr
-                ->where('request_type', self::SHORT_PAYMENT)
-                ->whereIn(DB::raw('UPPER(TRIM(payment_requests.status))'), $ongoingStatuses));
-        });
+        return $query->whereHas('shortPaymentDrafts', fn (Builder $drafts) => $drafts
+            ->where('short_payment_drafts.status', \App\Models\ShortPaymentDraft::STATUS_DRAFT));
     }
 
     /** Count open registration work and unpaid short payments, excluding closed units. */
@@ -467,7 +707,7 @@ class LtoRequestWorkflow
     public function completedRegistrationUnits(Builder $query, ?User $user = null): Builder
     {
         if ($user?->isCNC()) {
-            return $query->financingMethod()->withRegistrationRequirements();
+            return $query->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')->withRegistrationRequirements();
         }
 
         return $query->withRegistrationRequirements();
@@ -488,31 +728,13 @@ class LtoRequestWorkflow
     /** LTO Registration Status: Completed (OR/CR, Physical Plate, and Original CR all complete). */
     public function registrationCompletedUnits(Builder $query, ?User $user = null): Builder
     {
-        if ($user?->isCNC()) {
-            return $query->financingMethod()->withRegistrationRequirements();
-        }
-
         return $this->completedRegistrationUnits($query, $user);
     }
 
-    /** Vehicles in registration processing with documents or confirmations still outstanding. */
+    /** Vehicles in registration processing with any required document or confirmation still outstanding. */
     public function registrationPendingUnits(Builder $query, ?User $user = null): Builder
     {
-        if (! $user?->isLtoUser()) {
-            return $this->registrationProcessingUnits($query, $user);
-        }
-
-        $preparedUnits = $this->transmittalReadyUnits(LtoRecord::query())
-            ->where(fn (Builder $prepared) => $prepared
-                ->whereNotNull('lto_records.customer_transmittal_id')
-                ->orWhereNotNull('lto_records.original_cr_transmittal_id'))
-            ->select('lto_records.id');
-        $waitingForDocuments = $this->unitsWaitingForRegistrationAfterReceipt($user);
-
-        return $query->where(fn (Builder $pending) => $pending
-            ->where(fn (Builder $processing) => $this->registrationProcessingUnits($processing, $user)
-                ->whereNotIn('lto_records.id', $preparedUnits))
-            ->orWhereIntegerInRaw('lto_records.id', $waitingForDocuments));
+        return $this->registrationProcessingUnits($query, $user);
     }
 
     private function registrationProcessingUnits(Builder $query, ?User $user): Builder
@@ -528,11 +750,10 @@ class LtoRequestWorkflow
         $query->withoutPendingTransfer()->where(fn (Builder $processing) => $processing
             ->whereNotNull('lto_records.imported_closed_at')
             ->orWhereHas('paymentRequests', fn (Builder $requests) => $this->ongoingRegistrationRequests($requests)
-                ->where('payment_requests.id', $latestRegistration)
-                ->whereNull('payment_requests.closed_at')));
+                ->where('payment_requests.id', $latestRegistration)));
 
         if ($user?->isCNC()) {
-            $query->financingMethod();
+            $query->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0');
         }
 
         $complete = $user?->isCNC() || $user?->isDealerPortalViewer()
@@ -542,44 +763,10 @@ class LtoRequestWorkflow
         return $query->whereNotIn('lto_records.id', $complete->select('lto_records.id'));
     }
 
-    /** Find vehicles whose saved receipt leaves another step waiting for registration documents. */
-    private function unitsWaitingForRegistrationAfterReceipt(User $user): array
-    {
-        $formColumns = 'id,type,status,transmitted_at,path,document_plan';
-
-        return $this->signedTransmittalUnits($this->visibleRecords($user))
-            ->where(fn (Builder $missing) => $missing->where('lto_records.has_physical_plate', false)
-                ->orWhere('lto_records.has_original_cr', false))
-            ->where(fn (Builder $receipt) => $receipt->whereNotNull('lto_records.dealer_receipt_saved_at')
-                ->orWhereNotNull('lto_records.dealer_receiving_stages')
-                ->orWhereNotNull('lto_records.bank_transmittal_completed_at'))
-            ->with([
-                'customerTransmittal:'.$formColumns.',vehicles',
-                'orCrTransmittal:'.$formColumns,
-                'physicalPlateTransmittal:'.$formColumns,
-                'originalCrTransmittal:'.$formColumns,
-                'dealerReceiptDocuments:id,lto_record_id,document_type',
-            ])
-            ->lazyById()
-            ->filter(function (LtoRecord $record) {
-                if ($record->usesDocumentScopedTransmittal()) {
-                    return $record->pendingDocumentFollowUps() !== []
-                        && $record->documentScopedForms()->every(
-                            fn (CustomerTransmittal $form) => $record->transmittalReceiptConfirmed($form)
-                        );
-                }
-
-                return ! $record->has_physical_plate && ! $record->step1TransmittalIncludedPlate()
-                    && $record->physical_plate_transmittal_id === null && $record->step1TransmittalConfirmed();
-            })
-            ->pluck('id')->all();
-    }
-
-    /** Dealer: LTO signed the current step, or has transmitted every Dealer-destined item. */
+    /** Dealer: Transmittal from LTO is Completed strictly when all registration documents are confirmed and transmitted by LTO. */
     public function dealerLtoTransmittalCompletedUnits(Builder $query, ?User $user = null): Builder
     {
-        return $query->where(fn (Builder $sent) => $this->dealerFinalTransmittalUnits($sent)
-            ->orWhere(fn (Builder $awaiting) => $this->dealerCustomerTransmittalPendingUnits($awaiting, $user)));
+        return $this->dealerFinalTransmittalUnits($query);
     }
 
     private function dealerFinalTransmittalUnits(Builder $query): Builder
@@ -599,7 +786,8 @@ class LtoRequestWorkflow
                     ->where('customer_transmittals.document_plan->destination', 'dealer')));
 
         return $this->transmittalReadyUnits($query)
-            ->where('lto_records.has_physical_plate', true)
+            ->withoutActiveDestinationTransfer()
+            ->withRegistrationRequirements()
             ->where(function (Builder $transmitted) use ($signed, $signedDealer) {
                 $transmitted->where(function (Builder $planned) use ($signedDealer) {
                     $planned->whereHas('customerTransmittal', fn (Builder $form) => $form->whereNotNull('customer_transmittals.document_plan'))
@@ -609,16 +797,21 @@ class LtoRequestWorkflow
                             ->orWhereHas('orCrTransmittal', fn (Builder $form) => $signedDealer($form)
                                 ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
                             ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $signedDealer($form)
-                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'or')))
+                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'or')
+                                ->where(fn (Builder $notMixed) => $notMixed
+                                    ->whereNull('customer_transmittals.document_plan->mixed_follow_up')
+                                    ->orWhere('customer_transmittals.document_plan->mixed_follow_up', false))))
                         ->where(fn (Builder $plate) => $plate
                             ->whereHas('customerTransmittal', fn (Builder $form) => $signedDealer($form)
                                 ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate'))
                             ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $signedDealer($form)
                                 ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate')))
                         ->where(fn (Builder $origCr) => $origCr
-                            ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+                            ->where(fn (Builder $financing) => $financing
+                                ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+                                ->withSignedCncOriginalCr())
                             ->orWhere(fn (Builder $zeroBal) => $zeroBal
-                                ->where('lto_records.has_original_cr', true)
+                                ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
                                 ->withPlannedDealerOriginalCr(signed: true)));
                 })->orWhere(function (Builder $legacy) use ($signed) {
                     $legacy->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
@@ -628,45 +821,70 @@ class LtoRequestWorkflow
                             ->whereRaw('COALESCE(lto_records.customer_transmittal_includes_plate, lto_records.has_physical_plate) = 1')
                             ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $signed($form)))
                         ->where(fn (Builder $origCr) => $origCr
-                            ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
-                            ->orWhere('lto_records.has_original_cr', true)
-                            ->orWhereNotNull('lto_records.imported_closed_at'));
+                            ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
+                            ->orWhere(fn (Builder $financing) => $financing->withSignedCncOriginalCr()));
                 });
             });
     }
 
-    /** Dealer: transmittal-ready vehicles awaiting their next signed form from LTO. */
+    /** Dealer: transmittal-ready vehicles awaiting complete signed transmittals from LTO (including transferred units once transmitted back via Other LTO Dept.). */
     public function dealerLtoTransmittalPendingUnits(Builder $query, ?User $user = null): Builder
     {
         return $this->transmittalReadyUnits($query)
+            ->where(fn (Builder $transferState) => $this->whereLocalOrSignedReturnTransfer($transferState))
             ->whereNotIn('lto_records.id', $this->dealerLtoTransmittalCompletedUnits(LtoRecord::query(), $user)->select('lto_records.id'));
     }
 
-    /** Dealer: all Dealer-destined documents received and submitted to customer. */
+    private function whereLocalOrSignedReturnTransfer(Builder $query): Builder
+    {
+        return $query->withoutActiveDestinationTransfer()
+            ->orWhereHas('transferredTransmittals', fn (Builder $form) => $form
+                ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                ->where('customer_transmittals.status', CustomerTransmittal::STATUS_TRANSMITTED)
+                ->whereNotNull('customer_transmittals.transmitted_at')
+                ->whereNotNull('customer_transmittals.path')
+                ->where('customer_transmittals.path', '!=', ''));
+    }
+
+    /** Dealer: Customer Transmittals Completed strictly requires Transmittal from LTO Completed and saved customer receipt. */
     public function dealerCustomerTransmittalCompletedUnits(Builder $query, ?User $user = null): Builder
     {
         return app(DealerReceiptWorkflow::class)->completedUnits($query, $user)
-            ->where(fn (Builder $received) => $received
-                ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
-                ->orWhereDoesntHave('customerTransmittal', fn (Builder $form) => $form
-                    ->where('customer_transmittals.document_plan->destination', 'dealer'))
-                ->orWhere(fn (Builder $originalCr) => $originalCr->withPlannedDealerOriginalCr(signed: true)));
+            ->whereIn('lto_records.id', $this->dealerLtoTransmittalCompletedUnits(LtoRecord::query(), $user)->select('lto_records.id'));
     }
 
-    /** Dealer: customer receipt is due for a signed transmittal. */
+    /** Dealer: Customer Transmittals Pending includes any signed Dealer transmittal not yet fully completed. */
     public function dealerCustomerTransmittalPendingUnits(Builder $query, ?User $user = null): Builder
     {
-        return app(DealerReceiptWorkflow::class)->awaitingTransmittedReceiptUnits($query, $user);
+        return app(DealerReceiptWorkflow::class)->eligibleUnits($query, $user)
+            ->whereNotIn('lto_records.id', $this->dealerCustomerTransmittalCompletedUnits(LtoRecord::query(), $user)->select('lto_records.id'));
+    }
+
+    /** CNC: Transmittal from LTO is Completed once Original CR is confirmed and transmitted to CNC with a signed scan. */
+    public function cncLtoTransmittalCompletedUnits(Builder $query): Builder
+    {
+        return $query->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+            ->withSignedCncOriginalCr();
+    }
+
+    /** CNC: Transmittal from LTO is Pending for outstanding vehicles awaiting a signed Original CR transmittal to CNC. */
+    public function cncLtoTransmittalPendingUnits(Builder $query): Builder
+    {
+        return $query->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+            ->where(fn (Builder $cnc) => $cnc
+                ->where(fn (Builder $ready) => $this->transmittalReadyUnits($ready))
+                ->orWhere(fn (Builder $form) => $form->withCncOriginalCrForm()))
+            ->whereNotIn('lto_records.id', $this->cncLtoTransmittalCompletedUnits(LtoRecord::query())->select('lto_records.id'));
     }
 
     public function transmittalStatusUnits(Builder $query, User $user, string $status): Builder
     {
         return match ($status) {
             'lto_pending' => $user->isCNC()
-                ? $query->withCncOriginalCrForm()->whereNot(fn (Builder $signed) => $signed->withSignedCncOriginalCr())
+                ? $this->cncLtoTransmittalPendingUnits($query)
                 : $this->dealerLtoTransmittalPendingUnits($query, $user),
             'lto_transmitted' => $user->isCNC()
-                ? $query->withSignedCncOriginalCr()
+                ? $this->cncLtoTransmittalCompletedUnits($query)
                 : $this->dealerLtoTransmittalCompletedUnits($query, $user),
             'pending_transit' => match (true) {
                 $user->isCNC() => $this->bankPendingTransmittalUnits($query),
@@ -678,17 +896,17 @@ class LtoRequestWorkflow
             'transmitted' => match (true) {
                 $user->isCNC() => $this->bankCompletedTransmittalUnits($query),
                 $user->isDealerPortalViewer() => $this->dealerCustomerTransmittalCompletedUnits($query, $user),
-                $user->isLtoUser() => $this->ltoCompletedTransmittalUnits($query),
+                $user->isLtoUser() => $this->ltoCompletedTransmittalUnits($query, $user),
                 default => $this->completedTransitUnits($query),
             },
             '', 'all' => $this->scopeTransmittalAudience(
                 $user->isCNC()
-                    ? $query->where(fn (Builder $cnc) => $cnc
-                        ->whereNotNull('lto_records.bank_transmittal_completed_at')
-                        ->orWhere(fn (Builder $signed) => $signed->withSignedCncOriginalCr())
-                        ->orWhere(fn (Builder $ready) => $ready->financingMethod()
-                            ->where('lto_records.has_original_cr', true)
-                            ->whereNot(fn (Builder $record) => $record->withPlannedDealerOriginalCr())))
+                    ? $query->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+                        ->where(fn (Builder $cnc) => $cnc
+                            ->whereNotNull('lto_records.bank_transmittal_completed_at')
+                            ->orWhere(fn (Builder $signed) => $signed->withSignedCncOriginalCr())
+                            ->orWhere(fn (Builder $form) => $form->withCncOriginalCrForm())
+                            ->orWhere(fn (Builder $ready) => $this->transmittalReadyUnits($ready)))
                     : $this->transmittalReadyUnits($query),
                 $user
             ),
@@ -717,7 +935,9 @@ class LtoRequestWorkflow
         }
 
         if ($user->isDealerPortalViewer()) {
-            return $query->where(function (Builder $dealerOnly) {
+            return $query
+                ->where(fn (Builder $transferState) => $this->whereLocalOrSignedReturnTransfer($transferState))
+                ->where(function (Builder $dealerOnly) {
                 $dealerOnly->whereHas('customerTransmittal', fn (Builder $form) => $form
                     ->whereIn('customer_transmittals.type', [CustomerTransmittal::TYPE_CASH, CustomerTransmittal::TYPE_OR_CR]))
                     ->orWhereHas('orCrTransmittal')
@@ -740,19 +960,18 @@ class LtoRequestWorkflow
         return $query;
     }
 
-    /** CNC Bank Transmittal pending count: financing vehicles with confirmed Original CR copy not yet confirmed transmitted to bank. */
+    /** CNC Bank Transmittal pending: signed CNC Original CR received from LTO, not yet fully completed. */
     public function bankPendingTransmittalUnits(Builder $query): Builder
     {
-        return $query->where('lto_records.has_original_cr', true)
-            ->where(fn (Builder $cnc) => $cnc->financingMethod()->orWhere(fn (Builder $signed) => $signed->withSignedCncOriginalCr()))
-            ->whereNot(fn (Builder $record) => $record->withPlannedDealerOriginalCr())
-            ->whereNull('lto_records.bank_transmittal_completed_at');
+        return $query->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+            ->withSignedCncOriginalCr()
+            ->whereNotIn('lto_records.id', $this->bankCompletedTransmittalUnits(LtoRecord::query())->select('lto_records.id'));
     }
 
-    /** CNC Bank Transmittal completed count: vehicles confirmed completed by CNC. */
+    /** CNC Bank Transmittal completed: strictly requires Transmittal from LTO Completed and CNC bank confirmation. */
     public function bankCompletedTransmittalUnits(Builder $query): Builder
     {
-        return $query->where('lto_records.has_original_cr', true)
+        return $this->cncLtoTransmittalCompletedUnits($query)
             ->whereNotNull('lto_records.bank_transmittal_completed_at');
     }
 
@@ -793,10 +1012,10 @@ class LtoRequestWorkflow
     /** Shared readiness rules for table statuses, selection, and signed transmittal uploads. */
     public function transmittalReadyUnits(Builder $query): Builder
     {
-        $settled = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'];
+        $settled = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED'];
 
         return $query->withRegistrationDocuments()->withoutPendingTransfer()
-            ->whereNotIn('lto_records.id', $this->processingShortPaymentUnits(LtoRecord::query())->select('lto_records.id'))
+            ->whereDoesntHave('paymentRequests', fn (Builder $sp) => $this->ongoingShortPaymentRequests($sp))
             ->whereNotIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.short_payment_status, '')))"), [
                 'FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED', 'FOR SHORT PAYMENT',
             ])
@@ -817,7 +1036,7 @@ class LtoRequestWorkflow
      * documents (OR, CR Copy, Physical Plate, and Original CR), regardless of whether Dealer or CNC has
      * confirmed receipt on their end.
      */
-    public function ltoCompletedTransmittalUnits(Builder $query): Builder
+    public function ltoCompletedTransmittalUnits(Builder $query, ?User $user = null): Builder
     {
         $signed = fn (Builder $form) => $form
             ->where('customer_transmittals.status', 'Transmitted')
@@ -825,116 +1044,122 @@ class LtoRequestWorkflow
             ->whereNotNull('customer_transmittals.path')
             ->where('customer_transmittals.path', '!=', '');
 
+        $restrictedAliases = ($user !== null && ! $user->hasAllAreaAccess() && $user->accessibleAreas() !== [])
+            ? $this->areasAliases($user->accessibleAreas())
+            : null;
+
         return $this->transmittalReadyUnits($query)
-            ->where('lto_records.has_physical_plate', true)
-            ->where('lto_records.has_original_cr', true)
-            ->where(function (Builder $allSent) use ($signed) {
-                $allSent->where(function (Builder $planned) use ($signed) {
-                    $planned->whereHas('customerTransmittal', fn (Builder $form) => $form->whereNotNull('customer_transmittals.document_plan'))
-                        ->where(function (Builder $orCr) use ($signed) {
-                            $orCr->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
-                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
-                                ->orWhereHas('orCrTransmittal', fn (Builder $form) => $signed($form)
-                                    ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
-                                ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $signed($form)
-                                    ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'));
-                        })
-                        ->where(function (Builder $plate) use ($signed) {
-                            $plate->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
-                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate'))
-                                ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $signed($form)
-                                    ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate'));
-                        })
-                        ->where(function (Builder $origCr) {
-                            $origCr->where(fn (Builder $zeroBal) => $zeroBal
-                                ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
-                                ->withPlannedDealerOriginalCr(signed: true))
-                                ->orWhere(fn (Builder $financing) => $financing
-                                    ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
-                                    ->withSignedCncOriginalCr());
-                        });
-                })->orWhere(function (Builder $legacy) use ($signed) {
-                    $legacy->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
-                        ->whereNull('customer_transmittals.document_plan'))
-                        ->where(function (Builder $plate) use ($signed) {
-                            $plate->whereRaw('COALESCE(lto_records.customer_transmittal_includes_plate, lto_records.has_physical_plate) = 1')
-                                ->orWhereHas('physicalPlateTransmittal', $signed);
+            ->where(function (Builder $allSent) use ($signed, $restrictedAliases) {
+                $allSent->where(function (Builder $activeTransferReturn) use ($signed) {
+                    $activeTransferReturn->where('lto_records.has_physical_plate', true)
+                        ->where('lto_records.has_original_cr', true)
+                        ->whereHas('latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                            ->whereNull('area_transfer_requests.return_accepted_at'))
+                        ->whereHas('transferredTransmittals', fn (Builder $form) => $signed($form)
+                            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                            ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
+                        ->whereHas('transferredTransmittals', fn (Builder $form) => $signed($form)
+                            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                            ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate'))
+                        ->whereHas('transferredTransmittals', fn (Builder $form) => $signed($form)
+                            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                            ->whereJsonContains('customer_transmittals.document_plan->documents', 'original_cr'));
+                })->orWhere(function (Builder $localComplete) use ($signed, $restrictedAliases) {
+                    if ($restrictedAliases !== null) {
+                        $localComplete->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $restrictedAliases);
+                    }
+                    $localComplete->where('lto_records.has_physical_plate', true)
+                        ->where('lto_records.has_original_cr', true)
+                        ->where(function (Builder $localSent) use ($signed) {
+                            $localSent->where(function (Builder $planned) use ($signed) {
+                                $planned->whereHas('customerTransmittal', fn (Builder $form) => $form->whereNotNull('customer_transmittals.document_plan'))
+                                    ->where(function (Builder $orCr) use ($signed) {
+                                        $orCr->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
+                                            ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
+                                            ->orWhereHas('orCrTransmittal', fn (Builder $form) => $signed($form)
+                                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
+                                            ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $signed($form)
+                                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'or')
+                                                ->where(fn (Builder $notMixed) => $notMixed
+                                                    ->whereNull('customer_transmittals.document_plan->mixed_follow_up')
+                                                    ->orWhere('customer_transmittals.document_plan->mixed_follow_up', false)));
+                                    })
+                                    ->where(function (Builder $plate) use ($signed) {
+                                        $plate->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
+                                            ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate'))
+                                            ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $signed($form)
+                                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate'));
+                                    })
+                                    ->where(function (Builder $origCr) {
+                                        $origCr->where(fn (Builder $zeroBal) => $zeroBal
+                                            ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
+                                            ->withPlannedDealerOriginalCr(signed: true))
+                                            ->orWhere(fn (Builder $financing) => $financing
+                                                ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+                                                ->withSignedCncOriginalCr());
+                                    });
+                            })->orWhere(function (Builder $legacy) use ($signed) {
+                                $legacy->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
+                                    ->whereNull('customer_transmittals.document_plan'))
+                                    ->where(function (Builder $plate) use ($signed) {
+                                        $plate->whereRaw('COALESCE(lto_records.customer_transmittal_includes_plate, lto_records.has_physical_plate) = 1')
+                                            ->orWhereHas('physicalPlateTransmittal', $signed);
+                                    })
+                                    ->where(fn (Builder $origCr) => $origCr
+                                        ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
+                                        ->orWhere(fn (Builder $financing) => $financing->withSignedCncOriginalCr()));
+                            });
                         });
                 });
             });
     }
 
     /**
-     * LTO view: transmittal-ready vehicles where LTO has not yet transmitted all documents AND it is
-     * currently LTO's turn (disregarding vehicles currently waiting solely on Dealer or CNC action).
+     * LTO view: transmittal-ready vehicles where LTO has not yet confirmed and transmitted ALL required
+     * documents (OR, CR Copy, Physical Plate, and Original CR). Even if OR and CR Copy were transmitted
+     * first, the vehicle remains Pending until Original CR and Physical Plate are also confirmed and transmitted.
      */
     public function ltoPendingTransmittalUnits(Builder $query, Builder $registrationPending, ?User $user = null): Builder
     {
-        $unsigned = fn (Builder $form) => $form->where(function (Builder $pending) {
-            $pending->where('customer_transmittals.status', '!=', 'Transmitted')
-                ->orWhereNull('customer_transmittals.transmitted_at')
-                ->orWhereNull('customer_transmittals.path')
-                ->orWhere('customer_transmittals.path', '=', '');
-        });
-
-        $transmittals = app(CustomerTransmittalWorkflow::class);
-        $readyFollowUpIds = LtoRecord::query()->where(function (Builder $ready) use ($transmittals, $user) {
-            $ready->whereIn('lto_records.id', $transmittals->eligiblePhysicalPlateUnits(LtoRecord::query(), $user)->select('lto_records.id'))
-                ->orWhereIn('lto_records.id', $transmittals->eligibleOriginalCrUnits(LtoRecord::query(), $user)->select('lto_records.id'))
-                ->orWhereIn('lto_records.id', $transmittals->eligibleOrCrUnits(LtoRecord::query(), $user)->select('lto_records.id'));
-        })->select('lto_records.id');
-
         return $this->transmittalReadyUnits($query)
-            ->whereNotIn('lto_records.id', $this->ltoCompletedTransmittalUnits(LtoRecord::query())->select('lto_records.id'))
-            ->whereNotIn('lto_records.id', $registrationPending->select('lto_records.id'))
-            ->where(function (Builder $ltoTurn) use ($unsigned, $readyFollowUpIds) {
-                $ltoTurn->whereNull('lto_records.customer_transmittal_id')
-                    ->orWhereHas('customerTransmittal', $unsigned)
-                    ->orWhereHas('orCrTransmittal', $unsigned)
-                    ->orWhereHas('physicalPlateTransmittal', $unsigned)
-                    ->orWhereHas('originalCrTransmittal', $unsigned)
-                    ->orWhereIn('lto_records.id', $readyFollowUpIds);
-            });
+            ->whereNotIn('lto_records.id', $this->ltoCompletedTransmittalUnits(LtoRecord::query(), $user)->select('lto_records.id'));
     }
 
     public function completedTransitUnits(Builder $query): Builder
     {
-        return $this->physicalPlateTransmittedUnits($query)
-            ->where(fn (Builder $originalCr) => $originalCr
-                ->where('lto_records.has_original_cr', true)
-                ->orWhereNotNull('lto_records.imported_closed_at'))
+        return $this->ltoCompletedTransmittalUnits($query)
             ->where(function (Builder $destinationDone) {
-                $destinationDone->where(function (Builder $cncDone) {
+                $destinationDone->where(function (Builder $activeTransferReturn) {
+                    $activeTransferReturn->whereHas('latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                        ->whereNull('area_transfer_requests.return_accepted_at'))
+                        ->whereHas('transferredTransmittal', fn (Builder $form) => $form
+                            ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                            ->where('customer_transmittals.status', 'Transmitted')
+                            ->whereNotNull('customer_transmittals.transmitted_at')
+                            ->whereNotNull('customer_transmittals.path')
+                            ->where('customer_transmittals.path', '!=', ''));
+                })->orWhere(function (Builder $cncDone) {
                     $cncDone->whereHas('customerTransmittal', fn (Builder $form) => $form
                         ->where('customer_transmittals.type', CustomerTransmittal::TYPE_FINANCING)
                         ->whereNull('customer_transmittals.document_plan'))
-                        ->where('lto_records.has_original_cr', true)
                         ->whereNotNull('lto_records.bank_transmittal_completed_at');
                 })->orWhere(function (Builder $dealerDone) {
                     $dealerDone->whereHas('customerTransmittal', fn (Builder $form) => $form
                         ->where('customer_transmittals.type', '!=', CustomerTransmittal::TYPE_FINANCING)
                         ->whereNull('customer_transmittals.document_plan'))
+                        ->where(fn (Builder $origCr) => $origCr
+                            ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
+                            ->orWhereNotNull('lto_records.bank_transmittal_completed_at'))
                         ->withDealerReceiptComplete();
                 })->orWhere(function (Builder $planned) {
-                    $signed = fn (Builder $form) => $form
-                        ->where('customer_transmittals.status', 'Transmitted')
-                        ->whereNotNull('customer_transmittals.transmitted_at')
-                        ->whereNotNull('customer_transmittals.path')
-                        ->where('customer_transmittals.path', '!=', '');
-
                     $planned->whereHas('customerTransmittal', fn (Builder $form) => $form->whereNotNull('customer_transmittals.document_plan'))
-                        ->where('lto_records.has_original_cr', true)
-                        ->where(function (Builder $orCr) use ($signed) {
-                            $orCr->whereHas('customerTransmittal', fn (Builder $form) => $signed($form)
-                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
-                                ->orWhereHas('orCrTransmittal', fn (Builder $form) => $signed($form)
-                                    ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
-                                ->orWhereHas('physicalPlateTransmittal', fn (Builder $form) => $signed($form)
-                                    ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'));
-                        })
                         ->where(function (Builder $originalCr) {
-                            $originalCr->withPlannedDealerOriginalCr(signed: true)
-                                ->orWhere(fn (Builder $cnc) => $cnc->withSignedCncOriginalCr()
+                            $originalCr->where(fn (Builder $zeroBal) => $zeroBal
+                                ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) <= 0')
+                                ->withPlannedDealerOriginalCr(signed: true))
+                                ->orWhere(fn (Builder $cnc) => $cnc
+                                    ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
+                                    ->withSignedCncOriginalCr()
                                     ->whereNotNull('lto_records.bank_transmittal_completed_at'));
                         })
                         ->withDealerReceiptComplete();
@@ -959,20 +1184,6 @@ class LtoRequestWorkflow
                     ->whereRaw('COALESCE(lto_records.customer_transmittal_includes_plate, lto_records.has_physical_plate) = 1')
                     ->orWhereHas('physicalPlateTransmittal', fn (Builder $transmittals) => $transmittals
                         ->where('status', 'Transmitted')->whereNotNull('transmitted_at')->whereNotNull('path')->where('path', '!=', ''));
-            });
-    }
-
-    /** Include imported registrations still missing a physical plate, OR, or CR. */
-    public function incompleteImportedRegistrationUnits(Builder $query): Builder
-    {
-        return $query->whereNotNull('lto_records.imported_closed_at')
-            ->where(function (Builder $incomplete) {
-                $incomplete->where('lto_records.has_physical_plate', false)
-                    ->orWhereNull('lto_records.has_physical_plate')
-                    ->orWhereDoesntHave('importedRegistrationDocuments', fn (Builder $documents) => $documents
-                        ->where('document_type', ImportedRegistrationDocument::OFFICIAL_RECEIPT))
-                    ->orWhereDoesntHave('importedRegistrationDocuments', fn (Builder $documents) => $documents
-                        ->where('document_type', ImportedRegistrationDocument::CERTIFICATE_OF_REGISTRATION));
             });
     }
 
@@ -1011,16 +1222,6 @@ class LtoRequestWorkflow
         });
     }
 
-    /** Include Funds Requested records in the Registered filter and its dashboard count. */
-    public function completedRegistrationFilterUnits(Builder $query, ?User $user = null): Builder
-    {
-        return $query->where(function (Builder $records) {
-            $this->completedRegistrationUnits($records)
-                ->orWhereRaw("UPPER(TRIM(COALESCE(lto_records.status, ''))) = 'FUNDS REQUESTED'");
-        })->whereNotIn('lto_records.id',
-            app(DealerReceiptWorkflow::class)->completedUnits(LtoRecord::query(), $user)->select('lto_records.id'));
-    }
-
     /** Include registered or in-progress units whose optional physical plate is not confirmed. */
     public function pendingPhysicalPlateUnits(Builder $query, ?User $user = null): Builder
     {
@@ -1042,7 +1243,7 @@ class LtoRequestWorkflow
                 $notShortPayment
                     ->where(fn (Builder $legacy) => $legacy
                         ->whereNotIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'])
-                        ->orWhereIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED']))
+                        ->orWhereIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED']))
                     ->where(fn (Builder $shortPaymentStatus) => $shortPaymentStatus
                         ->whereNull('lto_records.short_payment_status')
                         ->orWhereNotIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED']))
@@ -1083,24 +1284,14 @@ class LtoRequestWorkflow
                     $query->whereNull('short_payment_status')
                         ->orWhereNotIn(DB::raw('UPPER(TRIM(short_payment_status))'), ['FOR APPROVAL', 'APPROVED']);
                 })
-                ->where(function (Builder $documents) {
-                    $documents->where(function (Builder $imported) {
-                        $imported->whereNotNull('lto_records.imported_closed_at')
-                            ->whereHas('importedRegistrationDocuments', fn (Builder $docs) => $docs->where('document_type', 'official_receipt'))
-                            ->whereHas('importedRegistrationDocuments', fn (Builder $docs) => $docs->where('document_type', 'certificate_of_registration'));
-                    })->orWhereHas('paymentRequestItems', function (Builder $itemQuery) {
-                        $itemQuery->whereHas('paymentRequest', function (Builder $rfpQuery) {
-                            $rfpQuery->where('request_type', self::REGISTRATION)
-                                ->whereNotIn(DB::raw('UPPER(TRIM(payment_requests.status))'), ['CANCELLED', 'REJECTED']);
-                        })
-                            ->whereNull('registration_correction_requested_at')
-                            ->whereHas('registrationDocuments', fn (Builder $docQ) => $docQ->where('document_type', 'official_receipt'))
-                            ->whereHas('registrationDocuments', fn (Builder $docQ) => $docQ->where('document_type', 'certificate_of_registration'))
-                            ->where(function (Builder $vQuery) {
-                                $vQuery->whereNotNull('registration_verified_at')
-                                    ->orWhereHas('paymentRequest', fn (Builder $rfpQ) => $rfpQ->whereIn(DB::raw('UPPER(TRIM(payment_requests.status))'), ['CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED']));
+                ->where(function (Builder $registered) {
+                    $registered->whereNotNull('lto_records.imported_closed_at')
+                        ->orWhereHas('paymentRequestItems', function (Builder $itemQuery) {
+                            $itemQuery->whereHas('paymentRequest', function (Builder $rfpQuery) {
+                                $rfpQuery->where('request_type', self::REGISTRATION)
+                                    ->whereNotIn(DB::raw('UPPER(TRIM(payment_requests.status))'), ['CANCELLED', 'REJECTED']);
                             });
-                    });
+                        });
                 });
         }
 
@@ -1182,28 +1373,31 @@ class LtoRequestWorkflow
             $hasActiveShortPayment = $shortPaymentIds->has($record->id)
                 || (
                     in_array(strtoupper(trim((string) $record->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)
-                    && ! in_array(strtoupper(trim((string) $record->short_payment_status)), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'], true)
+                    && ! in_array(strtoupper(trim((string) $record->short_payment_status)), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED'], true)
                 )
                 || in_array(strtoupper(trim((string) $record->short_payment_status)), ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED'], true);
 
             if ($requestType === self::SHORT_PAYMENT) {
                 $record->rfp_selectable = $eligibleIds->has($record->id);
+                $hasConfirmedDocs = $record->hasConfirmedRegistrationDocuments();
                 $record->rfp_status = match (true) {
                     $partiallyRegistered => 'Partially Registered',
                     $onGoing => 'On Going',
                     $hasActiveShortPayment => self::FOR_SHORT_PAYMENT,
-                    $record->rfp_selectable => $closed ? 'Registered (OR/CR Confirmed)' : 'OR/CR Confirmed',
+                    $record->rfp_selectable => $closed
+                        ? ($hasConfirmedDocs ? 'Registered (OR/CR Confirmed)' : 'Registered')
+                        : ($hasConfirmedDocs ? 'OR/CR Confirmed' : 'Eligible for Short Payment'),
                     $closed => 'Registered',
                     $missingBrand => 'Missing brand',
                     $unsupportedArea => 'Unsupported area',
-                    default => 'Awaiting OR/CR',
+                    default => 'Awaiting RFP Registration',
                 };
                 if (! $record->rfp_selectable) {
                     $record->rfp_unavailable_reason = match (true) {
                         $hasActiveShortPayment => 'Vehicle already has an active short payment request in progress.',
                         $missingBrand => 'Missing brand.',
                         $unsupportedArea => 'Unsupported area.',
-                        default => 'OR & CR attachments must be confirmed before requesting a short payment.',
+                        default => 'A registration request (or closed import) is required before requesting a short payment.',
                     };
                 }
             } else {
@@ -1279,8 +1473,17 @@ class LtoRequestWorkflow
         if ($record->original_cr_transmittal_id !== null && ! $record->relationLoaded('originalCrTransmittal')) {
             $record->load('originalCrTransmittal');
         }
+        if ($record->transferred_transmittal_id !== null && ! $record->relationLoaded('transferredTransmittal')) {
+            $record->load('transferredTransmittal');
+        }
+        if (! $record->relationLoaded('transferredTransmittals')) {
+            $record->load('transferredTransmittals');
+        }
+        if (! $record->relationLoaded('latestAcceptedTransferRequest')) {
+            $record->load('latestAcceptedTransferRequest');
+        }
 
-        $settled = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'];
+        $settled = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED'];
         $hasActiveShortPayment = (
             in_array(strtoupper(trim((string) $record->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)
             && ! in_array(strtoupper(trim((string) $record->short_payment_status)), $settled, true)
@@ -1299,9 +1502,9 @@ class LtoRequestWorkflow
                 $transferRejected => 'Transfer Rejected',
                 (bool) $record->rfp_transfer_pending => 'For Transfer',
                 $hasActiveShortPayment => self::FOR_SHORT_PAYMENT,
-                $record->hasBankTransmittalCompleted() || $record->hasCompletedTransmittal() => 'Transmitted',
-                $record->hasOriginalCrTransmittedToCnc() => self::PENDING_TRANSMITTAL_CNC,
-                (bool) $record->has_original_cr => self::PENDING_TRANSMITTAL_LTO,
+                $record->hasCompletedTransmittal($user) => 'Transmitted',
+                $record->hasOriginalCrTransmittedToCnc() && ! $record->hasBankTransmittalCompleted() => self::PENDING_TRANSMITTAL_CNC,
+                $record->hasOriginalCrTransmittedToCnc() || (bool) $record->has_original_cr => self::PENDING_TRANSMITTAL_LTO,
                 ($handoffStatus = $record->customerTransmittalStatus($user)) !== null => $handoffStatus,
                 default => (string) $record->rfp_status,
             };
@@ -1319,6 +1522,7 @@ class LtoRequestWorkflow
     /** Batch-resolve closed dealer completion checks before rendering collections of payment requests. */
     public function preloadRequestDisplayStatuses(iterable $requests, ?User $user = null): void
     {
+        /** @var array<int, array<int, PaymentRequest>> $candidates */
         $candidates = [];
         foreach ($requests as $rfp) {
             if (! $rfp instanceof PaymentRequest || ! $rfp->exists || $rfp->rfp_is_completed !== null) {
@@ -1326,7 +1530,7 @@ class LtoRequestWorkflow
             }
             if (($rfp->request_type === self::REGISTRATION && $rfp->isFinished())
                 || in_array($rfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true)) {
-                $candidates[$rfp->id] = $rfp;
+                $candidates[$rfp->id][] = $rfp;
             }
         }
 
@@ -1336,8 +1540,11 @@ class LtoRequestWorkflow
 
         $doneIds = app(DealerReceiptWorkflow::class)->doneRequests(PaymentRequest::query(), $user)
             ->whereKey(array_keys($candidates))->pluck('id')->flip();
-        foreach ($candidates as $id => $rfp) {
-            $rfp->rfp_is_completed = $doneIds->has($id);
+        foreach ($candidates as $id => $instances) {
+            $isDone = $doneIds->has($id);
+            foreach ($instances as $rfp) {
+                $rfp->rfp_is_completed = $isDone;
+            }
         }
     }
 
@@ -1356,7 +1563,7 @@ class LtoRequestWorkflow
                 'items.registrationDocuments',
             ]);
             $records = $request->items->pluck('record')->filter()->values();
-            if ($records->isNotEmpty() && $records->every(fn (LtoRecord $record) => $record->hasBankTransmittalCompleted() || $record->hasCompletedTransmittal())) {
+            if ($records->isNotEmpty() && $records->every(fn (LtoRecord $record) => $record->hasCompletedTransmittal($user))) {
                 return 'Transmitted';
             }
             if ($records->contains(fn (LtoRecord $record) => $record->hasOriginalCrTransmittedToCnc() && ! $record->hasBankTransmittalCompleted())) {
@@ -1443,9 +1650,19 @@ class LtoRequestWorkflow
         };
     }
 
+    /** @param array<int, string> $areas @return list<string> */
+    public function areasAliases(array $areas): array
+    {
+        if ($areas === []) {
+            return [];
+        }
+
+        return array_values(array_unique(array_merge(...array_map($this->areaAliases(...), $areas))));
+    }
+
     private function cncAreaAliases(User $user): array
     {
-        return array_merge(...array_map($this->areaAliases(...), $user->cncAreas()));
+        return $this->areasAliases($user->cncAreas());
     }
 
     private function activeRequests(Builder $query, string $requestType): Builder

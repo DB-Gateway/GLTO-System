@@ -355,17 +355,25 @@ test('physical plate confirmation stays available while OR and CR checking is pe
     assert.equal(uploader.requests[0].body.get('physical_plate_confirmed'), '1');
 });
 
-test('physical plate confirmation locks after an unconfirmed pair is saved', async () => {
+test('physical plate confirmation stays clickable and saves even after the request is saved', async () => {
     const uploader = setup();
     uploader.form.dataset.registrationSaved = 'true';
+    uploader.form.dataset.registrationEditing = 'false';
+    uploader.question.dataset.updateUrl = '/rfp/14/vehicles/52/physical-plate';
+    uploader.question.dataset.transmittalFiled = 'false';
     for (const input of uploader.inputs) input.dataset.serverLocked = 'true';
     uploader.plate.dataset.savedValue = '0';
+    uploader.settings.readResult = () => ({ success: true, has_physical_plate: true });
     uploader.updatePhysicalPlateQuestion(uploader.inputs[1], null);
-    assert.equal(uploader.confirmPlate.disabled, true);
+    assert.equal(uploader.confirmPlate.disabled, false);
     await uploader.confirmPlate.listeners.click();
-    assert.equal(uploader.plate.value, '0');
-    assert.equal(uploader.platePrompts.length, 0);
-    assert.equal(uploader.requests.length, 0);
+    assert.equal(uploader.platePrompts.length, 1);
+    assert.equal(uploader.requests.length, 1);
+    assert.equal(uploader.requests[0].method, 'PATCH');
+    assert.equal(JSON.parse(uploader.requests[0].body).has_physical_plate, true);
+    assert.equal(uploader.plate.value, '1');
+    assert.equal(uploader.confirmPlate.textContent, 'Yes');
+    assert.equal(uploader.confirmPlate.disabled, true);
 });
 
 test('physical plate confirmation persists immediately without OR or CR and keeps file selections independent', async () => {
@@ -929,7 +937,7 @@ test('Upload all keeps one blocking modal open for the entire batch', async () =
     assert.equal(uploader.autoSaveVehicle(uploader.vehicles[1].form), false);
     await savedCounterparts(uploader);
     await uploader.handleUploadAll();
-    assert.equal(uploader.requests.length, 1);
+    assert.equal(uploader.requests.length, 2);
 
     responses[0]({ fail: false });
     await settle();
@@ -937,8 +945,8 @@ test('Upload all keeps one blocking modal open for the entire batch', async () =
     assert.equal(uploader.progressDialog.open, true);
     assert.equal(uploader.progressDialog.openings, 1);
     assert.equal(uploader.batchButton.disabled, true);
-    assert.match(uploader.progressElements['rfp-upload-progress-status'].textContent, /Uploading 2 of 2/);
-    assert.match(uploader.progressElements['rfp-upload-progress-message'].textContent, /Uploading 2 of 2/);
+    assert.match(uploader.progressElements['rfp-upload-progress-status'].textContent, /1 of 2 done/);
+    assert.match(uploader.progressElements['rfp-upload-progress-message'].textContent, /1 of 2 done/);
     responses[1]({ fail: false });
     await batch;
     assert.equal(uploader.progressDialog.open, false);
@@ -1236,6 +1244,43 @@ test('cancelling validation error modal cancels only the active document type', 
     assert.equal(Boolean(uploader.inputs[1]._droppedFile), true);
 });
 
+test('cancelling a file in a multi-vehicle RFP affects only that specific vehicle and never falls back to other vehicles', async () => {
+    const uploader = setup({ vehicleCount: 2 });
+    const [first, second] = uploader.vehicles;
+    await uploader.handleFileSelection(first.inputs[0], [new File(['OR1'], 'V1-OR.pdf')]);
+    await uploader.handleFileSelection(first.inputs[1], [new File(['CR1'], 'V1-CR.pdf')]);
+    await uploader.handleFileSelection(second.inputs[0], [new File(['OR2'], 'V2-OR.pdf')]);
+    await uploader.handleFileSelection(second.inputs[1], [new File(['CR2'], 'V2-CR.pdf')]);
+
+    // Cancel OR on Vehicle 1 only.
+    uploader.document.listeners['registration:cancel-file']({
+        detail: { docType: 'official_receipt', itemId: first.form.dataset.itemId },
+    });
+    await settle();
+    assert.equal(Boolean(first.inputs[0]._droppedFile), false);
+    assert.equal(Boolean(first.inputs[1]._droppedFile), true);
+    assert.equal(Boolean(second.inputs[0]._droppedFile), true);
+    assert.equal(Boolean(second.inputs[1]._droppedFile), true);
+
+    // Unknown itemId must never fall back to cancelling every vehicle.
+    uploader.document.listeners['registration:cancel-file']({
+        detail: { docType: 'certificate_of_registration', itemId: '999999' },
+    });
+    await settle();
+    assert.equal(Boolean(first.inputs[1]._droppedFile), true);
+    assert.equal(Boolean(second.inputs[0]._droppedFile), true);
+    assert.equal(Boolean(second.inputs[1]._droppedFile), true);
+
+    // Cancel CR on Vehicle 2 only.
+    uploader.document.listeners['registration:cancel-file']({
+        detail: { docType: 'certificate_of_registration', itemId: second.form.dataset.itemId },
+    });
+    await settle();
+    assert.equal(Boolean(first.inputs[1]._droppedFile), true);
+    assert.equal(Boolean(second.inputs[0]._droppedFile), true);
+    assert.equal(Boolean(second.inputs[1]._droppedFile), false);
+});
+
 test('RFP mismatch review pauses the upload, then retries without editing system fields', async () => {
     const uploader = setup({ vehicleCount: 2 });
     for (const input of uploader.inputs) await uploader.handleFileSelection(input, [new File(['document'], input.name + '.pdf')]);
@@ -1422,7 +1467,7 @@ test('a server rejection after transferring every byte never shows 100 percent o
     assert.equal(uploader.reloads, 0);
 });
 
-test('batch file progress retains saved rows while later vehicles stay queued and upload', async () => {
+test('batch file progress uploads multiple vehicles concurrently and retains saved rows while others finish', async () => {
     const uploader = setup({ vehicleCount: 2 });
     const files = [];
     for (const vehicle of uploader.vehicles) {
@@ -1432,19 +1477,22 @@ test('batch file progress retains saved rows while later vehicles stay queued an
     }
     await savedCounterparts(uploader);
     const attempts = [];
-    uploader.settings.send = (url, payload, options) => new Promise(resolve => { attempts.push({ url, report: options.onProgress, finish: resolve }); });
+    uploader.settings.send = (url, payload, options) => new Promise(resolve => { attempts.push({ url, payload, report: options.onProgress, finish: resolve }); });
     const batch = uploader.handleUploadAll();
     await settle();
     const first = progressRow(uploader, '52:official_receipt');
     const second = progressRow(uploader, '53:official_receipt');
     assert.ok(first);
     assert.ok(second);
-    assert.equal(second.dataset.uploadState, 'queued');
+    assert.equal(attempts.length, 2);
+    assert.equal(first.dataset.uploadState, 'uploading');
+    assert.equal(second.dataset.uploadState, 'uploading');
+    assert.equal(attempts[0].payload.get('keep_activity_lock'), '1');
+    assert.equal(attempts[1].payload.get('keep_activity_lock'), '1');
     attempts[0].report({ files: [fileProgress('official_receipt', files[0], files[0].size, 'uploaded')], uploaded: true, lengthComputable: true });
     assert.ok(Number(first.querySelector('[data-upload-file-progress]').value) < 100);
     attempts[0].finish({ ok: true, status: 200, async json() { return { success: true }; } });
     await settle();
-    assert.equal(attempts.length, 2);
     assert.equal(first.dataset.uploadState, 'saved');
     assert.equal(uploader.progressDialog.open, true);
     attempts[1].report({ files: [fileProgress('official_receipt', files[1], 4)], uploaded: false, lengthComputable: true });
@@ -1456,6 +1504,46 @@ test('batch file progress retains saved rows while later vehicles stay queued an
     attempts[1].finish({ ok: true, status: 200, async json() { return { success: true }; } });
     await batch;
     assert.equal(second.dataset.uploadState, 'saved');
+    assert.equal(uploader.progressDialog.open, false);
+    assert.equal(uploader.reloads, 1);
+});
+
+test('batch upload caps simultaneous vehicles at 4 and immediately starts queued vehicles as slots free', async () => {
+    const uploader = setup({ vehicleCount: 6 });
+    for (const vehicle of uploader.vehicles) {
+        const file = new File(['0123456789'], `${vehicle.form.dataset.vehicleCs} OR.pdf`);
+        await uploader.handleFileSelection(vehicle.inputs[0], [file]);
+    }
+    await savedCounterparts(uploader);
+    const attempts = [];
+    uploader.settings.send = (url, payload, options) => new Promise(resolve => { attempts.push({ url, payload, report: options.onProgress, finish: resolve }); });
+    const batch = uploader.handleUploadAll();
+    await settle();
+    assert.equal(attempts.length, 4);
+    assert.equal(progressRow(uploader, '52:official_receipt').dataset.uploadState, 'uploading');
+    assert.equal(progressRow(uploader, '55:official_receipt').dataset.uploadState, 'uploading');
+    assert.equal(progressRow(uploader, '56:official_receipt').dataset.uploadState, 'queued');
+    assert.equal(progressRow(uploader, '57:official_receipt').dataset.uploadState, 'queued');
+
+    attempts[0].finish({ ok: true, status: 200, async json() { return { success: true }; } });
+    await settle();
+    assert.equal(attempts.length, 5);
+    assert.equal(progressRow(uploader, '52:official_receipt').dataset.uploadState, 'saved');
+    assert.equal(progressRow(uploader, '56:official_receipt').dataset.uploadState, 'uploading');
+    assert.equal(progressRow(uploader, '57:official_receipt').dataset.uploadState, 'queued');
+
+    attempts[1].finish({ ok: true, status: 200, async json() { return { success: true }; } });
+    await settle();
+    assert.equal(attempts.length, 6);
+    assert.equal(progressRow(uploader, '57:official_receipt').dataset.uploadState, 'uploading');
+
+    for (let i = 2; i < 6; i++) {
+        attempts[i].finish({ ok: true, status: 200, async json() { return { success: true }; } });
+    }
+    await batch;
+    for (const vehicle of uploader.vehicles) {
+        assert.equal(progressRow(uploader, `${vehicle.form.dataset.itemId}:official_receipt`).dataset.uploadState, 'saved');
+    }
     assert.equal(uploader.progressDialog.open, false);
     assert.equal(uploader.reloads, 1);
 });

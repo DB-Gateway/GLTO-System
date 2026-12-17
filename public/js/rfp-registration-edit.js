@@ -23,7 +23,7 @@
             if (plateConfirm.dataset) {
                 plateConfirm.dataset.confirmed = plateConfirmed ? 'true' : 'false';
             }
-            plateConfirm.disabled = locked || plateConfirmed;
+            plateConfirm.disabled = plateConfirmed;
         }
         if (plateUndo) {
             plateUndo.hidden = !plateConfirmed || locked;

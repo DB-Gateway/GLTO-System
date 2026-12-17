@@ -27,7 +27,6 @@ class AdminRecordMaintenance
                 ? 'Approved' : PaymentRequest::STATUS_FOR_APPROVAL,
             'Released' => 'Paid',
             'Approved', 'Rejected', 'Cancelled' => PaymentRequest::STATUS_FOR_APPROVAL,
-            PaymentRequest::STATUS_FOR_APPROVAL => 'Cancelled',
             default => null,
         };
     }
@@ -146,6 +145,14 @@ class AdminRecordMaintenance
 
             $records = $this->records($current, $actor)->orderBy('lto_records.id')->lockForUpdate()->get();
             $this->assertRecordsNoPendingTransfer($records);
+            if ($current->request_type === LtoRequestWorkflow::REGISTRATION
+                && in_array($current->status, ['Closed', 'Completed', 'Registered', 'Finished'], true)
+                && ! in_array($target, ['Closed', 'Completed', 'Registered', 'Finished'], true)) {
+                $workflowBlockers = app(AdminUndoPrerequisiteService::class)->evaluateWorkflowUndoPrerequisites($current, $target);
+                if ($workflowBlockers !== []) {
+                    $this->fail($workflowBlockers[0]['message']);
+                }
+            }
             if (in_array($current->status, ['Rejected', 'Cancelled'], true)) {
                 foreach ($records as $record) {
                     if ($this->requestsForRecord($record)->whereKeyNot($current->id)
@@ -211,6 +218,10 @@ class AdminRecordMaintenance
             $this->assertNoPendingTransfer($current);
             $records = $this->records($current, $actor)->orderBy('lto_records.id')->lockForUpdate()->get();
             $this->assertRecordsNoPendingTransfer($records);
+            $removeBlockers = app(AdminUndoPrerequisiteService::class)->evaluateRequestRemovalPrerequisites($current);
+            if ($removeBlockers !== []) {
+                $this->fail($removeBlockers[0]['message']);
+            }
             $files = $current->items->flatMap(fn ($item) => $item->registrationDocuments
                 ->map(fn ($document) => $document->only(['disk', 'path'])))->all();
             $transferIds = $current->transferRequests()->whereNull('lto_record_id')->pluck('id');
@@ -223,10 +234,66 @@ class AdminRecordMaintenance
                 }
             }
 
+            $rfpRow = $current->getAttributes();
+            $itemRows = $current->items->map(fn ($item) => $item->getAttributes())->all();
+            $docSnapshots = [];
+            foreach ($current->items as $item) {
+                foreach ($item->registrationDocuments as $document) {
+                    $docSnapshots[] = [
+                        'row' => $document->getAttributes(),
+                        'archive' => UserActivityLogger::archiveFile($document->disk, $document->path),
+                    ];
+                }
+            }
+            $vehicleSnapshots = [];
+            foreach ($records as $rec) {
+                $vehicleSnapshots[$rec->id] = $rec->only(['status', 'request_series_code', 'short_payment_amount', 'short_payment_status', 'updated_by']);
+            }
+            $refLabel = $current->request_series_code ?: $current->rfp_number;
+
+            // Clean up any cancelled registration upload history linked to this request or its vehicle items.
+            if (\Illuminate\Support\Facades\Schema::hasTable('cancelled_registration_upload_records')) {
+                $deletedItemIds = $current->items->pluck('id')->map(fn ($id) => (string) $id)->all();
+                DB::table('cancelled_registration_upload_records')
+                    ->where(function ($q) use ($current, $deletedItemIds) {
+                        if (\Illuminate\Support\Facades\Schema::hasColumn('cancelled_registration_upload_records', 'payment_request_id')) {
+                            $q->where('payment_request_id', $current->id);
+                        }
+                        if ($deletedItemIds !== []) {
+                            $q->orWhere(function ($sub) use ($deletedItemIds) {
+                                $sub->whereIn('item_id', $deletedItemIds);
+                                if (\Illuminate\Support\Facades\Schema::hasColumn('cancelled_registration_upload_records', 'subject_type')) {
+                                    $sub->where(fn ($st) => $st->where('subject_type', 'payment_request_item')->orWhereNull('subject_type'));
+                                }
+                            });
+                        }
+                    })
+                    ->delete();
+            }
+
             // Shared transfer rows survive with their vehicle; their request FK becomes null.
             $current->transferRequests()->whereNull('lto_record_id')->delete();
             $current->delete();
             $this->syncRecords($records, $actor);
+
+            UserActivityLogger::record(
+                module: 'RFP',
+                action: 'rfp.deleted',
+                description: "Deleted request {$refLabel} ({$rfpRow['request_type']}).",
+                subject: null,
+                subjectLabel: $refLabel,
+                beforeState: ['id' => $rfpRow['id'], 'rfp_number' => $rfpRow['rfp_number'], 'request_series_code' => $rfpRow['request_series_code'], 'status' => $rfpRow['status'], 'total_amount' => $rfpRow['total_amount']],
+                afterState: null,
+                undoHandler: 'undo_rfp_deleted',
+                undoPayload: [
+                    'rfp' => $rfpRow,
+                    'items' => $itemRows,
+                    'documents' => $docSnapshots,
+                    'vehicles' => $vehicleSnapshots,
+                ],
+                actor: $actor,
+            );
+
             DB::afterCommit(fn () => app(AdminArchivedDocumentCleanup::class)->cleanup($files));
         });
     }
@@ -326,7 +393,7 @@ class AdminRecordMaintenance
 
     private function isPaid(string $status): bool
     {
-        return in_array($status, ['Paid', 'Accomplished', 'Released', 'Processing', 'To be verified', 'Closed', 'Finished'], true);
+        return in_array($status, ['Paid', 'Accomplished', 'Released', 'Processing', 'To be verified', 'Closed', 'Completed', 'Registered', 'Finished'], true);
     }
 
     private function assertRecordsNoPendingTransfer(Collection $records): void

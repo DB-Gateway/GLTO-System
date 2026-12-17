@@ -669,3 +669,54 @@ test('checkboxes and row resizers inside clickable rows do not acquire repeat-cl
     assert.equal(row.getAttribute('data-gls-loading'), 'true');
     assert.equal(editLink.hasAttribute('data-gls-loading'), false);
 });
+
+test('PDF, export, and download links and forms never lock the page in a loading loop', async () => {
+    const state = setup();
+    const downloadLinks = [
+        state.create('a', { href: '/lto/11/receipt/pdf?download=1' }),
+        state.create('a', { href: '/rfp/5/export' }),
+        state.create('a', { href: '/lto/11/imported-registration-undo/3/download' }),
+        state.create('a', { href: '/customer-transmittals/4/signed-scan?download=1' }),
+    ];
+    for (const link of downloadLinks) {
+        state.click(link);
+        await state.advance();
+        assert.equal(state.api.busy, false, link.getAttribute('href'));
+        assert.equal(link.hasAttribute('data-gls-loading'), false, link.getAttribute('href'));
+    }
+
+    // Programmatic POST download form (like dealer draft receipt PDF) must not lock the page
+    const trigger = state.create('a', { href: '/lto/11/receipt/pdf?download=1', 'data-loading-skip': '' });
+    state.click(trigger);
+    const pdfForm = state.create('form', { method: 'post', action: `${origin}/lto/11/receipt/pdf?download=1`, target: '_self' });
+    pdfForm.submit();
+    await state.advance();
+    assert.equal(pdfForm.submissions.length, 1);
+    assert.equal(state.api.busy, false);
+    assert.equal(trigger.hasAttribute('data-gls-loading'), false);
+
+    // Explicit data-loading-skip form submission must also never lock the page
+    const skipForm = state.create('form', { method: 'post', action: `${origin}/admin/database-backup`, target: '_self', 'data-loading-skip': '' });
+    skipForm.submit();
+    await state.advance();
+    assert.equal(skipForm.submissions.length, 1);
+    assert.equal(state.api.busy, false);
+});
+
+test('document viewer Close and X buttons remain clickable even while a background request is in flight', async () => {
+    const state = setup();
+    const release = state.api.begin('Checking document...');
+    assert.equal(state.api.busy, true);
+
+    const modal = state.create('div', { class: 'gls-modal no-print document-viewer open' });
+    const closeX = state.create('button', { type: 'button', class: 'modal-close', 'data-viewer-close': '' }, modal);
+    const closeBtn = state.create('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-viewer-close': '' }, modal);
+    const exemptClose = state.create('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-viewer-close': '', 'data-loading-exempt': '' }, modal);
+
+    assert.equal(state.click(closeX).defaultPrevented, false);
+    assert.equal(state.click(closeBtn).defaultPrevented, false);
+    assert.equal(state.click(exemptClose).defaultPrevented, false);
+
+    release();
+    assert.equal(state.api.busy, false);
+});

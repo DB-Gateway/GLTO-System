@@ -8,9 +8,10 @@
     $unrecognizedEntries = $unrecognizedEntries ?? ($preview['unrecognized_entries'] ?? []);
     $totalChanges = count($changes);
     $areaChanges = array_values(array_filter($changes, fn($c) => ($c['kind'] ?? '') === 'area'));
-    $nonPayeeEdits = array_values(array_filter($edits, fn($e) => !in_array($e['kind'] ?? '', ['payee', 'area'], true)));
-    $nonPayeeAdds = array_values(array_filter($adds, fn($a) => !in_array($a['kind'] ?? '', ['payee', 'area'], true)));
-    $nonPayeeDeletes = array_values(array_filter($deletes, fn($d) => !in_array($d['kind'] ?? '', ['payee', 'area'], true)));
+    $roleAccessChanges = array_values(array_filter($changes, fn($c) => str_starts_with((string) ($c['kind'] ?? ''), 'role_access_')));
+    $nonPayeeEdits = array_values(array_filter($edits, fn($e) => !in_array($e['kind'] ?? '', ['payee', 'area'], true) && !str_starts_with((string) ($e['kind'] ?? ''), 'role_access_')));
+    $nonPayeeAdds = array_values(array_filter($adds, fn($a) => !in_array($a['kind'] ?? '', ['payee', 'area'], true) && !str_starts_with((string) ($a['kind'] ?? ''), 'role_access_')));
+    $nonPayeeDeletes = array_values(array_filter($deletes, fn($d) => !in_array($d['kind'] ?? '', ['payee', 'area'], true) && !str_starts_with((string) ($d['kind'] ?? ''), 'role_access_')));
 @endphp
 <div style="max-width: 1100px; margin: 0 auto;">
     <div class="import-review-heading">
@@ -113,7 +114,66 @@
             @if(count($payeeChanges) > 0)
                 <span class="badge" style="background: #ccfbf1; color: #0f766e; padding: 6px 14px; font-weight: 700; border-radius: 999px; font-size: 12.5px; border: 1px solid #99f6e4;">👥 {{ count($payeeChanges) }} Payee Update(s)</span>
             @endif
-            @if(count($areaChanges) > 0)
+            @if(count($roleAccessChanges) > 0)
+                <span class="badge" style="background: #e0e7ff; color: #3730a3; padding: 6px 14px; font-weight: 700; border-radius: 999px; font-size: 12.5px; border: 1px solid #a5b4fc;">👤 {{ count($roleAccessChanges) }} Account / Access Change(s)</span>
+            @endif
+            @if(count($roleAccessChanges) > 0)
+            <div class="table-card" style="margin-bottom: 24px;">
+                <div class="lto-table-heading" style="padding: 14px 18px; border-bottom: 1px solid #e2e8f0; background: #f8fafc;">
+                    <div>
+                        <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Account &amp; Role Access Changes ({{ count($roleAccessChanges) }})</h3>
+                        <p style="margin: 2px 0 0; font-size: 12px; color: #64748b;">Creates or updates accounts across DEALERS ACCESS and ACCOUNTS ACCESS</p>
+                    </div>
+                </div>
+                <div class="table-responsive" tabindex="0" role="region" aria-label="Account and role access changes">
+                    <table class="gls-table lto-style-table" data-table-key="fee-import-review-role-access" data-table-label="Account & Role Access Changes" data-table-fit-width="true" data-table-row-height="auto" data-resizable-columns>
+                        <thead>
+                            <tr>
+                                <th data-col-weight="16">Worksheet &amp; Box</th>
+                                <th data-col-weight="14">Area</th>
+                                <th data-col-weight="22">Account / Dealer</th>
+                                <th data-col-weight="16">Role / Field</th>
+                                <th data-col-weight="22">Change / Details</th>
+                                <th data-col-weight="10">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach($roleAccessChanges as $item)
+                                @php
+                                    $isAdd = ($item['action'] ?? '') === 'add';
+                                    $actionLabel = ($item['kind'] ?? '') === 'role_access_dealer_branch_add'
+                                        ? '+ New Branch'
+                                        : ($isAdd ? '+ New Account' : 'Update');
+                                @endphp
+                                <tr>
+                                    <td style="font-family: monospace; font-weight: 700; color: #1e40af;">{{ $item['sheet'] }}!{{ $item['cell'] }}</td>
+                                    <td>{{ $item['area'] }}</td>
+                                    <td><strong>{{ $item['target'] }}</strong></td>
+                                    <td>{{ $item['column'] }}</td>
+                                    <td>
+                                        @if($isAdd)
+                                            <span style="color: #15803d; font-weight: 700;">{{ $item['summary'] ?? '' }}</span>
+                                        @else
+                                            <span style="color: #dc2626; text-decoration: line-through;">{{ $item['old_value'] ?? '—' }}</span>
+                                            <span style="color: #15803d; font-weight: 700; margin-left: 6px;">{{ $item['new_value'] ?? '—' }}</span>
+                                        @endif
+                                    </td>
+                                    <td>
+                                        @if($isAdd)
+                                            <span class="badge" style="background: #dcfce7; color: #166534; font-weight: 700;">{{ $actionLabel }}</span>
+                                        @else
+                                            <span class="badge" style="background: #fef9c3; color: #854d0e; font-weight: 700;">{{ $actionLabel }}</span>
+                                        @endif
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        @endif
+
+        @if(count($areaChanges) > 0)
                 <span class="badge" style="background: #ede9fe; color: #5b21b6; padding: 6px 14px; font-weight: 700; border-radius: 999px; font-size: 12.5px; border: 1px solid #c4b5fd;">📍 {{ count($areaChanges) }} New Area(s)</span>
             @endif
             @if(count($newBrands) > 0)
@@ -123,6 +183,62 @@
                 <span class="badge" style="background: #fef3c7; color: #92400e; padding: 6px 14px; font-weight: 700; border-radius: 999px; font-size: 12.5px; border: 1px solid #fcd34d;">&#9888; {{ count($unrecognizedEntries) }} Unrecognized Entry(s)</span>
             @endif
         </div>
+
+        @if(count($roleAccessChanges) > 0)
+            <div class="table-card" style="margin-bottom: 24px;">
+                <div class="lto-table-heading" style="padding: 14px 18px; border-bottom: 1px solid #e2e8f0; background: #f8fafc;">
+                    <div>
+                        <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Account &amp; Role Access Changes ({{ count($roleAccessChanges) }})</h3>
+                        <p style="margin: 2px 0 0; font-size: 12px; color: #64748b;">Creates or updates accounts across DEALERS ACCESS and ACCOUNTS ACCESS</p>
+                    </div>
+                </div>
+                <div class="table-responsive" tabindex="0" role="region" aria-label="Account and role access changes">
+                    <table class="gls-table lto-style-table" data-table-key="fee-import-review-role-access" data-table-label="Account & Role Access Changes" data-table-fit-width="true" data-table-row-height="auto" data-resizable-columns>
+                        <thead>
+                            <tr>
+                                <th data-col-weight="16">Worksheet &amp; Box</th>
+                                <th data-col-weight="14">Area</th>
+                                <th data-col-weight="22">Account / Dealer</th>
+                                <th data-col-weight="16">Role / Field</th>
+                                <th data-col-weight="22">Change / Details</th>
+                                <th data-col-weight="10">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach($roleAccessChanges as $item)
+                                @php
+                                    $isAdd = ($item['action'] ?? '') === 'add';
+                                    $actionLabel = ($item['kind'] ?? '') === 'role_access_dealer_branch_add'
+                                        ? '+ New Branch'
+                                        : ($isAdd ? '+ New Account' : 'Update');
+                                @endphp
+                                <tr>
+                                    <td style="font-family: monospace; font-weight: 700; color: #1e40af;">{{ $item['sheet'] }}!{{ $item['cell'] }}</td>
+                                    <td>{{ $item['area'] }}</td>
+                                    <td><strong>{{ $item['target'] }}</strong></td>
+                                    <td>{{ $item['column'] }}</td>
+                                    <td>
+                                        @if($isAdd)
+                                            <span style="color: #15803d; font-weight: 700;">{{ $item['summary'] ?? '' }}</span>
+                                        @else
+                                            <span style="color: #dc2626; text-decoration: line-through;">{{ $item['old_value'] ?? '—' }}</span>
+                                            <span style="color: #15803d; font-weight: 700; margin-left: 6px;">{{ $item['new_value'] ?? '—' }}</span>
+                                        @endif
+                                    </td>
+                                    <td>
+                                        @if($isAdd)
+                                            <span class="badge" style="background: #dcfce7; color: #166534; font-weight: 700;">{{ $actionLabel }}</span>
+                                        @else
+                                            <span class="badge" style="background: #fef9c3; color: #854d0e; font-weight: 700;">{{ $actionLabel }}</span>
+                                        @endif
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        @endif
 
         @if(count($areaChanges) > 0)
             <div class="table-card" style="margin-bottom: 24px;">

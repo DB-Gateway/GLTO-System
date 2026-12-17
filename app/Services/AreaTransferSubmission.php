@@ -52,20 +52,7 @@ class AreaTransferSubmission
                         'transfer_notes' => $retry['transfer_notes'],
                     ]);
                     foreach ($documents as $document) {
-                        $path = 'transfer-documents/'.$saved->id.'/'.Str::uuid().'.'.pathinfo($document->path, PATHINFO_EXTENSION);
-                        $createdPaths[] = ['disk' => 'local', 'path' => $path];
-                        $stream = Storage::disk($document->disk)->readStream($document->path);
-                        if (! is_resource($stream)) {
-                            throw new RuntimeException('An existing transfer attachment could not be read.');
-                        }
-                        try {
-                            if (! Storage::disk('local')->put($path, $stream, ['visibility' => 'private'])) {
-                                throw new RuntimeException('An existing transfer attachment could not be copied.');
-                            }
-                        } finally {
-                            fclose($stream);
-                        }
-                        $saved->documents()->create(array_merge($document->only(['original_name', 'mime_type', 'size']), ['disk' => 'local', 'path' => $path]));
+                        $this->copyDocument($saved, $document, $createdPaths);
                     }
                     $current->vehicle->update([
                         'transfer_status' => AreaTransferRequest::STATUS_AWAITING_APPROVAL,
@@ -75,23 +62,11 @@ class AreaTransferSubmission
                 }
 
                 foreach ($files as $file) {
-                    $directory = 'transfer-documents/'.$saved->id;
-                    $filename = $file->hashName();
-                    $path = $directory.'/'.$filename;
-                    $createdPaths[] = ['disk' => 'local', 'path' => $path];
-                    if (! Storage::disk('local')->putFileAs($directory, $file, $filename, ['visibility' => 'private'])) {
-                        throw new RuntimeException('Transfer document storage did not return a path.');
-                    }
-                    $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
-                    $name = preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?: 'transfer-document';
-                    $saved->documents()->create([
-                        'disk' => 'local', 'path' => $path, 'original_name' => mb_substr($name, 0, 255),
-                        'mime_type' => $file->getMimeType(), 'size' => $file->getSize(),
-                    ]);
+                    $this->storeDocument($saved, $file, $createdPaths);
                 }
 
                 return $saved;
-            });
+            }, RfpSeries::TRANSACTION_ATTEMPTS);
         } catch (Throwable $exception) {
             $this->cleanup($createdPaths);
             if ($exception instanceof ValidationException || $exception instanceof HttpExceptionInterface) {
@@ -102,6 +77,49 @@ class AreaTransferSubmission
         }
 
         return $saved;
+    }
+
+    private function storeDocument(AreaTransferRequest $transfer, UploadedFile $file, array &$createdPaths): void
+    {
+        $directory = 'transfer-documents/'.$transfer->id;
+        $filename = $file->hashName();
+        $path = $directory.'/'.$filename;
+        $createdPaths[] = ['disk' => 'local', 'path' => $path];
+        if (! Storage::disk('local')->putFileAs($directory, $file, $filename, ['visibility' => 'private'])) {
+            throw new RuntimeException('Transfer document storage did not return a path.');
+        }
+        app(EmergencyUploadBackup::class)->capture($file, 'transfer-documents', 'local', $path);
+
+        $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
+        $name = preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?: 'transfer-document';
+        $transfer->documents()->create([
+            'disk' => 'local', 'path' => $path, 'original_name' => mb_substr($name, 0, 255),
+            'mime_type' => $file->getMimeType(), 'size' => $file->getSize(),
+        ]);
+    }
+
+    private function copyDocument(AreaTransferRequest $transfer, AreaTransferDocument $document, array &$createdPaths): void
+    {
+        $path = 'transfer-documents/'.$transfer->id.'/'.Str::uuid().'.'.pathinfo($document->path, PATHINFO_EXTENSION);
+        $createdPaths[] = ['disk' => 'local', 'path' => $path];
+        $stream = Storage::disk($document->disk)->readStream($document->path);
+        if (! is_resource($stream)) {
+            throw new RuntimeException('An existing transfer attachment could not be read.');
+        }
+
+        try {
+            if (! Storage::disk('local')->put($path, $stream, ['visibility' => 'private'])) {
+                throw new RuntimeException('An existing transfer attachment could not be copied.');
+            }
+        } finally {
+            fclose($stream);
+        }
+
+        app(EmergencyUploadBackup::class)->copyStored('local', $path, 'transfer-documents');
+        $transfer->documents()->create([
+            ...$document->only(['original_name', 'mime_type', 'size']),
+            'disk' => 'local', 'path' => $path,
+        ]);
     }
 
     private function cleanup(array $paths): void
@@ -117,33 +135,23 @@ class AreaTransferSubmission
         }
     }
 
-    /** @param array<int, UploadedFile> $files */
-    public function create(array $attributes, array $files, Closure $updateTargets): AreaTransferRequest
+    /**
+     * @param  array<int, UploadedFile>  $files
+     * @param  iterable<AreaTransferDocument>  $copiedDocuments
+     */
+    public function create(array $attributes, array $files, Closure $updateTargets, iterable $copiedDocuments = []): AreaTransferRequest
     {
-        $paths = [];
-        $storage = Storage::disk('local');
+        $createdPaths = [];
 
         try {
-            return DB::transaction(function () use ($attributes, $files, $updateTargets, &$paths, $storage) {
+            return DB::transaction(function () use ($attributes, $files, $updateTargets, $copiedDocuments, &$createdPaths) {
                 $transfer = AreaTransferRequest::create($attributes);
 
                 foreach ($files as $file) {
-                    $directory = 'transfer-documents/'.$transfer->id;
-                    $filename = $file->hashName();
-                    $paths[] = $directory.'/'.$filename;
-                    if (! $storage->putFileAs($directory, $file, $filename, ['visibility' => 'private'])) {
-                        throw new RuntimeException('Transfer document storage did not return a path.');
-                    }
-
-                    $originalName = basename(str_replace('\\', '/', $file->getClientOriginalName()));
-                    $originalName = preg_replace('/[\x00-\x1F\x7F]/u', '', $originalName) ?? '';
-                    $transfer->documents()->create([
-                        'disk' => 'local',
-                        'path' => $directory.'/'.$filename,
-                        'original_name' => mb_substr($originalName ?: 'transfer-document', 0, 255),
-                        'mime_type' => $file->getMimeType(),
-                        'size' => $file->getSize(),
-                    ]);
+                    $this->storeDocument($transfer, $file, $createdPaths);
+                }
+                foreach ($copiedDocuments as $document) {
+                    $this->copyDocument($transfer, $document, $createdPaths);
                 }
 
                 $updateTargets();
@@ -151,16 +159,7 @@ class AreaTransferSubmission
                 return $transfer;
             });
         } catch (Throwable $exception) {
-            foreach ($paths as $path) {
-                try {
-                    if (! $storage->delete($path)) {
-                        report(new RuntimeException('An uncommitted transfer document could not be removed.'));
-                    }
-                } catch (Throwable $cleanupException) {
-                    report($cleanupException);
-                }
-            }
-
+            $this->cleanup($createdPaths);
             report($exception);
             throw ValidationException::withMessages([
                 'documents' => 'The transfer could not be saved. Please select your documents again and retry.',

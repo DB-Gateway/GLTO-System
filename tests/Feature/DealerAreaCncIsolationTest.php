@@ -49,7 +49,7 @@ class DealerAreaCncIsolationTest extends TestCase
 
     public function test_exact_95_dealers_resolve_without_collisions_and_route_to_designated_area_cnc_and_lto(): void
     {
-        // Pre-seed old area-wide dealers that must be removed by the seeder.
+        // Pre-seed old area-wide dealers and legacy brand-wide Central Admins that must be removed by the seeders.
         foreach (['PALAWAN', 'NEGROS', 'NCR', 'CEBU'] as $oldArea) {
             User::factory()->create([
                 'role' => User::ROLE_DEALERS,
@@ -60,18 +60,36 @@ class DealerAreaCncIsolationTest extends TestCase
                 'region' => $oldArea,
             ]);
         }
+        User::factory()->create([
+            'role' => User::ROLE_CENTRAL_ADMIN,
+            'status' => 'active',
+            'username' => 'CentralAdmin.honda',
+            'email' => 'centraladmin.honda@glps.gateway.com',
+            'brand' => 'HONDA',
+            'branch' => null,
+            'region' => null,
+        ]);
 
         $this->seed(RegionalLtoAccountsSeeder::class);
         $this->seed(BranchGmAccountsSeeder::class);
         $this->seed(CentralAdminAccountsSeeder::class);
 
         $dealers = User::where('role', User::ROLE_DEALERS)->get();
+        $gms = User::where('role', User::ROLE_GM)->where('status', 'active')->get();
+        $centralAdmins = User::where('role', User::ROLE_CENTRAL_ADMIN)->get();
         $this->assertCount(95, $dealers);
+        $this->assertCount(95, $gms);
+        $this->assertCount(1, $centralAdmins);
         $this->assertEqualsCanonicalizing(self::EXPECTED_95_DEALERS, $dealers->pluck('branch')->all());
+        $this->assertSame('centraladmin', $centralAdmins->sole()->username);
+        $this->assertNull($centralAdmins->sole()->branch);
+        $this->assertNull($centralAdmins->sole()->brand);
+        $this->assertNull($centralAdmins->sole()->region);
         $this->assertSame(0, $dealers->where('status', '!=', 'active')->count());
+        $this->assertSame(0, $centralAdmins->where('status', '!=', 'active')->count());
 
-        // Zero regional dealers remain.
-        foreach (['dealer-admin.palawan', 'dealer-admin.negros', 'dealer-admin.ncr', 'dealer-admin.cebu'] as $removed) {
+        // Zero regional dealers and zero legacy brand-wide Central Admins remain.
+        foreach (['dealer-admin.palawan', 'dealer-admin.negros', 'dealer-admin.ncr', 'dealer-admin.cebu', 'CentralAdmin.honda'] as $removed) {
             $this->assertDatabaseMissing('users', ['username' => $removed]);
         }
 
@@ -109,7 +127,7 @@ class DealerAreaCncIsolationTest extends TestCase
         $this->assertSame(53, $luzonCount);
         $this->assertSame(42, $visminCount);
 
-        // Specific confirmed routing assignments.
+        // Specific confirmed routing assignments across the full branch circle (Dealer, GM, Central Admin).
         $this->assertSame('CAMARINES SUR', User::where('role', User::ROLE_DEALERS)->where('branch', 'Mitsubishi Legazpi')->sole()->region);
         $this->assertSame(User::CNC_LUZON, User::where('role', User::ROLE_DEALERS)->where('branch', 'Mitsubishi Legazpi')->sole()->assignedCncGroup());
         $this->assertSame('ISABELA', User::where('role', User::ROLE_DEALERS)->where('branch', 'Honda Cauayan')->sole()->region);
@@ -238,7 +256,7 @@ class DealerAreaCncIsolationTest extends TestCase
         $ncrStaff = User::factory()->create(['role' => User::ROLE_LTO_STAFF, 'status' => 'active', 'region' => 'NCR', 'must_change_password' => false]);
         $ncrDealer = User::factory()->create(['role' => User::ROLE_DEALERS, 'status' => 'active', 'region' => 'NCR', 'brand' => 'HONDA', 'branch' => 'Honda Makati', 'must_change_password' => false]);
         $ncrGm = User::factory()->create(['role' => User::ROLE_GM, 'status' => 'active', 'region' => 'NCR', 'brand' => 'HONDA', 'branch' => 'Honda Makati', 'must_change_password' => false]);
-        $hondaCentral = User::factory()->create(['role' => User::ROLE_CENTRAL_ADMIN, 'status' => 'active', 'brand' => 'HONDA', 'must_change_password' => false]);
+        $hondaCentral = User::factory()->create(['role' => User::ROLE_CENTRAL_ADMIN, 'status' => 'active', 'region' => 'NCR', 'brand' => 'HONDA', 'branch' => 'Honda Makati', 'must_change_password' => false]);
 
         $ncrUpload = CancelledRegistrationUploadRecord::create([
             'item_id' => '901', 'vehicle_label' => 'NCR Unit', 'doc_type' => 'official_receipt',
@@ -285,27 +303,186 @@ class DealerAreaCncIsolationTest extends TestCase
         $this->actingAs($ncrStaff)->getJson(route('fees.lookup', ['brand' => 'HONDA', 'model' => 'CITY', 'region' => 'NCR']))
             ->assertOk()->assertJson(['area' => 'NCR', 'pnp_fee' => 11]);
 
-        // Notification region lock for Dealers and GM.
+        // Notification region lock for Dealers and GM; Central Admin is global (not region-locked).
         $this->actingAs($ncrDealer)->getJson(route('notifications.index'))
             ->assertOk()->assertJsonPath('region_locked', true)->assertJsonPath('regions', ['NCR']);
         $this->actingAs($ncrGm)->getJson(route('notifications.index'))
             ->assertOk()->assertJsonPath('region_locked', true)->assertJsonPath('regions', ['NCR']);
+        $this->actingAs($hondaCentral)->getJson(route('notifications.index'))
+            ->assertOk()->assertJsonPath('region_locked', false);
     }
 
-    public function test_it_admin_can_create_central_admin_for_all_17_dealership_brands(): void
+    public function test_single_central_admin_has_view_only_access_across_all_branches_and_areas(): void
+    {
+        $centralAdmin = User::factory()->create([
+            'role' => User::ROLE_CENTRAL_ADMIN, 'status' => 'active',
+            'region' => null, 'brand' => null, 'branch' => null, 'must_change_password' => false,
+        ]);
+
+        $makatiRecord = LtoRecord::create([
+            'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY',
+            'customer' => 'MAKATI CLIENT', 'cs_no' => 'CSCA001', 'status' => 'Encoded', 'yana_status' => 'For Request',
+        ]);
+        $alabangRecord = LtoRecord::create([
+            'brand' => 'HONDA', 'branch' => 'HONDA ALABANG', 'region' => 'NCR', 'model' => 'CITY',
+            'customer' => 'ALABANG CLIENT', 'cs_no' => 'CSCA002', 'status' => 'Encoded', 'yana_status' => 'For Request',
+        ]);
+        $cebuRecord = LtoRecord::create([
+            'brand' => 'ICAR', 'branch' => 'ICAUR CEBU', 'region' => 'CEBU', 'model' => '03',
+            'customer' => 'CEBU CLIENT', 'cs_no' => 'CSCA003', 'status' => 'Encoded', 'yana_status' => 'For Request',
+        ]);
+
+        $workflow = app(LtoRequestWorkflow::class);
+        $this->assertEqualsCanonicalizing(
+            [$makatiRecord->id, $alabangRecord->id, $cebuRecord->id],
+            $workflow->visibleRecords($centralAdmin)->pluck('id')->all()
+        );
+
+        $this->actingAs($centralAdmin)->get(route('lto.show', $makatiRecord))->assertOk();
+        $this->actingAs($centralAdmin)->get(route('lto.show', $alabangRecord))->assertOk();
+        $this->actingAs($centralAdmin)->get(route('lto.show', $cebuRecord))->assertOk();
+    }
+
+    public function test_it_admin_can_only_maintain_one_all_branches_central_admin_account(): void
     {
         $admin = User::factory()->create(['role' => User::ROLE_IT_ADMIN, 'status' => 'active']);
 
-        foreach (['ICAR', 'FUSO', 'VINFAST', 'LYNK & CO', 'XPENG', 'MERCEDES-BENZ'] as $index => $brand) {
-            $this->actingAs($admin)->post(route('users.store'), [
-                'name' => $brand.' Central Admin',
-                'username' => 'central.test.'.$index,
-                'email' => "central{$index}@example.test",
-                'role' => User::ROLE_CENTRAL_ADMIN,
-                'brand' => $brand,
-                'password' => 'password123',
-            ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($admin)->post(route('users.store'), [
+            'name' => 'Central Admin',
+            'username' => 'centraladmin',
+            'email' => 'centraladmin@example.test',
+            'role' => User::ROLE_CENTRAL_ADMIN,
+            'password' => 'password123',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $created = User::where('username', 'centraladmin')->sole();
+        $this->assertNull($created->brand);
+        $this->assertNull($created->branch);
+        $this->assertNull($created->region);
+
+        // Reject creating a second Central Admin account.
+        $this->actingAs($admin)->post(route('users.store'), [
+            'name' => 'Duplicate Central Admin',
+            'username' => 'central.dup',
+            'email' => 'central.dup@example.test',
+            'role' => User::ROLE_CENTRAL_ADMIN,
+            'password' => 'password123',
+        ])->assertSessionHasErrors('role');
+    }
+
+    public function test_table_filters_expose_all_available_brands_branches_and_regions_strictly_within_each_users_scope(): void
+    {
+        $itAdmin = User::factory()->create(['role' => User::ROLE_IT_ADMIN, 'status' => 'active', 'must_change_password' => false]);
+        $ltoAdmin = User::factory()->create(['role' => User::ROLE_LTO_ADMIN, 'status' => 'active', 'must_change_password' => false]);
+        $cncLuzon = User::factory()->create(['role' => User::ROLE_CNC, 'status' => 'active', 'region' => User::CNC_LUZON, 'must_change_password' => false]);
+        $cncVismin = User::factory()->create(['role' => User::ROLE_CNC, 'status' => 'active', 'region' => User::CNC_VISMIN, 'must_change_password' => false]);
+        $supCamsur = User::factory()->create(['role' => User::ROLE_LTO_SUPERVISOR, 'status' => 'active', 'region' => 'CAMARINES SUR', 'must_change_password' => false]);
+        $staffPalawan = User::factory()->create(['role' => User::ROLE_LTO_STAFF, 'status' => 'active', 'region' => 'PALAWAN', 'must_change_password' => false]);
+        $staffIsabela = User::factory()->create(['role' => User::ROLE_LTO_STAFF, 'status' => 'active', 'region' => 'ISABELA', 'must_change_password' => false]);
+        $gmMakati = User::factory()->create(['role' => User::ROLE_GM, 'status' => 'active', 'region' => 'NCR', 'brand' => 'HONDA', 'branch' => 'Honda Makati', 'must_change_password' => false]);
+        $centralMakati = User::factory()->create(['role' => User::ROLE_CENTRAL_ADMIN, 'status' => 'active', 'region' => 'NCR', 'brand' => 'HONDA', 'branch' => 'Honda Makati', 'must_change_password' => false]);
+
+        // Even with zero uploaded vehicle records, every user gets the full available catalog strictly within their scope.
+        foreach ([$itAdmin, $ltoAdmin] as $globalUser) {
+            $this->actingAs($globalUser)->get(route('lto.index'))->assertOk()
+                ->assertViewHas('brands', fn ($brands) => $brands->count() === 17 && $brands->contains('ICAR') && $brands->contains('FUSO'))
+                ->assertViewHas('branches', fn ($branches) => $branches->count() === 95 && $branches->contains('Honda Makati') && $branches->contains('Xpeng Cebu'))
+                ->assertViewHas('regions', fn ($regions) => count($regions) === 10);
+
+            $this->actingAs($globalUser)->get(route('customer-transmittals.index'))->assertOk()
+                ->assertViewHas('brands', fn ($brands) => count($brands) === 17)
+                ->assertViewHas('branches', fn ($branches) => count($branches) === 95)
+                ->assertViewHas('areas', fn ($areas) => count($areas) === 10);
         }
+
+        // LTO Admin on Fee Management sees all 17 dealership brands + 10 regions.
+        $this->actingAs($ltoAdmin)->get(route('fees.index'))->assertOk()
+            ->assertViewHas('brands', fn ($brands) => $brands->contains('ICAR') && $brands->contains('FUSO') && $brands->contains('HONDA'))
+            ->assertViewHas('regions', fn ($regions) => count($regions) === 10);
+
+        // CNC Luzon: 6 areas, 53 Luzon branches only, never Cebu/Davao/CDO/Negros branches.
+        $this->actingAs($cncLuzon)->get(route('lto.index'))->assertOk()
+            ->assertViewHas('regions', User::CNC_AREAS[User::CNC_LUZON])
+            ->assertViewHas('branches', fn ($branches) => $branches->count() === 53
+                && $branches->contains('Honda Cauayan')
+                && $branches->contains('Mitsubishi Legazpi')
+                && ! $branches->contains('Honda Cebu City')
+                && ! $branches->contains('ICAUR Davao'))
+            ->assertViewHas('brands', fn ($brands) => ! $brands->contains('XPENG') && ! $brands->contains('MERCEDES-BENZ'));
+
+        $this->actingAs($cncLuzon)->get(route('customer-transmittals.index'))->assertOk()
+            ->assertViewHas('areas', User::CNC_AREAS[User::CNC_LUZON])
+            ->assertViewHas('branches', fn ($branches) => count($branches) === 53 && ! in_array('Xpeng Cebu', $branches, true));
+
+        // CNC VisMin: 4 areas, 42 VisMin branches only, never Luzon branches.
+        $this->actingAs($cncVismin)->get(route('lto.index'))->assertOk()
+            ->assertViewHas('regions', User::CNC_AREAS[User::CNC_VISMIN])
+            ->assertViewHas('branches', fn ($branches) => $branches->count() === 42
+                && $branches->contains('Xpeng Cebu')
+                && $branches->contains('Vinfast V. Rama')
+                && ! $branches->contains('Honda Makati')
+                && ! $branches->contains('Honda Cauayan')
+                && ! $branches->contains('Mitsubishi Legazpi'))
+            ->assertViewHas('brands', fn ($brands) => $brands->contains('XPENG') && ! $brands->contains('FUSO') && ! $brands->contains('BAIC'));
+
+        // Area-locked LTO Supervisor (CAMARINES SUR): strictly 2 brands, 3 branches, 1 region.
+        $this->actingAs($supCamsur)->get(route('lto.index'))->assertOk()
+            ->assertViewHas('regions', ['CAMARINES SUR'])
+            ->assertViewHas('brands', fn ($brands) => $brands->all() === ['GEELY', 'MITSUBISHI'])
+            ->assertViewHas('branches', fn ($branches) => $branches->all() === ['Geely Naga', 'Mitsubishi CamSur', 'Mitsubishi Legazpi']);
+
+        $this->actingAs($supCamsur)->get(route('customer-transmittals.index'))->assertOk()
+            ->assertViewHas('areas', [])
+            ->assertViewHas('brands', ['GEELY', 'MITSUBISHI'])
+            ->assertViewHas('branches', ['Geely Naga', 'Mitsubishi CamSur', 'Mitsubishi Legazpi']);
+
+        // Area-locked LTO Staff in single-dealer areas (PALAWAN & ISABELA).
+        $this->actingAs($staffPalawan)->get(route('lto.index'))->assertOk()
+            ->assertViewHas('regions', ['PALAWAN'])
+            ->assertViewHas('brands', fn ($brands) => $brands->all() === ['SUZUKI'])
+            ->assertViewHas('branches', fn ($branches) => $branches->all() === ['Suzuki Palawan']);
+
+        $this->actingAs($staffIsabela)->get(route('lto.index'))->assertOk()
+            ->assertViewHas('regions', ['ISABELA'])
+            ->assertViewHas('brands', fn ($brands) => $brands->all() === ['HONDA'])
+            ->assertViewHas('branches', fn ($branches) => $branches->all() === ['Honda Cauayan']);
+
+        // Branch-scoped GM: strictly their own single brand, single branch, single area.
+        $this->actingAs($gmMakati)->get(route('lto.index'))->assertOk()
+            ->assertViewHas('regions', ['NCR'])
+            ->assertViewHas('brands', fn ($brands) => $brands->all() === ['HONDA'])
+            ->assertViewHas('branches', fn ($branches) => $branches->all() === ['Honda Makati']);
+
+        $this->actingAs($gmMakati)->get(route('customer-transmittals.index'))->assertOk()
+            ->assertViewHas('areas', [])
+            ->assertViewHas('brands', ['HONDA'])
+            ->assertViewHas('branches', ['Honda Makati']);
+
+        // Central Admin: all 10 areas, all 17 brands, all 95 branches.
+        $this->actingAs($centralMakati)->get(route('lto.index'))->assertOk()
+            ->assertViewHas('regions', fn ($regions) => count($regions) === 10)
+            ->assertViewHas('brands', fn ($brands) => $brands->count() === 17)
+            ->assertViewHas('branches', fn ($branches) => $branches->count() === 95);
+
+        $this->actingAs($centralMakati)->get(route('customer-transmittals.index'))->assertOk()
+            ->assertViewHas('areas', fn ($areas) => count($areas) === 10)
+            ->assertViewHas('brands', fn ($brands) => count($brands) === 17)
+            ->assertViewHas('branches', fn ($branches) => count($branches) === 95);
+
+        // Alias-aware SQL filtering: selecting canonical roster branch names matches alias/uppercase stored records.
+        $makatiRec = LtoRecord::create([
+            'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY',
+            'customer' => 'FILTER MAKATI', 'cs_no' => 'CSFLT001', 'status' => 'Encoded', 'yana_status' => 'For Request',
+        ]);
+        $pampangaRec = LtoRecord::create([
+            'brand' => 'GEELY', 'branch' => 'GEELY ANGELES', 'region' => 'NORTH LUZON', 'model' => 'COOLRAY',
+            'customer' => 'FILTER PAMPANGA', 'cs_no' => 'CSFLT002', 'status' => 'Encoded', 'yana_status' => 'For Request',
+        ]);
+
+        $this->actingAs($itAdmin)->get(route('lto.index', ['branch' => 'Honda Makati']))->assertOk()
+            ->assertSee($makatiRec->cs_no)->assertDontSee($pampangaRec->cs_no);
+        $this->actingAs($itAdmin)->get(route('lto.index', ['branch' => 'GEELY Pampanga']))->assertOk()
+            ->assertSee($pampangaRec->cs_no)->assertDontSee($makatiRec->cs_no);
     }
 
     private function financingRegisteredRecord(string $brand, string $branch, string $region, string $csNo, User $staff): LtoRecord

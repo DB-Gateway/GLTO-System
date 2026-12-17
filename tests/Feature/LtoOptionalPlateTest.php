@@ -179,7 +179,7 @@ class LtoOptionalPlateTest extends TestCase
         ]))->assertOk();
         $input = $this->xpath($composer->getContent())->query('//tbody[@data-composer-fee-list]//input[@data-composer-plate-number]')->item(0);
         $this->assertNotNull($input);
-        $this->assertSame('Plate details', $input->getAttribute('aria-label'));
+        $this->assertSame('Details', $input->getAttribute('aria-label'));
         $this->assertSame('255', $input->getAttribute('maxlength'));
         $this->assertFalse($input->hasAttribute('pattern'));
         $preview = $this->post(route('rfp.draft.preview'), $payload)->assertSessionHasNoErrors()->assertRedirect();
@@ -283,7 +283,7 @@ class LtoOptionalPlateTest extends TestCase
             $table = '//table[@class="'.$tableClass.'"]';
             $this->assertSame($hasRequest ? 14 : 13, $xpath->query($table.'/colgroup/col')->length);
             $this->assertSame($hasRequest ? 14 : 13, $xpath->query($table.'/thead/tr/th')->length);
-            $this->assertSame($hasRequest ? 1 : 0, $xpath->query($table.'/thead/tr/th[normalize-space(.)="PLATE REQUEST"]')->length);
+            $this->assertSame($hasRequest ? 1 : 0, $xpath->query($table.'/thead/tr/th[normalize-space(.)="OTHER REQUEST"]')->length);
             $this->assertSame($hasRequest ? 14 : 13, $xpath->query($table.'/tbody/tr[1]/td')->length);
             if ($route === 'rfp.show') {
                 $this->assertSame($hasRequest ? 1 : 0, $xpath->query('//dl[contains(@class,"rfp-registration-identity")]/div[dt[normalize-space(.)="Plate request / Ending"]]//div[contains(@class,"rfp-plate-request-entry")]')->length);
@@ -295,10 +295,10 @@ class LtoOptionalPlateTest extends TestCase
             $pdf = $this->get(route($route, $rfp))->assertOk()->assertHeader('Content-Type', 'application/pdf')->getContent();
             $text = preg_replace('/\s+/u', ' ', (new Parser)->parseContent($pdf)->getText());
             if ($hasRequest) {
-                $this->assertStringContainsString('PLATE REQUEST', $text);
+                $this->assertStringContainsString('OTHER REQUEST', $text);
             } else {
-                $this->assertStringNotContainsString('PLATE REQUEST', $text);
-                $this->assertStringNotContainsString('Plate Requests', $text);
+                $this->assertStringNotContainsString('OTHER REQUEST', $text);
+                $this->assertStringNotContainsString('Other Requests', $text);
             }
         }
     }

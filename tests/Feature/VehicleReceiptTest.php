@@ -469,8 +469,9 @@ class VehicleReceiptTest extends TestCase
             ->assertSee('name="received_cr_photocopy" value="1" checked', false)
             ->assertDontSee('name="received_cr" value="1" checked', false)
             ->assertDontSee('name="received_plate" value="1" checked', false)
-            ->assertSeeInOrder(['<span class="dealer-receipt-check-label">CR Original Copy</span>', 'data-state-badge>For submission to bank</span>'], false)
+            ->assertSeeInOrder(['<span class="dealer-receipt-check-label">CR Original Copy</span>', 'data-state-badge>Pending</span>'], false)
             ->assertSeeInOrder(['<span class="dealer-receipt-check-label">Physical Plate</span>', 'data-state-badge>Pending</span>'], false)
+            ->assertDontSee('For submission to bank')
             ->assertDontSee('Unavailable (Partial)')
             ->assertSee('data-receipt-draft-form="dealer-receiving-form-'.$record->id.'"', false);
         $receiptUrl = route('lto.receipt', $routeParameters);

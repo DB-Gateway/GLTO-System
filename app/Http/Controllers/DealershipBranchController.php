@@ -65,11 +65,14 @@ class DealershipBranchController extends Controller
             'label' => $label,
         ]);
 
-        $gmUsername = 'gm.'.Str::slug($dealershipBranch->branch, '');
-        User::firstOrCreate(
+        $branchSlug = Str::slug($dealershipBranch->branch, '');
+        $branchLabel = $dealershipBranch->label ?: $dealershipBranch->branch;
+
+        $gmUsername = 'gm.'.$branchSlug;
+        $gmUser = User::firstOrCreate(
             ['username' => $gmUsername],
             [
-                'name' => ($dealershipBranch->label ?: $dealershipBranch->branch).' GM',
+                'name' => $branchLabel.' GM',
                 'email' => $gmUsername.'@glps.gateway.com',
                 'role' => User::ROLE_GM,
                 'brand' => $dealershipBranch->brand,
@@ -79,6 +82,24 @@ class DealershipBranchController extends Controller
                 'password' => Hash::make('password'),
                 'must_change_password' => true,
             ]
+        );
+
+        \App\Services\UserActivityLogger::record(
+            module: 'Branches',
+            action: 'branch.created',
+            description: "Created dealership branch '{$dealershipBranch->branch}' ({$dealershipBranch->region} - {$dealershipBranch->brand}).",
+            subject: $dealershipBranch,
+            subjectLabel: $dealershipBranch->branch,
+            beforeState: null,
+            afterState: $dealershipBranch->only(['id', 'branch', 'region', 'brand', 'label']),
+            undoHandler: 'undo_branch_created',
+            undoPayload: [
+                'branch_id' => $dealershipBranch->id,
+                'branch_name' => $dealershipBranch->branch,
+                'created_gm_user_id' => $gmUser->wasRecentlyCreated ? $gmUser->id : null,
+            ],
+            actor: $request->user(),
+            request: $request,
         );
 
         VehicleBranches::clearCache();

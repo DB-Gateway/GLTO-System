@@ -87,6 +87,8 @@ class RequestFeeVisibilityTest extends TestCase
                     ->assertDontSee('₱5,000.00')
                     ->assertDontSee('₱350.00')
                     ->assertDontSee('View printable RFP')
+                    ->assertDontSee('View RFP Registration')
+                    ->assertDontSee('View RFP Short Payment')
                     ->assertDontSee('data-rfp-fee-summary', false)
                     ->assertDontSee('data-rfp-included-vehicles', false)
                     ->assertDontSee('rfp-vehicle-details');

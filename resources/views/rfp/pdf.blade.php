@@ -14,6 +14,10 @@
     $rawWords = strtoupper(trim((string) ($amountWords ?: \App\Services\RfpRates::amountInWords((float) $rfp->total_amount))));
     [$amountLine1, $amountLine2, $amountLine3] = \App\Services\RfpRates::splitAmountInWords($rawWords);
 
+    $isShortPaymentRfp = $rfp->request_type === 'LTO Fees - Short Payment';
+    $shortPaymentRows = $isShortPaymentRfp
+        ? \App\Support\VehicleOtherRequestDetails::shortPaymentScheduleRows($rfp)
+        : collect();
     $accountRows = [];
     if (!empty($rfp->rate_snapshot['account_rows']) && is_array($rfp->rate_snapshot['account_rows'])) {
         foreach ($rfp->rate_snapshot['account_rows'] as $row) {
@@ -24,14 +28,6 @@
                     'amount' => $row['amount'] ?? '',
                 ];
             }
-        }
-    } elseif ($rfp->request_type === 'LTO Fees - Short Payment' || $vehicles->isEmpty()) {
-        foreach ($items as $item) {
-            $accountRows[] = [
-                'account_no' => $clean($item->account_number ?? ''),
-                'description' => $clean($item->item_description ?? ''),
-                'amount' => $item->amount !== null ? number_format((float) $item->amount, 2) : '',
-            ];
         }
     } else {
         $firstWithAccNo = $items->first(fn ($item) => trim((string) ($item->account_number ?? '')) !== '');
@@ -44,6 +40,11 @@
     $accountRowsCollection = collect($accountRows);
     $firstAccountRows = $accountRowsCollection->take(6);
     $remainingAccountRows = $accountRowsCollection->slice(6)->values();
+    $isLandscape = ($orientation ?? 'portrait') === 'landscape';
+    $renderMode = $renderMode ?? 'all';
+    $renderPortraitPages = $renderMode !== 'landscape_only';
+    $renderSchedulePages = $renderMode !== 'portrait_only';
+    $isLandscapeDocument = $renderMode === 'landscape_only';
 @endphp
 <!DOCTYPE html>
 <html lang="en">
@@ -51,7 +52,15 @@
     <meta charset="UTF-8">
     <title>Gateway Request for Payment</title>
     <style>
+        @if($isLandscapeDocument)
+        @page { size: A4 landscape; margin: 12mm 12mm 16mm; }
+        @else
         @page { size: A4 portrait; margin: {{ !empty($browserPrint) ? '16mm 14mm' : '15mm 14mm 17mm' }}; }
+        @if($isLandscape && !empty($browserPrint))
+        @page landscape-page { size: A4 landscape; margin: 12mm 12mm; }
+        .page-landscape { page: landscape-page; }
+        @endif
+        @endif
         * { box-sizing: border-box; }
         body { margin: 0; color: #222; font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9pt; line-height: 1.35; }
         table { width: 100%; border-collapse: collapse; }
@@ -59,7 +68,7 @@
         .page { page-break-after: always; }
         .page:last-child { page-break-after: auto; }
         {!! file_get_contents(public_path('css/rfp-watermark.css')) !!}
-        .watermark { position: fixed; top: -15mm; left: -14mm; width: 210mm; height: 297mm; z-index: -1000; }
+        .watermark { position: fixed; top: {{ $isLandscapeDocument ? '-12mm' : '-15mm' }}; left: {{ $isLandscapeDocument ? '-12mm' : '-14mm' }}; width: {{ $isLandscapeDocument ? '297mm' : '210mm' }}; height: {{ $isLandscapeDocument ? '210mm' : '297mm' }}; z-index: -1000; }
         .page-watermark { display: none; }
         .logo-frame { display: none; }
         .title { text-align: center; font-size: 10pt; font-weight: bold; line-height: 1.4; padding: 0; }
@@ -97,9 +106,9 @@
         .signatories .signature { margin-top: 6mm; }
         .bottom-line { margin-top: 6mm; border-bottom: .8pt solid #333; }
         .schedule-header { margin-bottom: 4mm; font-weight: bold; font-size: 9.5pt; }
-        .vehicle-table { table-layout: fixed; font-size: 6.5pt; }
+        .vehicle-table { table-layout: fixed; font-size: {{ $isLandscape ? '7pt' : '6.5pt' }}; }
         .vehicle-table th, .vehicle-table td { border: .6pt solid #666; padding: .8mm 1mm; word-wrap: break-word; }
-        .vehicle-table th { text-align: left; font-weight: bold; background: #f4f4f4; font-size: 5.5pt; padding: .8mm .5mm; vertical-align: middle; }
+        .vehicle-table th { text-align: left; font-weight: bold; background: #f4f4f4; font-size: {{ $isLandscape ? '6pt' : '5.5pt' }}; padding: .8mm .5mm; vertical-align: middle; }
         .vehicle-table td { line-height: 1.35; }
         .vehicle-table td:nth-child(n+8) { white-space: nowrap; }
         .vehicle-table tfoot td { border: .6pt solid #666; font-weight: bold; font-size: 6pt; white-space: nowrap; padding: 1.2mm 1mm; }
@@ -117,6 +126,7 @@
         @media screen {
             body.browser-print { padding: 22px; background: #eee; }
             .browser-print .page { width: 182mm; max-width: 100%; min-height: 265mm; margin: 0 auto 20px; background: white; padding: 12mm 12mm 20mm; position: relative; }
+            .browser-print .page.page-landscape { width: 269mm; min-height: 182mm; }
             .browser-print .watermark { display: none; }
             .browser-print .page-watermark {
                 display: block !important;
@@ -131,14 +141,16 @@
             }
             .browser-print .page > * { position: relative; z-index: 1; }
             .browser-print .page > .page-watermark { z-index: 0; }
-            .browser-print .browser-footer { display: block; position: absolute; bottom: 4mm; left: 12mm; right: 12mm; border-top: .5pt solid #cbd5e1; padding-top: 2mm; text-align: center; font-size: 6.8pt; color: #64748b; font-style: italic; z-index: 2; }
+            .browser-print .browser-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 8mm; position: absolute; bottom: 4mm; left: 12mm; right: 12mm; border-top: .5pt solid #cbd5e1; padding-top: 2mm; font-size: 6.8pt; color: #64748b; z-index: 2; }
+            .browser-print .browser-footer-notice { margin-left: auto; text-align: right; color: #c41721; font-style: italic; }
         }
         @media print {
             .no-print { display: none; }
             .browser-print .watermark { top: -16mm; }
             .browser-print .page-watermark { display: none; }
             .browser-print .vehicle-table tr { break-inside: avoid; }
-            .browser-print .browser-footer { display: block; margin-top: 5mm; border-top: .5pt solid #cbd5e1; padding-top: 2mm; text-align: center; font-size: 6.8pt; color: #64748b; font-style: italic; break-inside: avoid; }
+            .browser-print .browser-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 8mm; margin-top: 5mm; border-top: .5pt solid #cbd5e1; padding-top: 2mm; font-size: 6.8pt; color: #64748b; break-inside: avoid; }
+            .browser-print .browser-footer-notice { margin-left: auto; text-align: right; color: #c41721; font-style: italic; }
         }
     </style>
 </head>
@@ -147,6 +159,7 @@
     @if(!empty($browserPrint))
         <div class="no-print"><button onclick="window.print()">Print request</button><button onclick="window.close()">Close</button></div>
     @endif
+    @if($renderPortraitPages)
     <div class="page">
         @if(!empty($browserPrint))
             @include('rfp._watermark', ['watermarkSource' => $watermark, 'watermarkClass' => 'page-watermark'])
@@ -171,7 +184,7 @@
         </td><td class="re">
             <div style="margin-bottom: 1.5mm;">{{ $rfp->request_type === 'LTO Fees - Short Payment' ? 'Short Payment' : 'RE:' }}</div>
             @if($rfp->request_type !== 'LTO Fees - Short Payment')<div>{{ $isRehistro ? 'SERVICE FEE & CONVENIENCE & LTO' : 'PNP & MISC & PNP(SOP) & LTO(SOP) & CONVENIENCE & LTO' }}</div>@endif
-            <div>{{ $vehicles->count() ?: $items->count() }} VEHICLES {{ strtoupper($clean($rfp->brand ?: 'HONDA')) }}</div>
+            <div>{{ $isShortPaymentRfp ? ($shortPaymentRows->count() ?: $items->count()) : ($vehicles->count() ?: $items->count()) }} VEHICLES {{ strtoupper($clean($rfp->brand ?: 'HONDA')) }}</div>
         </td></tr></table>
 
         <table class="amount">
@@ -223,7 +236,7 @@
             <td>Checked by:<div class="signature">{!! $clean($rfp->checked_by) ? e($clean($rfp->checked_by)) : '&nbsp;' !!}</div></td>
         </tr></table>
         <div class="bottom-line"></div>
-        <div class="browser-footer">{{ $clean($rfp->request_series_code ?: $rfp->rfp_number) }} &middot; {{ $footerNotice ?? 'This document has been electronically generated and verified through the Gateway New Vehicle Registration System.' }}</div>
+        <div class="browser-footer"><span>{{ $clean($rfp->request_series_code ?: $rfp->rfp_number) }}</span><span class="browser-footer-notice">{{ $footerNotice ?? '' }}</span></div>
     </div>
 
     @if($remainingAccountRows->isNotEmpty())
@@ -253,25 +266,121 @@
                     <tr><td>{{ $accRow['account_no'] ?? '' }}</td><td>{{ $accRow['description'] ?? '' }}</td><td class="money">{{ $formattedRowAmt }}</td></tr>
                 @endforeach
             </tbody></table>
-            <div class="browser-footer">{{ $clean($rfp->request_series_code ?: $rfp->rfp_number) }} &middot; {{ $footerNotice ?? 'This document has been electronically generated and verified through the Gateway New Vehicle Registration System.' }}</div>
+            <div class="browser-footer"><span>{{ $clean($rfp->request_series_code ?: $rfp->rfp_number) }}</span><span class="browser-footer-notice">{{ $footerNotice ?? '' }}</span></div>
         </div>
     @endif
+    @endif
 
-    @if($rfp->request_type === 'LTO Fees - Short Payment')
-        @foreach($items->chunk(10) as $shortChunkIndex => $shortChunk)
-        <div class="page">
-            @if(!empty($browserPrint))
-                @include('rfp._watermark', ['watermarkSource' => $watermark, 'watermarkClass' => 'page-watermark'])
-            @endif
-            <h2 style="font-size:10pt;margin-bottom:4mm;">Short Payment Items &amp; Particulars{{ $shortChunkIndex > 0 ? ' (continued)' : '' }}</h2>
-            <div style="font-size:8pt;margin-bottom:4mm;">Request series code: <strong>{{ $clean($rfp->request_series_code) }}</strong></div>
-            @include('rfp._short-payment-items', ['shortItems' => $shortChunk, 'shortItemsOffset' => $shortChunkIndex * 10])
-            <div class="browser-footer">{{ $clean($rfp->request_series_code ?: $rfp->rfp_number) }} &middot; {{ $footerNotice ?? 'This document has been electronically generated and verified through the Gateway New Vehicle Registration System.' }}</div>
-        </div>
+    @if($renderSchedulePages && $isShortPaymentRfp)
+        @php
+            $reqDateObj = $rfp->requested_date ?: $rfp->created_at;
+            $scheduleDate = $reqDateObj->format('m.d.Y');
+            $scheduleBatch = $rfp->batch_no
+                ? strtoupper($clean($rfp->batch_no))
+                : strtoupper($reqDateObj->format('F')).' BATCH '.$reqDateObj->format('j');
+            $shortRowChunks = $shortPaymentRows->chunk(22);
+            $shortChunkTotalCount = $shortRowChunks->count();
+        @endphp
+        @foreach($shortRowChunks as $shortChunkIndex => $shortChunk)
+            @php
+                $chunkPlateTotal = (float) $shortChunk->sum('plate_request');
+                $chunkBalancePlateTotal = (float) $shortChunk->sum('balance_plate');
+                $chunkPenaltyTotal = (float) $shortChunk->sum('penalty');
+                $chunkOtherTotal = (float) $shortChunk->sum('other');
+                $chunkRowTotal = (float) $shortChunk->sum('total');
+                $hasChunkPlateCol = $shortChunk->contains(fn ($r) => $r['plate_request'] > 0);
+                $hasChunkBalancePlateCol = $shortChunk->contains(fn ($r) => $r['balance_plate'] > 0);
+                $hasChunkPenaltyCol = $shortChunk->contains(fn ($r) => $r['penalty'] > 0);
+                $hasChunkOtherCol = $shortChunk->contains(fn ($r) => $r['other'] > 0);
+                $chunkExtraColCount = ($hasChunkPlateCol ? 1 : 0) + ($hasChunkBalancePlateCol ? 1 : 0) + ($hasChunkPenaltyCol ? 1 : 0) + ($hasChunkOtherCol ? 1 : 0);
+                $scheduleColumnCount = 8 + $chunkExtraColCount;
+                $isLastShortChunk = $shortChunkIndex === $shortChunkTotalCount - 1;
+            @endphp
+            <div class="page {{ $isLandscape ? 'page-landscape' : '' }}">
+                @if(!empty($browserPrint))
+                    @include('rfp._watermark', ['watermarkSource' => $watermark, 'watermarkClass' => 'page-watermark'])
+                @endif
+                <table class="schedule-header">
+                    <tr>
+                        <td>SHORT PAYMENT REQUEST {{ $scheduleDate }}{{ $shortChunkIndex > 0 ? ' (CONTINUED)' : '' }}</td>
+                        <td class="right">{{ $scheduleBatch }}</td>
+                    </tr>
+                </table>
+                <table class="vehicle-table">
+                    @include('rfp._vehicle-schedule-head', [
+                        'includeRegistrationFees' => false,
+                        'plateRequestColumn' => $hasChunkPlateCol,
+                        'balancePlateColumn' => $hasChunkBalancePlateCol,
+                        'penaltyColumn' => $hasChunkPenaltyCol,
+                        'otherFeeColumn' => $hasChunkOtherCol,
+                        'isRehistro' => $isRehistro,
+                    ])
+                    <tbody>
+                    @foreach($shortChunk->values() as $index => $row)
+                        @php $unit = $row['unit']; @endphp
+                        <tr>
+                            <td class="center">{{ ($shortChunkIndex * 22) + $index + 1 }}</td>
+                            <td>{{ $clean($unit->branch ?? '') }}</td>
+                            <td><strong>{{ $clean($unit->customer ?? '') }}</strong></td>
+                            <td><strong>{{ $clean($unit->cs_no ?? '') }}</strong></td>
+                            <td>{{ $clean($unit->engine_no ?? '') }}</td>
+                            <td>{{ $clean($unit->chassis_no ?? '') }}</td>
+                            <td>{{ $clean($unit->model ?? '') }}</td>
+                            @if($hasChunkPlateCol)
+                                <td class="right">{{ number_format($row['plate_request'], 2) }}</td>
+                            @endif
+                            @if($hasChunkBalancePlateCol)
+                                <td class="right">{{ number_format($row['balance_plate'], 2) }}</td>
+                            @endif
+                            @if($hasChunkPenaltyCol)
+                                <td class="right">{{ number_format($row['penalty'], 2) }}</td>
+                            @endif
+                            @if($hasChunkOtherCol)
+                                <td class="right">{{ number_format($row['other'], 2) }}</td>
+                            @endif
+                            <td class="right">{{ number_format($row['total'], 2) }}</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="7"></td>
+                            @if($hasChunkPlateCol)
+                                <td class="right">{{ number_format($chunkPlateTotal, 2) }}</td>
+                            @endif
+                            @if($hasChunkBalancePlateCol)
+                                <td class="right">{{ number_format($chunkBalancePlateTotal, 2) }}</td>
+                            @endif
+                            @if($hasChunkPenaltyCol)
+                                <td class="right">{{ number_format($chunkPenaltyTotal, 2) }}</td>
+                            @endif
+                            @if($hasChunkOtherCol)
+                                <td class="right">{{ number_format($chunkOtherTotal, 2) }}</td>
+                            @endif
+                            <td class="right">{{ number_format($chunkRowTotal, 2) }}</td>
+                        </tr>
+                        @if($isLastShortChunk && $hasRequestConvenienceFee)
+                            <tr class="additional-fee-total">
+                                <td colspan="{{ $scheduleColumnCount - 1 }}" class="right">Subtotal</td>
+                                <td class="right">{{ number_format($itemSubtotal, 2) }}</td>
+                            </tr>
+                            <tr class="additional-fee-total">
+                                <td colspan="{{ $scheduleColumnCount - 1 }}" class="right">Convenience Fee</td>
+                                <td class="right">{{ number_format($requestConvenienceFee, 2) }}</td>
+                            </tr>
+                            <tr class="additional-fee-grand-total">
+                                <td colspan="{{ $scheduleColumnCount - 1 }}" class="right">REQUEST TOTAL</td>
+                                <td class="right">{{ number_format((float) $rfp->total_amount, 2) }}</td>
+                            </tr>
+                        @endif
+                    </tfoot>
+                </table>
+                <div class="browser-footer"><span>{{ $clean($rfp->request_series_code ?: $rfp->rfp_number) }}</span><span class="browser-footer-notice">{{ $footerNotice ?? '' }}</span></div>
+            </div>
         @endforeach
     @endif
 
-    @foreach(($rfp->request_type === 'LTO Fees - Short Payment' ? collect() : $vehicles)->chunk(22) as $chunkIndex => $chunk)
+    @foreach(($renderSchedulePages && !$isShortPaymentRfp ? $vehicles : collect())->chunk(22) as $chunkIndex => $chunk)
         @php
             $reqDateObj = $rfp->requested_date ?: $rfp->created_at;
             $scheduleDate = $reqDateObj->format('m.d.Y');
@@ -282,16 +391,23 @@
             $scheduleAmounts = $chunk->map(fn ($item) => \App\Services\RfpRates::feeTotal($item->registrationCharges()));
             $chunkBaseTotal = $scheduleAmounts->sum();
             $chunkAdditionalFees = $rfp->registrationAdditionalFeeItems($chunk);
-            $chunkPlateRequestFees = $chunkAdditionalFees->filter(fn ($item) => in_array($item->short_type, ['Regular Plate Request', 'Special Plate Request'], true))->values();
-            $chunkOtherAdditionalFees = $chunkAdditionalFees->reject(fn ($item) => in_array($item->short_type, ['Regular Plate Request', 'Special Plate Request'], true))->values();
-            $chunkPlateRequestTotal = (float) $chunkPlateRequestFees->sum('amount');
-            $chunkAdditionalTotal = (float) $chunkOtherAdditionalFees->sum('amount');
-            $chunkScheduleTotal = $chunkBaseTotal + $chunkPlateRequestTotal + $chunkAdditionalTotal;
-            $scheduleColumnCount = $isRehistro
-                ? ($chunkPlateRequestFees->isNotEmpty() ? 12 : 11)
-                : ($chunkPlateRequestFees->isNotEmpty() ? 15 : 14);
+            $chunkPlateOnlyFees = $chunkAdditionalFees->filter(fn ($item) => in_array($item->short_type, ['Regular Plate Request', 'Special Plate Request', 'Plate Ending'], true))->values();
+            $chunkBalancePlateFees = $chunkAdditionalFees->filter(fn ($item) => $item->short_type === 'Balance Plate')->values();
+            $chunkPenaltyFees = $chunkAdditionalFees->filter(fn ($item) => in_array($item->short_type, ['Penalty', 'Penalty Fees', 'Fees & Penalties'], true))->values();
+            $chunkOtherAdditionalFees = $chunkAdditionalFees->reject(fn ($item) => in_array($item->short_type, ['Regular Plate Request', 'Special Plate Request', 'Plate Ending', 'Balance Plate', 'Penalty', 'Penalty Fees', 'Fees & Penalties'], true))->values();
+            $chunkPlateOnlyTotal = (float) $chunkPlateOnlyFees->sum('amount');
+            $chunkBalancePlateTotal = (float) $chunkBalancePlateFees->sum('amount');
+            $chunkPenaltyTotal = (float) $chunkPenaltyFees->sum('amount');
+            $chunkOtherTotal = (float) $chunkOtherAdditionalFees->sum('amount');
+            $chunkExtraFeesTotal = $chunkPlateOnlyTotal + $chunkBalancePlateTotal + $chunkPenaltyTotal + $chunkOtherTotal;
+            $hasChunkPlateOnlyCol = $chunkPlateOnlyFees->isNotEmpty();
+            $hasChunkBalancePlateCol = $chunkBalancePlateFees->isNotEmpty();
+            $hasChunkPenaltyCol = $chunkPenaltyFees->isNotEmpty();
+            $hasChunkOtherCol = $chunkOtherAdditionalFees->isNotEmpty();
+            $chunkExtraColCount = ($hasChunkPlateOnlyCol ? 1 : 0) + ($hasChunkBalancePlateCol ? 1 : 0) + ($hasChunkPenaltyCol ? 1 : 0) + ($hasChunkOtherCol ? 1 : 0);
+            $scheduleColumnCount = ($isRehistro ? 11 : 14) + $chunkExtraColCount;
         @endphp
-        <div class="page">
+        <div class="page {{ $isLandscape ? 'page-landscape' : '' }}">
             @if(!empty($browserPrint))
                 @include('rfp._watermark', ['watermarkSource' => $watermark, 'watermarkClass' => 'page-watermark'])
             @endif
@@ -302,14 +418,17 @@
                 </tr>
             </table>
             <table class="vehicle-table">
-                @include('rfp._vehicle-schedule-head', ['plateRequestColumn' => $chunkPlateRequestFees->isNotEmpty(), 'isRehistro' => $isRehistro])
+                @include('rfp._vehicle-schedule-head', ['plateRequestColumn' => $hasChunkPlateOnlyCol, 'balancePlateColumn' => $hasChunkBalancePlateCol, 'penaltyColumn' => $hasChunkPenaltyCol, 'otherFeeColumn' => $hasChunkOtherCol, 'isRehistro' => $isRehistro])
                 <tbody>
                 @foreach($chunk as $index => $item)
                     @php
                         $unit = !empty($item->unit_snapshot) ? (object) $item->unit_snapshot : $item->record;
-                        $vehiclePlateRequests = $chunkPlateRequestFees->filter(fn ($feeItem) => (int) $feeItem->lto_record_id === (int) $item->lto_record_id);
-                        $vehiclePlateRequestTotal = (float) $vehiclePlateRequests->sum('amount');
-                        $amtFmt = number_format($scheduleAmounts[$index] + $vehiclePlateRequestTotal, 2);
+                        $vehiclePlateOnlyTotal = (float) $chunkPlateOnlyFees->filter(fn ($feeItem) => (int) $feeItem->lto_record_id === (int) $item->lto_record_id)->sum('amount');
+                        $vehicleBalancePlateTotal = (float) $chunkBalancePlateFees->filter(fn ($feeItem) => (int) $feeItem->lto_record_id === (int) $item->lto_record_id)->sum('amount');
+                        $vehiclePenaltyTotal = (float) $chunkPenaltyFees->filter(fn ($feeItem) => (int) $feeItem->lto_record_id === (int) $item->lto_record_id)->sum('amount');
+                        $vehicleOtherTotal = (float) $chunkOtherAdditionalFees->filter(fn ($feeItem) => (int) $feeItem->lto_record_id === (int) $item->lto_record_id)->sum('amount');
+                        $vehicleExtraTotal = $vehiclePlateOnlyTotal + $vehicleBalancePlateTotal + $vehiclePenaltyTotal + $vehicleOtherTotal;
+                        $amtFmt = number_format($scheduleAmounts[$index] + $vehicleExtraTotal, 2);
                     @endphp
                     <tr>
                         <td class="center">{{ $index + 1 }}</td>
@@ -318,22 +437,7 @@
                         <td><strong>{{ $clean($unit->cs_no ?? '') }}</strong></td>
                         <td>{{ $clean($unit->engine_no ?? '') }}</td>
                         <td>{{ $clean($unit->chassis_no ?? '') }}</td>
-                        <td>
-                            {{ $clean($unit->model ?? '') }}
-                            @if($vehiclePlateRequests->isNotEmpty())
-                                @foreach($vehiclePlateRequests as $plateFee)
-                                    @php $plateValue = trim((string) $plateFee->plate_number); @endphp
-                                    <div style="font-size:5.8pt;line-height:1.2;">
-                                        {{ $clean($plateFee->short_type) }}: {{ $clean($plateValue ?: '—') }}
-                                        @if($plateFee->short_type === 'Regular Plate Request' && $plateValue !== '')
-                                            <br>Plate Ending Number is: {{ substr(preg_replace('/\s+/', '', $plateValue), -1) }}
-                                        @endif
-                                    </div>
-                                @endforeach
-                            @elseif($item->displayPlate() !== '—')
-                                <div style="font-size:6pt;">Plate / Ending: {{ $item->displayPlate() }}</div>
-                            @endif
-                        </td>
+                        <td>{{ $clean($unit->model ?? '') }}</td>
                         @if($isRehistro)
                             @php
                                 $unitCharges = $item->registrationCharges();
@@ -349,38 +453,21 @@
                                 <td class="right">{{ number_format($fee, 2) }}</td>
                             @endforeach
                         @endif
-                        @if($chunkPlateRequestFees->isNotEmpty())
-                            <td class="right">{{ number_format($vehiclePlateRequestTotal, 2) }}</td>
+                        @if($hasChunkPlateOnlyCol)
+                            <td class="right">{{ number_format($vehiclePlateOnlyTotal, 2) }}</td>
+                        @endif
+                        @if($hasChunkBalancePlateCol)
+                            <td class="right">{{ number_format($vehicleBalancePlateTotal, 2) }}</td>
+                        @endif
+                        @if($hasChunkPenaltyCol)
+                            <td class="right">{{ number_format($vehiclePenaltyTotal, 2) }}</td>
+                        @endif
+                        @if($hasChunkOtherCol)
+                            <td class="right">{{ number_format($vehicleOtherTotal, 2) }}</td>
                         @endif
                         <td class="right">{{ $amtFmt }}</td>
                     </tr>
                 @endforeach
-                @if($chunkOtherAdditionalFees->isNotEmpty())
-                    <tr class="additional-fee-heading">
-                        <td colspan="{{ $scheduleColumnCount }}">Additional Fees / Short Payment Particulars</td>
-                    </tr>
-                    <tr class="additional-fee-head">
-                        <th colspan="1">No.</th>
-                        <th colspan="1">CS Number</th>
-                        <th colspan="2">Customer</th>
-                        <th colspan="2">Short Type</th>
-                        <th colspan="{{ $scheduleColumnCount - 9 }}">Particulars</th>
-                        <th colspan="1">Plate Number</th>
-                        <th colspan="2" class="right">Amount</th>
-                    </tr>
-                    @foreach($chunkOtherAdditionalFees as $feeIndex => $feeItem)
-                        @php $feeUnit = !empty($feeItem->unit_snapshot) ? (object) $feeItem->unit_snapshot : $feeItem->record; @endphp
-                        <tr class="additional-fee-row">
-                            <td colspan="1" class="center">{{ $feeIndex + 1 }}</td>
-                            <td colspan="1">{{ $clean($feeUnit->cs_no ?? '') }}</td>
-                            <td colspan="2">{{ $clean($feeUnit->customer ?? '') }}</td>
-                            <td colspan="2">{{ $clean($feeItem->short_type ?: 'Short payment') }}</td>
-                            <td colspan="{{ $scheduleColumnCount - 9 }}">{{ $feeItem->short_type === 'Fees & Penalties' && filled($feeItem->item_description) && trim((string) $feeItem->item_description) !== 'Fees & Penalties' ? $clean($feeItem->item_description) : '—' }}</td>
-                            <td colspan="1">{{ $clean($feeItem->plate_number ?: '—') }}</td>
-                            <td colspan="2" class="right">{{ number_format((float) $feeItem->amount, 2) }}</td>
-                        </tr>
-                    @endforeach
-                @endif
                 </tbody>
                 <tfoot>
                     <tr>
@@ -399,24 +486,23 @@
                                 <td class="right">{{ number_format($scheduleFees->sum($field), 2) }}</td>
                             @endforeach
                         @endif
-                        @if($chunkPlateRequestFees->isNotEmpty())
-                            <td class="right">{{ number_format($chunkPlateRequestTotal, 2) }}</td>
+                        @if($hasChunkPlateOnlyCol)
+                            <td class="right">{{ number_format($chunkPlateOnlyTotal, 2) }}</td>
                         @endif
-                        <td class="right">{{ number_format($chunkBaseTotal + $chunkPlateRequestTotal, 2) }}</td>
+                        @if($hasChunkBalancePlateCol)
+                            <td class="right">{{ number_format($chunkBalancePlateTotal, 2) }}</td>
+                        @endif
+                        @if($hasChunkPenaltyCol)
+                            <td class="right">{{ number_format($chunkPenaltyTotal, 2) }}</td>
+                        @endif
+                        @if($hasChunkOtherCol)
+                            <td class="right">{{ number_format($chunkOtherTotal, 2) }}</td>
+                        @endif
+                        <td class="right">{{ number_format($chunkBaseTotal + $chunkExtraFeesTotal, 2) }}</td>
                     </tr>
-                    @if($chunkOtherAdditionalFees->isNotEmpty())
-                        <tr class="additional-fee-total">
-                            <td colspan="{{ $scheduleColumnCount - 1 }}" class="right">Additional Fees / Short Payment Particulars</td>
-                            <td class="right">{{ number_format($chunkAdditionalTotal, 2) }}</td>
-                        </tr>
-                        <tr class="additional-fee-grand-total">
-                            <td colspan="{{ $scheduleColumnCount - 1 }}" class="right">TOTAL INCLUDING FEES</td>
-                            <td class="right">{{ number_format($chunkBaseTotal + $chunkPlateRequestTotal + $chunkAdditionalTotal, 2) }}</td>
-                        </tr>
-                    @endif
                 </tfoot>
             </table>
-            <div class="browser-footer">{{ $clean($rfp->request_series_code ?: $rfp->rfp_number) }} &middot; {{ $footerNotice ?? 'This document has been electronically generated and verified through the Gateway New Vehicle Registration System.' }}</div>
+            <div class="browser-footer"><span>{{ $clean($rfp->request_series_code ?: $rfp->rfp_number) }}</span><span class="browser-footer-notice">{{ $footerNotice ?? '' }}</span></div>
         </div>
     @endforeach
 </body>

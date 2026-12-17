@@ -66,8 +66,12 @@
                         @elseif($rec->original_cr_confirmed_at)
                             <div class="unified-cell-note">Original CR {{ $rec->original_cr_confirmed_at->timezone('Asia/Manila')->format('M d, Y') }}</div>
                         @else
-                            <div class="unified-cell-note">Awaiting Bank Transmittal confirmation</div>
+                            <div class="unified-cell-note">Awaiting Transmittal confirmation</div>
                         @endif
+                    @elseif($rec->hasActiveDestinationTransfer() && $rec->transferredTransmittal?->isTransmitted())
+                        <div class="unified-cell-note">Returned to {{ $rec->transferredTransmittal->document_plan['to_area'] ?? 'Origin' }} LTO</div>
+                    @elseif($rec->hasActiveDestinationTransfer() && $rec->transferred_transmittal_id !== null)
+                        <div class="unified-cell-note">Awaiting signed return scan</div>
                     @elseif($transmittalStatus === 'transmitted' || ($transmittalStatus === '' && $rec->hasCompletedTransmittal(auth()->user())))
                         @if($transmittal?->transmitted_at)
                             <div class="unified-cell-note">{{ $transmittal->transmitted_at->timezone('Asia/Manila')->format('M d, Y') }}</div>
@@ -99,7 +103,7 @@
                         @if(!$rec->has_physical_plate)
                             <div class="unified-cell-note">Awaiting Physical Plate confirmation</div>
                         @elseif(!$rec->step1TransmittalConfirmed())
-                            <div class="unified-cell-note">{{ $rec->customerTransmittal?->isFinancing() ? 'Awaiting CNC Bank Transmittal confirmation' : 'Awaiting Dealer Step 1 receipt' }}</div>
+                            <div class="unified-cell-note">{{ $rec->customerTransmittal?->isFinancing() ? 'Awaiting CNC Transmittal confirmation' : 'Awaiting Dealer Step 1 receipt' }}</div>
                         @else
                             <div class="unified-cell-note">Awaiting Physical Plate transmittal</div>
                         @endif
@@ -108,7 +112,7 @@
                     @elseif(!$rec->has_original_cr && !$rec->wasImportedClosed())
                         <div class="unified-cell-note">Awaiting Original CR confirmation</div>
                     @elseif($rec->customerTransmittal?->isFinancing() && !$rec->hasBankTransmittalCompleted())
-                        <div class="unified-cell-note">Awaiting CNC Bank Transmittal confirmation</div>
+                        <div class="unified-cell-note">Awaiting CNC Transmittal confirmation</div>
                     @elseif($rec->customerTransmittal?->isCash() && !$rec->dealerReceiptComplete())
                         <div class="unified-cell-note">Awaiting Dealer customer receiving</div>
                     @endif
@@ -116,7 +120,7 @@
                     @if($transmittal && $transmittal->transmitted_at)
                         <div class="unified-cell-note">{{ $transmittal->transmitted_at->timezone('Asia/Manila')->format('M d, Y') }}</div>
                     @else
-                        <div class="unified-cell-note">{{ $rec->hasBankTransmittalCompleted() ? 'Completed' : 'Awaiting Bank Transmittal' }}</div>
+                        <div class="unified-cell-note">{{ $rec->hasBankTransmittalCompleted() ? 'Completed' : 'Awaiting Transmittal' }}</div>
                     @endif
                 @elseif($transmittal && $transmittal->isTransmitted())
                     <div class="unified-cell-note">{{ $transmittal->transmitted_at?->timezone('Asia/Manila')->format('M d, Y') }}{{ $isPlateTransmittalMode ? ' · Physical Plate' : '' }}</div>

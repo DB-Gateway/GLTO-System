@@ -10,11 +10,44 @@
     const more = bell.querySelector('[data-notification-more]');
     const readAll = bell.querySelector('[data-notification-read-all]');
     const displayed = new Set();
+    const cacheKey = 'glps:notifications-badge:' + (bell.dataset.userId || '');
+    const NAV_FRESH_MS = 45000;
     let nextPage;
     let loadedHistory = false;
     let loading;
     let timer;
+    let initialTimer;
     let stopped = false;
+    let pendingRenderPayload = null;
+
+    const readCachedBadge = () => {
+        try {
+            const raw = localStorage.getItem(cacheKey) || sessionStorage.getItem(cacheKey);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || String(parsed.userId) !== String(bell.dataset.userId)) return null;
+            return parsed;
+        } catch (_) {
+            return null;
+        }
+    };
+
+    const writeCachedBadge = (unreadCount) => {
+        const serialized = JSON.stringify({
+            userId: bell.dataset.userId,
+            unreadCount: Number(unreadCount) || 0,
+            fetchedAt: Date.now(),
+        });
+        try { localStorage.setItem(cacheKey, serialized); } catch (_) {}
+        try { sessionStorage.setItem(cacheKey, serialized); } catch (_) {}
+    };
+
+    const applyBadge = (unreadCount) => {
+        const count = Number(unreadCount) || 0;
+        badge.textContent = count > 99 ? '99+' : count;
+        badge.hidden = count === 0;
+        summary.setAttribute('aria-label', 'Notifications, ' + count + ' unread');
+    };
 
     const icons = {
         transfer: 'M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4',
@@ -63,6 +96,78 @@
         return response.json();
     };
 
+    const renderNotificationPayload = (data, page, region) => {
+        if (page === 1) {
+            list.replaceChildren();
+            displayed.clear();
+            filter.disabled = data.region_locked;
+            const regions = data.regions.map(area => new Option(area, area));
+            if (data.region_locked) {
+                filter.replaceChildren(...(regions.length ? regions : [new Option('No assigned region', '')]));
+            } else {
+                filter.replaceChildren(new Option('All areas', ''), ...regions);
+            }
+            if (region && (data.region_locked || !data.regions.includes(region))) {
+                void refresh();
+                return;
+            }
+            if (!data.region_locked) filter.value = region;
+        }
+
+        const fragment = document.createDocumentFragment();
+        for (const item of data.notifications) {
+            if (displayed.has(item.id)) continue;
+            displayed.add(item.id);
+            const row = document.createElement('article');
+            row.className = 'notification-item';
+            row.classList.toggle('is-unread', !item.read);
+            row.classList.toggle('is-ageing', item.kind === 'ageing');
+
+            const link = document.createElement('a');
+            link.className = 'notification-link';
+            link.href = item.url;
+            const title = document.createElement('strong');
+            title.textContent = item.title;
+            const message = document.createElement('span');
+            message.textContent = item.message;
+            const details = document.createElement('small');
+            details.textContent = [item.region, item.read ? null : 'Unread', item.time].filter(Boolean).join(' · ');
+            const copy = document.createElement('span');
+            copy.className = 'notification-copy';
+            copy.append(title, message, details);
+            link.append(iconFor(item.kind), copy);
+            row.append(link);
+            if (!item.read) {
+                const mark = document.createElement('button');
+                mark.type = 'button';
+                mark.dataset.markRead = '';
+                mark.textContent = 'Mark read';
+                mark.setAttribute('aria-label', 'Mark as read: ' + item.title);
+                mark.addEventListener('click', () => void markRead(item.read_url, mark));
+                row.append(mark);
+            }
+            fragment.append(row);
+        }
+        if (fragment.childNodes.length) {
+            list.append(fragment);
+        }
+        if (!displayed.size) {
+            const empty = document.createElement('p');
+            empty.className = 'notification-empty';
+            empty.textContent = data.region_locked && !data.regions.length
+                ? 'Your account has no assigned region.'
+                : (filter.value ? 'No notifications for this area.' : 'You’re all caught up.');
+            list.replaceChildren(empty);
+        }
+
+        readAll.textContent = filter.value ? 'Mark area read' : 'Mark all read';
+        readAll.disabled = (data.filtered_unread_count ?? data.unread_count) === 0;
+        nextPage = data.next_page;
+        loadedHistory = page > 1;
+        more.hidden = !nextPage;
+        feedback.textContent = '';
+    };
+
     const refresh = async (page = 1) => {
         if (stopped) return;
         loading?.abort();
@@ -77,74 +182,16 @@
             const data = await request(url, 'GET', controller.signal);
             if (controller.signal.aborted || stopped) return;
             if (String(data.user_id) !== bell.dataset.userId) throw new Error('Your session changed. Reload this page to view notifications.');
-            if (page === 1) {
-                list.replaceChildren();
-                displayed.clear();
-                filter.disabled = data.region_locked;
-                const regions = data.regions.map(area => new Option(area, area));
-                if (data.region_locked) {
-                    filter.replaceChildren(...(regions.length ? regions : [new Option('No assigned region', '')]));
-                } else {
-                    filter.replaceChildren(new Option('All areas', ''), ...regions);
-                }
-                if (region && (data.region_locked || !data.regions.includes(region))) {
-                    void refresh();
-                    return;
-                }
-                if (!data.region_locked) filter.value = region;
+            applyBadge(data.unread_count);
+            writeCachedBadge(data.unread_count);
+            if (bell.open || page > 1) {
+                pendingRenderPayload = null;
+                renderNotificationPayload(data, page, region);
+            } else {
+                // Defer hidden DOM creation until the user actually opens the bell panel.
+                pendingRenderPayload = { data, page, region };
+                feedback.textContent = '';
             }
-
-            for (const item of data.notifications) {
-                if (displayed.has(item.id)) continue;
-                displayed.add(item.id);
-                const row = document.createElement('article');
-                row.className = 'notification-item';
-                row.classList.toggle('is-unread', !item.read);
-                row.classList.toggle('is-ageing', item.kind === 'ageing');
-
-                const link = document.createElement('a');
-                link.className = 'notification-link';
-                link.href = item.url;
-                const title = document.createElement('strong');
-                title.textContent = item.title;
-                const message = document.createElement('span');
-                message.textContent = item.message;
-                const details = document.createElement('small');
-                details.textContent = [item.region, item.read ? null : 'Unread', item.time].filter(Boolean).join(' · ');
-                const copy = document.createElement('span');
-                copy.className = 'notification-copy';
-                copy.append(title, message, details);
-                link.append(iconFor(item.kind), copy);
-                row.append(link);
-                if (!item.read) {
-                    const mark = document.createElement('button');
-                    mark.type = 'button';
-                    mark.dataset.markRead = '';
-                    mark.textContent = 'Mark read';
-                    mark.setAttribute('aria-label', 'Mark as read: ' + item.title);
-                    mark.addEventListener('click', () => void markRead(item.read_url, mark));
-                    row.append(mark);
-                }
-                list.append(row);
-            }
-            if (!displayed.size) {
-                const empty = document.createElement('p');
-                empty.className = 'notification-empty';
-                empty.textContent = data.region_locked && !data.regions.length
-                    ? 'Your account has no assigned region.'
-                    : (filter.value ? 'No notifications for this area.' : 'You’re all caught up.');
-                list.replaceChildren(empty);
-            }
-
-            badge.textContent = data.unread_count > 99 ? '99+' : data.unread_count;
-            badge.hidden = data.unread_count === 0;
-            summary.setAttribute('aria-label', 'Notifications, ' + data.unread_count + ' unread');
-            readAll.textContent = filter.value ? 'Mark area read' : 'Mark all read';
-            readAll.disabled = (data.filtered_unread_count ?? data.unread_count) === 0;
-            nextPage = data.next_page;
-            loadedHistory = page > 1;
-            more.hidden = !nextPage;
-            feedback.textContent = '';
         } catch (error) {
             if (!controller.signal.aborted) feedback.textContent = error.message;
         } finally {
@@ -173,7 +220,15 @@
     });
     more.addEventListener('click', () => { if (nextPage) void refresh(nextPage); });
     filter.addEventListener('change', () => void refresh());
-    bell.addEventListener('toggle', () => { if (bell.open) void refresh(); });
+    bell.addEventListener('toggle', () => {
+        if (!bell.open) return;
+        if (pendingRenderPayload) {
+            const payload = pendingRenderPayload;
+            pendingRenderPayload = null;
+            renderNotificationPayload(payload.data, payload.page, payload.region);
+        }
+        void refresh();
+    });
     document.addEventListener('click', event => { if (!bell.contains(event.target)) bell.open = false; });
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && bell.open) {
@@ -185,6 +240,30 @@
     window.addEventListener('online', () => void refresh());
     window.addEventListener('pageshow', event => { if (event.persisted) void refresh(); });
     window.addEventListener('gateway:push-received', () => void refresh());
-    timer = setInterval(() => { if (!document.hidden && !(bell.open && loadedHistory)) void refresh(); }, 30000);
-    void refresh();
+    window.addEventListener('pagehide', () => {
+        clearTimeout(initialTimer);
+        loading?.abort();
+    });
+    window.addEventListener('storage', event => {
+        if (event.key !== cacheKey || !event.newValue) return;
+        const shared = readCachedBadge();
+        if (shared) applyBadge(shared.unreadCount);
+    });
+    timer = setInterval(() => {
+        if (document.hidden || (bell.open && loadedHistory)) return;
+        const shared = readCachedBadge();
+        if (!bell.open && shared && Date.now() - Number(shared.fetchedAt || 0) < 28000) {
+            applyBadge(shared.unreadCount);
+            return;
+        }
+        void refresh();
+    }, 30000);
+
+    const cached = readCachedBadge();
+    if (cached) applyBadge(cached.unreadCount);
+    const cacheAge = cached ? Date.now() - Number(cached.fetchedAt || 0) : Infinity;
+    const initialDelay = cacheAge >= 0 && cacheAge < NAV_FRESH_MS ? Math.max(400, NAV_FRESH_MS - cacheAge) : 150;
+    initialTimer = setTimeout(() => {
+        if (!document.hidden && !stopped) void refresh();
+    }, initialDelay);
 })();

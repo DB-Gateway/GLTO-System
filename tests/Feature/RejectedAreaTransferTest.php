@@ -195,7 +195,7 @@ class RejectedAreaTransferTest extends TestCase
         $failing = Mockery::mock(FilesystemAdapter::class);
         $failing->shouldReceive('putFileAs')->once()->andReturn(false);
         $failing->shouldReceive('delete')->once()->andReturnUsing(fn ($path) => $storage->delete($path));
-        Storage::shouldReceive('disk')->with('local')->andReturn($failing);
+        Storage::set('local', $failing);
 
         $this->actingAs($source)->post(route('transfers.documents.update', $transfer), [
             'documents' => [$this->document('replacement.pdf')],
@@ -233,11 +233,11 @@ class RejectedAreaTransferTest extends TestCase
         $original = $transfer->documents->first();
         $storage = Storage::disk('local');
         $failing = Mockery::mock(FilesystemAdapter::class);
-        $failing->shouldReceive('readStream')->once()->andReturnUsing(fn ($path) => $storage->readStream($path));
+        $failing->shouldReceive('readStream')->twice()->andReturnUsing(fn ($path) => $storage->readStream($path));
         $failing->shouldReceive('put')->once()->andReturnUsing(fn (...$arguments) => $storage->put(...$arguments));
         $failing->shouldReceive('putFileAs')->once()->andReturn(false);
         $failing->shouldReceive('delete')->twice()->andReturnUsing(fn ($path) => $storage->delete($path));
-        Storage::shouldReceive('disk')->with('local')->andReturn($failing);
+        Storage::set('local', $failing);
 
         $this->actingAs($source)->post(route('transfers.resubmit', $transfer), [
             'to_area' => 'CEBU', 'transfer_notes' => 'Additional correction attached.', 'documents' => [$this->document('correction.pdf')],

@@ -8,7 +8,7 @@
 @php
     $displayText = fn($value) => trim(preg_replace('/\s+/', ' ', preg_replace('/\bLTMS\b/i', '', (string) ($value ?? ''))));
     $isRegistration = old('request_type', $requestType) !== 'LTO Fees - Short Payment';
-    $startEditing = !$isRegistration || $errors->any();
+    $startEditing = $errors->any();
     if ($isRegistration) {
         $processors = array_values(array_filter($processors, fn ($processor) => strcasecmp(trim((string) $processor), 'Others') !== 0));
     }
@@ -38,7 +38,7 @@
     $showsConvenienceFee = $processingChannel === 'Rehistro PH' || $usesLiaisonConvenienceFee;
     $defaultConvenienceFee = $usesLiaisonConvenienceFee ? '' : ($requestConvenienceFee ?? '60.00');
     $selectedConvenienceFee = old('convenience_fee', $requestDraft['convenience_fee'] ?? $defaultConvenienceFee);
-    $selectedFromDepartment = 'LTO '.(auth()->user()->assignedArea() ?? $selectedRegion).' Department';
+    $selectedFromDepartment = 'LTO '.(auth()->user()->canAccessArea($selectedRegion) ? $selectedRegion : (auth()->user()->assignedArea() ?? $selectedRegion)).' Department';
     $selectedToDepartment = old('to_department', $requestDraft['to_department'] ?? 'Finance Department');
     $defaultRequestedDate = old('requested_date', $requestDraft['requested_date'] ?? now('Asia/Manila')->format('Y-m-d'));
     $previewRequestedDate = \DateTimeImmutable::createFromFormat('!Y-m-d', (string) $defaultRequestedDate, new \DateTimeZone('Asia/Manila'));
@@ -52,8 +52,22 @@
     $defaultFinanceApprover = old('finance_approver', '');
 
     $initialShortPaymentRows = collect((array) old('short_payments', $requestDraft['short_payments'] ?? []))->filter(fn ($row) => is_array($row));
+    $initialValuedShortPaymentIds = !$isRegistration
+        ? $initialShortPaymentRows
+            ->filter(fn ($spRow) => is_numeric($spRow['amount'] ?? null) && (float) $spRow['amount'] > 0)
+            ->pluck('lto_record_id')
+            ->filter()
+            ->map(fn ($id) => (string) $id)
+            ->unique()
+            ->values()
+            ->all()
+        : [];
     $initialSelectedUnits = $availableRecords->filter(fn ($unit) => $unit->rfp_selectable && in_array((string) $unit->id, $selectedIds, true));
-    $initialSelectedCount = $isRegistration ? $initialSelectedUnits->count() : $availableRecords->filter(fn ($unit) => in_array((string) $unit->id, $selectedIds, true))->count();
+    $initialSelectedCount = $isRegistration
+        ? $initialSelectedUnits->count()
+        : ($initialValuedShortPaymentIds !== []
+            ? $availableRecords->filter(fn ($unit) => in_array((string) $unit->id, $initialValuedShortPaymentIds, true))->count()
+            : $availableRecords->filter(fn ($unit) => in_array((string) $unit->id, $selectedIds, true))->count());
     $initialTotalCents = 0;
     if ($isRegistration) {
         foreach ($initialSelectedUnits as $initialUnit) {
@@ -91,7 +105,7 @@
         : 'ZERO PESOS';
     [$initialAmountLine1, $initialAmountLine2, $initialAmountLine3] = \App\Services\RfpRates::splitAmountInWords($initialAmountWords);
 @endphp
-<div class="rfp-page rfp-preview-page" id="rfpPreviewPage" data-rfp-mode="{{ $startEditing ? 'edit' : 'preview' }}">
+<div class="rfp-page rfp-preview-page" id="rfpPreviewPage" data-rfp-mode="{{ $startEditing ? 'edit' : 'preview' }}" data-rfp-inline-edit="true">
     <div class="rfp-page-heading">
         <div><h1>Review request for payment</h1></div>
         <x-back-link :fallback="route('lto.index')" />
@@ -106,33 +120,75 @@
         <div class="rfp-source-banner" id="sourceRfpBanner">
             <div>
                 <strong>Linked Registration Request:</strong>
-                <a href="{{ route('rfp.show', $sourceRfp) }}" target="_blank" rel="noopener">
+                <a href="{{ \App\Support\UnifiedShowUrl::forRfp($sourceRfp, user: auth()->user()) }}" target="_blank" rel="noopener">
                     {{ $sourceRfp->rfp_number }} ({{ $sourceRfp->request_series_code }})
                 </a>
                 &mdash; {{ $sourceRfp->request_type }} &middot;
                 Status: <span class="badge rfp-status-{{ strtolower(str_replace(' ', '-', $sourceRfp->displayStatus())) }}" id="sourceRfpStatusBadge">{{ \App\Support\WorkflowStatusLabel::for($sourceRfp->displayStatus()) }}</span>
             </div>
+            @if($sourceRfp->hasConfirmedRegistrationDocuments())
             <div style="font-size:12px;color:#166534;font-weight:700;display:flex;align-items:center;gap:10px;">
                 <span>✓ OR &amp; CR Confirmed</span>
             </div>
+            @endif
         </div>
     @endif
     <div class="rfp-switch-bar">
         <div>
             <strong id="rfpModeLabel">{{ $startEditing ? 'Editing request details' : 'Request preview' }}</strong>
         </div>
-        <div class="rfp-actions"><span class="rfp-mode-badge">{{ $isRegistration ? \App\Support\WorkflowStatusLabel::FOR_RFP_REGISTRATION : \App\Support\WorkflowStatusLabel::FOR_RFP_SHORT_PAYMENT }}</span><button type="button" class="btn btn-secondary" id="editRfpDetailsButton" aria-controls="rfpEditPanel" aria-expanded="{{ $startEditing ? 'true' : 'false' }}">{{ $startEditing ? 'Review preview' : 'Edit details' }}</button></div>
+        <div class="rfp-actions"><span class="rfp-mode-badge">{{ $isRegistration ? \App\Support\WorkflowStatusLabel::FOR_RFP_REGISTRATION : \App\Support\WorkflowStatusLabel::FOR_RFP_SHORT_PAYMENT }}</span><button type="button" class="btn btn-secondary" id="editRfpDetailsButton" aria-controls="rfpRequestSummary rfpLivePreview" aria-expanded="{{ $startEditing ? 'true' : 'false' }}">{{ $startEditing ? 'Review preview' : 'Edit details' }}</button></div>
     </div>
 
-    <section class="rfp-request-summary no-print" aria-label="Request details summary">
+    <section class="rfp-request-summary no-print" id="rfpRequestSummary" aria-label="Request details summary">
         <dl>
-            <div><dt>Branch</dt><dd data-rfp-summary="branchName">{{ $selectedBranch ?: 'Select vehicles' }}</dd></div>
-            <div><dt>Area</dt><dd data-rfp-summary="fromRegionSelect">{{ $selectedRegion }}</dd></div>
-            <div><dt>Request date</dt><dd data-rfp-summary="requestedDate">{{ $defaultRequestedDate }}</dd></div>
-            <div><dt>Request Series Code</dt><dd data-rfp-summary="seriesCode">{{ strtoupper((string) $defaultSeriesCode) }}</dd></div>
-            <div><dt>To</dt><dd data-rfp-summary="toDepartment">{{ $selectedToDepartment }}</dd></div>
-            <div><dt>From</dt><dd data-rfp-summary="fromDepartment">{{ $selectedFromDepartment }}</dd></div>
-            <div><dt>Payee</dt><dd data-rfp-summary="checkPayTo">{{ $selectedPayee }}</dd></div>
+            <div>
+                <dt><label for="branchName">Branch</label></dt>
+                <dd data-rfp-summary="branchName">{{ $selectedBranch ?: 'Select vehicles' }}</dd>
+                <dd class="rfp-summary-control"><input type="text" name="branch" id="branchName" form="rfpForm" class="form-control rfp-muted-field" value="{{ $selectedBranch }}" readonly></dd>
+            </div>
+            <div>
+                <dt><label for="fromRegionSelect">Area</label></dt>
+                <dd data-rfp-summary="fromRegionSelect">{{ $selectedRegion }}</dd>
+                <dd class="rfp-summary-control">@if(!$isRegistration || $hasUnitDraft)<input type="text" name="from_region" id="fromRegionSelect" form="rfpForm" class="form-control rfp-muted-field" value="{{ $selectedRegion }}" readonly required>@else<select name="from_region" id="fromRegionSelect" form="rfpForm" class="form-control" required>@foreach($regions as $r)<option value="{{ $r }}" @selected($selectedRegion === $r)>{{ $r }}</option>@endforeach</select>@endif</dd>
+            </div>
+            <div>
+                <dt><label for="requestedDate">Request date</label></dt>
+                <dd data-rfp-summary="requestedDate">{{ $defaultRequestedDate }}</dd>
+                <dd class="rfp-summary-control"><input type="date" name="requested_date" id="requestedDate" form="rfpForm" class="form-control" value="{{ $defaultRequestedDate }}" min="2000-01-01" max="2099-12-31" required></dd>
+            </div>
+            <div>
+                <dt><label for="seriesCode">Request Series Code</label></dt>
+                <dd data-rfp-summary="seriesCode">{{ strtoupper((string) $defaultSeriesCode) }}</dd>
+                <dd class="rfp-summary-control"><input type="text" name="request_series_code" id="seriesCode" form="rfpForm" class="form-control rfp-muted-field" value="{{ strtoupper((string) $defaultSeriesCode) }}" maxlength="100" readonly required></dd>
+            </div>
+            <div>
+                <dt><label for="toDepartment">To</label></dt>
+                <dd data-rfp-summary="toDepartment">{{ $selectedToDepartment }}</dd>
+                <dd class="rfp-summary-control"><input type="text" name="to_department" id="toDepartment" form="rfpForm" class="form-control" value="{{ $selectedToDepartment }}" maxlength="150" required></dd>
+            </div>
+            <div>
+                <dt><label for="fromDepartment">From</label></dt>
+                <dd data-rfp-summary="fromDepartment">{{ $selectedFromDepartment }}</dd>
+                <dd class="rfp-summary-control"><input type="text" name="from_department" id="fromDepartment" form="rfpForm" class="form-control rfp-muted-field" value="{{ $selectedFromDepartment }}" readonly required></dd>
+            </div>
+            <div>
+                <dt><label for="checkPayTo">Payee</label></dt>
+                <dd data-rfp-summary="checkPayTo">{{ $selectedPayee }}</dd>
+                <dd class="rfp-summary-control">
+                    <select name="check_pay_to" id="checkPayTo" form="rfpForm" class="form-control" required>
+                        <option value="" @selected($selectedPayee === '')>Choose payee</option>
+                        @foreach($processors as $proc)
+                            <option value="{{ $proc }}" @selected($selectedPayee === $proc)>{{ $proc }}</option>
+                        @endforeach
+                    </select>
+                </dd>
+            </div>
+            <div id="liaisonOfficerOtherField" style="{{ $selectedPayee === 'Others' ? 'display:block;' : 'display:none;' }}">
+                <dt><label for="liaisonOfficerOtherInput">Specify Liason Officer</label></dt>
+                <dd data-rfp-summary="liaisonOfficerOtherInput">{{ old('liaison_officer_other', $requestDraft['liaison_officer_other'] ?? '') ?: '—' }}</dd>
+                <dd class="rfp-summary-control"><input type="text" name="liaison_officer_other" id="liaisonOfficerOtherInput" form="rfpForm" class="form-control" value="{{ old('liaison_officer_other', $requestDraft['liaison_officer_other'] ?? '') }}" placeholder="Enter liaison officer name" maxlength="100"></dd>
+            </div>
         </dl>
     </section>
 
@@ -141,37 +197,22 @@
             <form method="POST" action="{{ route('rfp.store') }}" id="rfpForm">
                 @csrf
                 <input type="hidden" name="draft_token" value="{{ old('draft_token', request('draft')) }}">
+                <input type="hidden" name="short_payment_draft_token" value="{{ old('short_payment_draft_token', $requestDraft['short_payment_draft_token'] ?? request('sp_draft')) }}">
+                <input type="hidden" name="request_series_code_manual" id="seriesCodeManualFlag" value="{{ filter_var(old('request_series_code_manual', $requestDraft['request_series_code_manual'] ?? false), FILTER_VALIDATE_BOOLEAN) ? '1' : '0' }}">
                 @foreach((array) old('registration_fees', $requestDraft['registration_fees'] ?? []) as $feeRecordId => $unitFees)
                     @foreach((array) $unitFees as $feeField => $feeValue)
                         @if(is_scalar($feeValue))<input type="hidden" name="registration_fees[{{ $feeRecordId }}][{{ $feeField }}]" value="{{ $feeValue }}">@endif
                     @endforeach
                 @endforeach
                 <input type="hidden" name="request_type" value="{{ $isRegistration ? 'LTO Registration Fees' : 'LTO Fees - Short Payment' }}">
+                @if($isRegistration)<input type="hidden" name="short_payment_decision" id="shortPaymentDecisionInput" value="{{ old('short_payment_decision', '') }}">@endif
                 @if($inlinePlateRequestComposer)<input type="hidden" name="registration_plate_request_composer" value="1">@endif
                 @if($sourceRfp)
                     <input type="hidden" name="source_rfp_id" value="{{ $sourceRfp->id }}">
                 @endif
-                <div id="rfpEditPanel" class="rfp-edit-panel" @if(!$startEditing) inert @endif>
-                <div class="rfp-section">
-                    <div class="rfp-section-body">
-                        <h2 class="rfp-section-title">Request details</h2>
-                        <div class="rfp-fields">
-                            <div><label for="branchName">Branch</label><input type="text" name="branch" id="branchName" class="form-control rfp-muted-field" value="{{ $selectedBranch }}" readonly></div>
-                            <div><label for="fromRegionSelect">Area <span aria-hidden="true">*</span></label>@if(!$isRegistration || $hasUnitDraft)<input type="text" name="from_region" id="fromRegionSelect" class="form-control rfp-muted-field" value="{{ $selectedRegion }}" readonly required>@else<select name="from_region" id="fromRegionSelect" class="form-control" required>@foreach($regions as $r)<option value="{{ $r }}" @selected($selectedRegion === $r)>{{ $r }}</option>@endforeach</select>@endif</div>
-                            <div><label for="brandSelect">Brand <span aria-hidden="true">*</span></label>@if(!$isRegistration || $hasUnitDraft)<input type="text" name="brand" id="brandSelect" class="form-control rfp-muted-field" value="{{ $selectedBrand }}" readonly required>@else<select name="brand" id="brandSelect" class="form-control" required><option value="">Choose brand</option>@foreach($brands as $b)<option value="{{ $b }}" @selected($selectedBrand === $b)>{{ $b }}</option>@endforeach</select>@endif</div>
-                            <div><label for="requestedDate">Request date <span aria-hidden="true">*</span></label><input type="{{ $isRegistration ? 'date' : 'text' }}" name="requested_date" id="requestedDate" class="form-control {{ $isRegistration ? '' : 'rfp-muted-field' }}" value="{{ $defaultRequestedDate }}" @if($isRegistration) min="2000-01-01" max="2099-12-31" @else readonly @endif required></div>
-                            <div class="span-2"><label for="seriesCode">Request Series Code <span aria-hidden="true">*</span></label><input type="text" name="request_series_code" id="seriesCode" class="form-control {{ $isRegistration ? '' : 'rfp-muted-field' }}" value="{{ strtoupper((string) $defaultSeriesCode) }}" maxlength="100" @if(!$isRegistration) readonly @endif required></div>
-                            <div><label for="toDepartment">To <span aria-hidden="true">*</span></label><input type="text" name="to_department" id="toDepartment" class="form-control {{ $isRegistration ? '' : 'rfp-muted-field' }}" value="{{ $selectedToDepartment }}" maxlength="150" @if(!$isRegistration) readonly @endif required></div>
-                            <div class="span-2"><label for="fromDepartment">From</label><input type="text" name="from_department" id="fromDepartment" class="form-control rfp-muted-field" value="{{ $selectedFromDepartment }}" readonly required></div>
-                            <div class="span-2"><label for="checkPayTo">Payee <span aria-hidden="true">*</span></label>@if(!$isRegistration)<input type="text" name="check_pay_to" id="checkPayTo" class="form-control rfp-muted-field" value="{{ $selectedPayee }}" readonly required>@else<select name="check_pay_to" id="checkPayTo" class="form-control" required><option value="" @selected($selectedPayee === '')>Choose payee</option>@foreach($processors as $proc)<option value="{{ $proc }}" @selected($selectedPayee === $proc)>{{ $proc }}</option>@endforeach</select>@endif<p class="rfp-hint"></p></div>
-                            <div id="liaisonOfficerOtherField" style="{{ $selectedPayee === 'Others' ? 'display:block;' : 'display:none;' }}">
-                                <label for="liaisonOfficerOtherInput">Specify Liason Officer <span aria-hidden="true">*</span></label>
-                                <input type="text" name="liaison_officer_other" id="liaisonOfficerOtherInput" class="form-control {{ $isRegistration ? '' : 'rfp-muted-field' }}" value="{{ old('liaison_officer_other', $requestDraft['liaison_officer_other'] ?? '') }}" placeholder="Enter liaison officer name" maxlength="100" @if(!$isRegistration) readonly @endif>
-                            </div>
-                            <input type="hidden" name="payment_mode" id="paymentMode" value="Check">
-                        </div>
-                    </div>
-                </div>
+                <input type="hidden" name="brand" id="brandSelect" value="{{ $selectedBrand }}">
+                <input type="hidden" name="payment_mode" id="paymentMode" value="Check">
+                <div id="rfpEditPanel" class="rfp-edit-panel" inert>
                 @php
                     $rfpSelectionTableKey = $isRegistration ? 'rfp-registration-selection' : 'rfp-short-payment-selection';
                     $rfpSelectionTablePrefs = is_array(auth()->user()->table_preferences[$rfpSelectionTableKey] ?? null)
@@ -232,8 +273,8 @@
                             </tbody>
                             <tfoot class="rfp-table-fees">
                                 <tr id="convenienceFeeField" @if(!$showsConvenienceFee) hidden @endif>
-                                    <td colspan="{{ $isRegistration ? 8 : 6 }}"><label for="convenienceFee">{{ $isRegistration ? 'Convenience Fee (₱ per vehicle)' : 'Convenience Fee' }} <span id="convenienceFeeRequired" aria-hidden="true" @if($processingChannel !== 'Rehistro PH') hidden @endif>*</span></label>@unless($isRegistration)<p class="rfp-hint">Charged once per request.</p>@endunless
-                                        @if($inlinePlateRequestComposer)<p id="liaisonConvenienceFeeHint" class="rfp-hint" @if(!$usesLiaisonConvenienceFee) hidden @endif>Leave blank to use each vehicle’s preset.</p>@endif
+                                    <td colspan="{{ $isRegistration ? 8 : 6 }}"><label for="convenienceFee">{{ $isRegistration ? 'Convenience Fee (₱ per vehicle)' : 'Convenience Fee' }} <span id="convenienceFeeRequired" aria-hidden="true" @if($processingChannel !== 'Rehistro PH') hidden @endif>*</span></label>
+                                        @if($inlinePlateRequestComposer)<p id="liaisonConvenienceFeeHint" class="rfp-hint" hidden></p>@endif
                                     </td>
                                     <td>
                                         <input type="text" name="convenience_fee" id="convenienceFee" class="form-control {{ $isRegistration ? '' : 'rfp-muted-field' }}" value="{{ is_scalar($selectedConvenienceFee) ? $selectedConvenienceFee : '' }}" inputmode="decimal" maxlength="11" placeholder="0.00" @required($processingChannel === 'Rehistro PH') @if(!$isRegistration) readonly @else @disabled(!$showsConvenienceFee) @endif @if($usesLiaisonConvenienceFee) aria-describedby="liaisonConvenienceFeeHint" @endif>
@@ -266,12 +307,12 @@
                     <div class="rfp-section-body" style="padding-bottom:12px">
                         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
                             <div>
-                                <h2 class="rfp-section-title" style="margin-bottom:4px">{{ $inlinePlateRequestComposer ? 'Plate Requests' : ($isRegistration ? 'Additional Fees / Short Payment' : 'Short Payment Items & Particulars') }}</h2>
+                                <h2 class="rfp-section-title" style="margin-bottom:4px">{{ $inlinePlateRequestComposer ? 'Other Request Types' : ($isRegistration ? 'Additional Fees / Short Payment' : 'Short Payment Items & Particulars') }}</h2>
                                 @if($inlinePlateRequestComposer)<p id="plateRequestSelectionStatus" class="rfp-hint" role="status" aria-live="polite" style="margin:4px 0 0"></p>@endif
                             </div>
                             @if($isRegistration)
                             <button type="button" class="btn btn-secondary btn-sm" id="addShortPaymentBtn">
-                                + {{ $inlinePlateRequestComposer ? 'Add plate request' : 'Add additional fee' }}
+                                + {{ $inlinePlateRequestComposer ? 'Other Request Type' : 'Add additional fee' }}
                             </button>
                             @endif
                         </div>
@@ -281,14 +322,14 @@
                         @unless($isRegistration)
                         <div style="margin-top: 10px;">
                             <button type="button" class="btn btn-outline-secondary btn-sm" id="addShortPaymentBottomBtn">
-                                + {{ count((array) old('short_payments', $requestDraft['short_payments'] ?? [])) > 0 ? 'Add another short payment' : 'Add new short payment' }}
+                                + Other Request Type
                             </button>
                         </div>
                         @endunless
                     </div>
                 </div>
                 </div>
-                <div class="rfp-actions rfp-submit-actions" style="justify-content:flex-end"><x-back-link :fallback="route('lto.index')">Cancel</x-back-link><button type="submit" class="btn btn-primary" id="createRfpButton" @disabled(count($selectedIds) === 0 || $initialModelErrors->isNotEmpty())>Submit request</button></div>
+                <div class="rfp-actions rfp-submit-actions" style="justify-content:flex-end"><x-back-link :fallback="route('lto.index')">Cancel</x-back-link><button type="submit" class="btn btn-primary" id="createRfpButton" @disabled(count($selectedIds) === 0 || $initialModelErrors->isNotEmpty())>Generate Request</button></div>
             </form>
         </div>
 
@@ -298,10 +339,16 @@
                     <strong>Request for Payment Preview</strong>
                     <span class="rfp-hint" style="margin:0">Printable voucher</span>
                 </div>
-                <button type="button" class="btn btn-secondary rfp-print-btn" id="printPreviewButton">
-                    <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-                    Print form
-                </button>
+                <div class="rfp-actions">
+                    <button type="button" class="btn btn-secondary rfp-print-btn rfp-orientation-toggle-btn" id="toggleLandscapePreviewButton" data-rfp-orientation-toggle aria-pressed="false" title="Toggle Landscape orientation for preview and printing">
+                        <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/></svg>
+                        <span data-rfp-orientation-label>Landscape</span>
+                    </button>
+                    <button type="button" class="btn btn-secondary rfp-print-btn" id="printPreviewButton">
+                        <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+                        Print form
+                    </button>
+                </div>
             </div>
             <div class="rfp-document printable-area" id="rfpLivePreview">
                 @include('rfp._watermark')
@@ -407,7 +454,7 @@
                 <div style="margin-top:24px;border-bottom:1px solid #333;"></div>
                 <div class="rfp-details-row rfp-page1-footer">
                     <div id="previewRfpNumber">{{ strtoupper((string) $defaultSeriesCode) }}</div>
-                    <div class="rfp-document-system-notice">This document has been electronically generated and verified through the Gateway New Vehicle Registration System.</div>
+                    <div class="rfp-document-system-notice"></div>
                 </div>
                 </div>
 
@@ -415,60 +462,42 @@
                 <div class="rfp-page-break" id="previewPage2" style="margin-top:35px;display:none;">
                     @include('rfp._watermark')
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;font-weight:bold;font-size:12px;letter-spacing:0.5px;">
-                        <div>NEW PROCESS REQUEST <span id="previewScheduleDate">{{ $previewRequestedDate?->format('m.d.Y') ?? '' }}</span></div>
+                        <div>{{ $isRegistration ? 'NEW PROCESS REQUEST' : 'SHORT PAYMENT REQUEST' }} <span id="previewScheduleDate">{{ $previewRequestedDate?->format('m.d.Y') ?? '' }}</span></div>
                         <div id="previewScheduleBatch">{{ strtoupper($previewRequestedDate?->format('F') ?? '') }} BATCH</div>
                     </div>
                     <table class="rfp-vehicle-schedule-table" id="previewVehicleScheduleTable" data-plate-request-column="false" data-is-rehistro="{{ $processingChannel === 'Rehistro PH' ? 'true' : 'false' }}">
-                        @if($isRegistration)
-                            @include('rfp._vehicle-schedule-head', ['plateRequestColumn' => false, 'isRehistro' => $processingChannel === 'Rehistro PH'])
-                        @else
-                            @include('rfp._short-payment-head', ['withoutPlateNumber' => true])
-                        @endif
+                        @include('rfp._vehicle-schedule-head', ['includeRegistrationFees' => $isRegistration, 'plateRequestColumn' => false, 'isRehistro' => $processingChannel === 'Rehistro PH'])
                         <tbody id="previewScheduleBody">
                         </tbody>
-                        @if($isRegistration)
-                        <tbody id="previewAdditionalFeesBody" hidden></tbody>
-                        @endif
                         <tfoot>
                             <tr style="font-weight:bold;">
-                                @if($isRegistration)
                                 <td colspan="7" style="border:none;padding:5px 6px;"></td>
-                                <td style="padding:5px 6px;text-align:right;" id="previewScheduleSubtotalLto">0.00</td>
-                                <td style="padding:5px 6px;text-align:right;{{ $processingChannel === 'Rehistro PH' ? 'display:none;' : '' }}" id="previewScheduleSubtotalPnp">0.00</td>
-                                <td style="padding:5px 6px;text-align:right;{{ $processingChannel === 'Rehistro PH' ? 'display:none;' : '' }}" id="previewScheduleSubtotalMisc">0.00</td>
-                                <td style="padding:5px 6px;text-align:right;{{ $processingChannel === 'Rehistro PH' ? 'display:none;' : '' }}" id="previewScheduleSubtotalPnpSop">0.00</td>
-                                <td style="padding:5px 6px;text-align:right;{{ $processingChannel === 'Rehistro PH' ? 'display:none;' : '' }}" id="previewScheduleSubtotalLtoSop">0.00</td>
-                                <td style="padding:5px 6px;text-align:right;{{ $processingChannel === 'Rehistro PH' ? '' : 'display:none;' }}" id="previewScheduleSubtotalService">0.00</td>
-                                <td style="padding:5px 6px;text-align:right;" id="previewScheduleSubtotalConvenience">0.00</td>
-                                @if($inlinePlateRequestComposer)
+                                <td style="padding:5px 6px;text-align:right;{{ $isRegistration ? '' : 'display:none;' }}" id="previewScheduleSubtotalLto">0.00</td>
+                                <td style="padding:5px 6px;text-align:right;{{ ($isRegistration && $processingChannel !== 'Rehistro PH') ? '' : 'display:none;' }}" id="previewScheduleSubtotalPnp">0.00</td>
+                                <td style="padding:5px 6px;text-align:right;{{ ($isRegistration && $processingChannel !== 'Rehistro PH') ? '' : 'display:none;' }}" id="previewScheduleSubtotalMisc">0.00</td>
+                                <td style="padding:5px 6px;text-align:right;{{ ($isRegistration && $processingChannel !== 'Rehistro PH') ? '' : 'display:none;' }}" id="previewScheduleSubtotalPnpSop">0.00</td>
+                                <td style="padding:5px 6px;text-align:right;{{ ($isRegistration && $processingChannel !== 'Rehistro PH') ? '' : 'display:none;' }}" id="previewScheduleSubtotalLtoSop">0.00</td>
+                                <td style="padding:5px 6px;text-align:right;{{ ($isRegistration && $processingChannel === 'Rehistro PH') ? '' : 'display:none;' }}" id="previewScheduleSubtotalService">0.00</td>
+                                <td style="padding:5px 6px;text-align:right;{{ $isRegistration ? '' : 'display:none;' }}" id="previewScheduleSubtotalConvenience">0.00</td>
                                 <td style="padding:5px 6px;text-align:right;" id="previewScheduleSubtotalPlateRequest" hidden>0.00</td>
-                                @endif
-                                @else
-                                <td colspan="5" style="padding:5px 6px;text-align:right;">Total</td>
-                                @endif
+                                <td style="padding:5px 6px;text-align:right;" id="previewScheduleSubtotalBalancePlate" hidden>0.00</td>
+                                <td style="padding:5px 6px;text-align:right;" id="previewScheduleSubtotalPenalty" hidden>0.00</td>
+                                <td style="padding:5px 6px;text-align:right;" id="previewScheduleSubtotalOther" hidden>0.00</td>
                                 <td style="padding:5px 6px;text-align:right;" id="previewScheduleSubtotalTotal">0.00</td>
                             </tr>
-                            @if($isRegistration)
-                            <tr id="previewScheduleAdditionalTotalRow" hidden>
-                                <td colspan="{{ $processingChannel === 'Rehistro PH' ? 10 : 13 }}" style="padding:5px 6px;text-align:right;border-top:1px solid #666;">{{ $inlinePlateRequestComposer ? 'Plate Requests' : 'Additional Fees / Short Payment Particulars' }}</td>
-                                <td id="previewAdditionalFeesTotal" style="padding:5px 6px;text-align:right;border-top:1px solid #666;">0.00</td>
+                            <tr id="previewScheduleConvenienceRow" hidden>
+                                <td colspan="{{ $isRegistration ? ($processingChannel === 'Rehistro PH' ? 10 : 13) : 7 }}" style="padding:5px 6px;text-align:right;border-top:1px solid #666;">Convenience Fee</td>
+                                <td id="previewScheduleConvenienceFeeAmount" style="padding:5px 6px;text-align:right;border-top:1px solid #666;">0.00</td>
                             </tr>
                             <tr id="previewScheduleGrandTotalRow" hidden style="font-weight:bold;background:#f1f5f9;">
-                                <td colspan="{{ $processingChannel === 'Rehistro PH' ? 10 : 13 }}" style="padding:6px;text-align:right;border-top:1px solid #666;">{{ $inlinePlateRequestComposer ? 'TOTAL INCLUDING PLATE REQUESTS' : 'TOTAL INCLUDING ADDITIONAL FEES' }}</td>
+                                <td colspan="{{ $isRegistration ? ($processingChannel === 'Rehistro PH' ? 10 : 13) : 7 }}" style="padding:6px;text-align:right;border-top:1px solid #666;">REQUEST TOTAL</td>
                                 <td id="previewScheduleGrandTotal" style="padding:6px;text-align:right;border-top:1px solid #666;">0.00</td>
                             </tr>
-                            @endif
                         </tfoot>
                     </table>
-                    @if($isRegistration)
-                        <template id="previewScheduleHeadWithoutPlateRequests"><table>@include('rfp._vehicle-schedule-head', ['plateRequestColumn' => false, 'isRehistro' => false])</table></template>
-                        <template id="previewScheduleHeadWithPlateRequests"><table>@include('rfp._vehicle-schedule-head', ['plateRequestColumn' => true, 'isRehistro' => false])</table></template>
-                        <template id="previewScheduleHeadWithoutPlateRequestsRehistro"><table>@include('rfp._vehicle-schedule-head', ['plateRequestColumn' => false, 'isRehistro' => true])</table></template>
-                        <template id="previewScheduleHeadWithPlateRequestsRehistro"><table>@include('rfp._vehicle-schedule-head', ['plateRequestColumn' => true, 'isRehistro' => true])</table></template>
-                    @endif
                     <div class="rfp-details-row rfp-page2-footer">
                         <div id="previewRfpNumberPage2">{{ strtoupper((string) $defaultSeriesCode) }}</div>
-                        <div class="rfp-document-system-notice">This document has been electronically generated and verified through the Gateway New Vehicle Registration System.</div>
+                        <div class="rfp-document-system-notice"></div>
                     </div>
                 </div>
             </div>
@@ -484,13 +513,13 @@
     let boxes = [];
     const isRegistration = {{ Js::from($isRegistration) }};
     const currentRequestType = {{ Js::from($isRegistration ? 'LTO Registration Fees' : 'LTO Fees - Short Payment') }};
-    const requestTypeLabel = {{ Js::from($isRegistration ? 'Registration RFP' : 'Short payment') }};
+    const requestTypeLabel = {{ Js::from($isRegistration ? 'RFP Registration' : 'RFP Short Payment') }};
     const inlinePlateRequestComposer = {{ Js::from($inlinePlateRequestComposer) }};
     let currentAreaRate = {{ Js::from($areaRate) }};
     let thirdPartyPayees = {{ Js::from($thirdPartyPayees) }};
     const initialShortPayments = {{ Js::from(old('short_payments', $requestDraft['short_payments'] ?? [])) }};
     const initialAccountRows = {{ Js::from(old('accounts', [])) }};
-    let seriesManuallyEdited = {{ Js::from((bool) old('request_series_code', $requestDraft['request_series_code'] ?? false)) }};
+    let seriesManuallyEdited = {{ Js::from(filter_var(old('request_series_code_manual', $requestDraft['request_series_code_manual'] ?? false), FILTER_VALIDATE_BOOLEAN)) }};
     let shortPaymentCounter = 0;
     const csrfToken = {{ Js::from(csrf_token()) }};
 
@@ -594,16 +623,22 @@
 
         const amountInput = tr.querySelector('.account-amount-field');
         if (amountInput) {
-            if (data.amount !== undefined) amountInput.dataset.manualOverride = 'true';
-            amountInput.addEventListener('input', () => {
+            if (data.amount !== undefined && data.amount !== null && String(data.amount).trim() !== '') {
                 amountInput.dataset.manualOverride = 'true';
-            });
+            }
+            const onAmountChange = () => {
+                amountInput.dataset.manualOverride = 'true';
+                syncTotalsFromAccountTable();
+            };
+            amountInput.addEventListener('input', onAmountChange);
+            amountInput.addEventListener('change', onAmountChange);
         }
 
         const delBtn = tr.querySelector('.sp-row-del-btn');
         if (delBtn) {
             delBtn.addEventListener('click', () => {
                 tr.remove();
+                syncTotalsFromAccountTable();
             });
         }
     }
@@ -659,22 +694,62 @@
             ? `Ending ${plate}` : plate || box.dataset.plate || '';
     }
 
-    function registrationPlateRequestCards(unitId) {
+    function registrationPlateOnlyCards(unitId) {
         return [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')].filter(card =>
             String(card.querySelector('.sp-unit-select')?.value) === String(unitId)
-            && ['Regular Plate Request', 'Special Plate Request'].includes(card.querySelector('.sp-item-name-select')?.value)
+            && ['Regular Plate Request', 'Special Plate Request', 'Plate Ending'].includes(card.querySelector('.sp-item-name-select')?.value)
             && shortPaymentAmountCents(card.querySelector('.sp-amount-input')?.value) > 0
         );
     }
 
-    function registrationPlateRequestCents(unitId) {
-        return registrationPlateRequestCards(unitId).reduce((total, card) =>
+    function registrationBalancePlateCards(unitId) {
+        return [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')].filter(card =>
+            String(card.querySelector('.sp-unit-select')?.value) === String(unitId)
+            && card.querySelector('.sp-item-name-select')?.value === 'Balance Plate'
+            && shortPaymentAmountCents(card.querySelector('.sp-amount-input')?.value) > 0
+        );
+    }
+
+    function registrationPenaltyCards(unitId) {
+        return [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')].filter(card =>
+            String(card.querySelector('.sp-unit-select')?.value) === String(unitId)
+            && ['Penalty', 'Penalty Fees', 'Fees & Penalties'].includes(card.querySelector('.sp-item-name-select')?.value)
+            && shortPaymentAmountCents(card.querySelector('.sp-amount-input')?.value) > 0
+        );
+    }
+
+    function registrationOtherFeeCards(unitId) {
+        return [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')].filter(card =>
+            String(card.querySelector('.sp-unit-select')?.value) === String(unitId)
+            && !['Regular Plate Request', 'Special Plate Request', 'Plate Ending', 'Balance Plate', 'Penalty', 'Penalty Fees', 'Fees & Penalties'].includes(card.querySelector('.sp-item-name-select')?.value)
+            && shortPaymentAmountCents(card.querySelector('.sp-amount-input')?.value) > 0
+        );
+    }
+
+    function registrationPlateRequestCards(unitId) {
+        return [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')].filter(card =>
+            String(card.querySelector('.sp-unit-select')?.value) === String(unitId)
+            && ['Regular Plate Request', 'Special Plate Request', 'Balance Plate', 'Penalty'].includes(card.querySelector('.sp-item-name-select')?.value)
+            && shortPaymentAmountCents(card.querySelector('.sp-amount-input')?.value) > 0
+        );
+    }
+
+    function sumCardsCents(cards) {
+        return cards.reduce((total, card) =>
             total + shortPaymentAmountCents(card.querySelector('.sp-amount-input')?.value), 0);
+    }
+
+    function registrationPlateRequestCents(unitId) {
+        return sumCardsCents(registrationPlateRequestCards(unitId));
     }
 
     function registrationPlateRequestLabel(unitId) {
         return registrationPlateRequestCards(unitId).map(card => {
             const type = card.querySelector('.sp-item-name-select')?.value || '';
+            if (type === 'Balance Plate' || type === 'Penalty') {
+                const desc = card.querySelector('.sp-desc-input')?.value.trim() || '';
+                return desc ? `${escapeScheduleText(type)}: ${escapeScheduleText(desc)}` : escapeScheduleText(type);
+            }
             const plate = card.querySelector('.sp-plate-number-input')?.value.trim() || '';
             if (type === 'Regular Plate Request' && /^[0-9]$/.test(plate)) {
                 return `${escapeScheduleText(type)}: Plate Ending Number is: ${plate}`;
@@ -689,72 +764,7 @@
     }
 
     function renderAdditionalFees() {
-        const body = document.getElementById('previewAdditionalFeesBody');
-        if (!isRegistration || !body) return;
-        if (typeof inlinePlateRequestComposer !== 'undefined' && inlinePlateRequestComposer) {
-            body.hidden = true;
-            body.innerHTML = '';
-            const amount = document.getElementById('previewAdditionalFeesTotal');
-            if (amount) amount.textContent = (registrationAdditionalFeeCents() / 100).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-            for (const id of ['previewScheduleAdditionalTotalRow', 'previewScheduleGrandTotalRow']) {
-                const row = document.getElementById(id);
-                if (row) row.hidden = true;
-            }
-            return;
-        }
-        const cards = [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')].filter(card => {
-            const unitId = card.querySelector('.sp-unit-select')?.value;
-            return boxes.some(box => box.checked && String(box.value) === String(unitId));
-        });
-        const isRehistro = isThirdPartyPayeeValue(document.getElementById('checkPayTo')?.value);
-        const totalScheduleCols = isRehistro ? 11 : 14;
-        const particularsSpan = isRehistro ? 2 : 5;
-        body.hidden = cards.length === 0;
-        body.innerHTML = '';
-        if (cards.length) {
-            const sectionRow = document.createElement('tr');
-            const sectionCell = document.createElement('td');
-            sectionCell.colSpan = totalScheduleCols;
-            sectionCell.style.cssText = 'padding:7px 8px;border:1px solid #64748b;background:#eaf0f6;color:#1e293b;font-size:10px;font-weight:700;letter-spacing:.2px;';
-            sectionCell.textContent = (typeof inlinePlateRequestComposer !== 'undefined' && inlinePlateRequestComposer) ? 'Plate Requests' : 'Additional Fees / Short Payment Particulars';
-            sectionRow.appendChild(sectionCell);
-            body.appendChild(sectionRow);
-
-            const headerRow = document.createElement('tr');
-            [['No.', 1], ['CS Number', 1], ['Customer', 2], ['Short Type', 2], ['Particulars', particularsSpan], ['Plate Number', 1], ['Amount', 2]].forEach(([label, span]) => {
-                const cell = document.createElement('th');
-                cell.colSpan = span;
-                cell.scope = 'col';
-                cell.style.cssText = 'padding:5px;border:1px solid #64748b;background:#f8fafc;color:#334155;text-align:left;';
-                if (label === 'Amount') cell.style.textAlign = 'right';
-                cell.textContent = label;
-                headerRow.appendChild(cell);
-            });
-            body.appendChild(headerRow);
-        }
-        cards.forEach((card, index) => {
-            const unit = boxes.find(box => String(box.value) === String(card.querySelector('.sp-unit-select')?.value));
-            const type = card.querySelector('.sp-item-name-select')?.value;
-            const row = document.createElement('tr');
-            [[index + 1, 1], [unit?.dataset.cs || '', 1], [unit?.dataset.customer || '', 2], [type || '—', 2],
-                [type === 'Fees & Penalties' ? card.querySelector('.sp-desc-input')?.value.trim() || '—' : '—', particularsSpan],
-                [['Plate Ending', 'Regular Plate Request', 'Special Plate Request'].includes(type) ? card.querySelector('.sp-plate-number-input')?.value || '—' : '—', 1],
-                [(shortPaymentAmountCents(card.querySelector('.sp-amount-input')?.value) / 100).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2}), 2]
-            ].forEach(([value, span], column) => {
-                const cell = document.createElement('td');
-                cell.colSpan = span;
-                cell.style.cssText = 'padding:4px 6px;border:1px solid #94a3b8;color:#1e293b;' + (column === 6 ? 'text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;' : '');
-                cell.textContent = value || '\u2014';
-                row.appendChild(cell);
-            });
-            body.appendChild(row);
-        });
-        const addTotalEl = document.getElementById('previewAdditionalFeesTotal');
-        if (addTotalEl) addTotalEl.textContent = (registrationAdditionalFeeCents() / 100).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-        const addTotalRow = document.getElementById('previewScheduleAdditionalTotalRow');
-        if (addTotalRow) addTotalRow.hidden = cards.length === 0;
-        const grandTotalRow = document.getElementById('previewScheduleGrandTotalRow');
-        if (grandTotalRow) grandTotalRow.hidden = cards.length === 0;
+        // Other request details are displayed in the Vehicle Records table columns rather than on the RFP printed preview.
     }
 
     function isThirdPartyPayeeValue(payee) {
@@ -782,48 +792,106 @@
             ? Math.round(Number(text) * 100) : 0;
     }
 
-    function syncVehicleScheduleColumns(hasPlateRequests, isRehistro) {
+    function syncVehicleScheduleColumns(hasPlateRequests, hasBalancePlate, hasPenalty, isRehistro, hasOtherFees = false) {
         const table = document.getElementById('previewVehicleScheduleTable');
-        let templateId = 'previewScheduleHeadWithoutPlateRequests';
-        if (isRehistro) {
-            templateId = hasPlateRequests
-                ? 'previewScheduleHeadWithPlateRequestsRehistro'
-                : 'previewScheduleHeadWithoutPlateRequestsRehistro';
-        } else {
-            templateId = hasPlateRequests
-                ? 'previewScheduleHeadWithPlateRequests'
-                : 'previewScheduleHeadWithoutPlateRequests';
-        }
-        const template = document.getElementById(templateId);
-        const colKey = `${hasPlateRequests}-${isRehistro}`;
-        if (table && template?.content && table.dataset.columnConfig !== colKey) {
+        const colKey = `${isRegistration}-${hasPlateRequests}-${hasBalancePlate}-${hasPenalty}-${hasOtherFees}-${isRehistro}`;
+        if (table && table.dataset.columnConfig !== colKey) {
+            const cols = [
+                { label: 'NO.', weight: 3.5, align: 'left', nowrap: false },
+                { label: 'BRANCH', weight: isRehistro ? 7.5 : 6.0, align: 'left', nowrap: false },
+                { label: 'CUSTOMER', weight: isRehistro ? 11.5 : 9.0, align: 'left', nowrap: false },
+                { label: 'CS', weight: isRehistro ? 6.0 : 5.0, align: 'left', nowrap: false },
+                { label: 'ENGINE', weight: isRehistro ? 10.0 : 7.5, align: 'left', nowrap: false },
+                { label: 'CHASSIS', weight: isRehistro ? 12.5 : 9.5, align: 'left', nowrap: false },
+                { label: 'MODEL', weight: isRehistro ? 10.0 : 8.5, align: 'left', nowrap: false },
+            ];
+            if (isRegistration) {
+                cols.push({ label: 'LTO', weight: isRehistro ? 9.0 : 7.0, align: 'right', nowrap: false });
+                if (isRehistro) {
+                    cols.push({ label: 'SERVICE FEE', weight: 10.0, align: 'right', nowrap: true });
+                    cols.push({ label: 'CONVENIENCE', weight: 10.0, align: 'right', nowrap: true });
+                } else {
+                    cols.push({ label: 'PNP', weight: 5.0, align: 'right', nowrap: false });
+                    cols.push({ label: 'MISC', weight: 5.0, align: 'right', nowrap: false });
+                    cols.push({ label: 'PNP(SOP)', weight: 7.0, align: 'right', nowrap: true });
+                    cols.push({ label: 'LTO(SOP)', weight: 7.0, align: 'right', nowrap: true });
+                    cols.push({ label: 'CONVENIENCE', weight: 10.0, align: 'right', nowrap: true });
+                }
+            }
+            if (hasPlateRequests) cols.push({ label: 'PLATE REQUEST', weight: 8.5, align: 'right', nowrap: false });
+            if (hasBalancePlate) cols.push({ label: 'BALANCE PLATE', weight: 8.5, align: 'right', nowrap: false });
+            if (hasPenalty) cols.push({ label: 'PENALTY', weight: 7.5, align: 'right', nowrap: false });
+            if (hasOtherFees) cols.push({ label: 'OTHER FEES', weight: 7.5, align: 'right', nowrap: false });
+            cols.push({ label: 'TOTAL', weight: 9.5, align: 'right', nowrap: false });
+
+            const totalWeight = cols.reduce((sum, c) => sum + c.weight, 0);
+            const colgroup = document.createElement('colgroup');
+            const thead = document.createElement('thead');
+            const tr = document.createElement('tr');
+            cols.forEach(c => {
+                const w = ((c.weight / totalWeight) * 100).toFixed(2);
+                const colEl = document.createElement('col');
+                colEl.style.width = `${w}%`;
+                colgroup.appendChild(colEl);
+                const th = document.createElement('th');
+                th.scope = 'col';
+                th.style.width = `${w}%`;
+                if (c.align === 'right') th.style.textAlign = 'right';
+                if (c.nowrap) th.style.whiteSpace = 'nowrap';
+                th.textContent = c.label;
+                tr.appendChild(th);
+            });
+            thead.appendChild(tr);
             table.querySelector('colgroup')?.remove();
             table.querySelector('thead')?.remove();
-            table.prepend(...[...template.content.querySelector('table').children].map(node => node.cloneNode(true)));
+            table.prepend(colgroup, thead);
             table.dataset.columnConfig = colKey;
             table.dataset.plateRequestColumn = String(hasPlateRequests);
+            table.dataset.balancePlateColumn = String(hasBalancePlate);
+            table.dataset.penaltyColumn = String(hasPenalty);
+            table.dataset.otherFeeColumn = String(hasOtherFees);
             table.dataset.isRehistro = String(isRehistro);
         }
+        const subtotalLto = document.getElementById('previewScheduleSubtotalLto');
         const subtotalPnp = document.getElementById('previewScheduleSubtotalPnp');
         const subtotalMisc = document.getElementById('previewScheduleSubtotalMisc');
         const subtotalPnpSop = document.getElementById('previewScheduleSubtotalPnpSop');
         const subtotalLtoSop = document.getElementById('previewScheduleSubtotalLtoSop');
         const subtotalService = document.getElementById('previewScheduleSubtotalService');
         const subtotalConvenience = document.getElementById('previewScheduleSubtotalConvenience');
-        if (subtotalPnp) subtotalPnp.style.display = isRehistro ? 'none' : '';
-        if (subtotalMisc) subtotalMisc.style.display = isRehistro ? 'none' : '';
-        if (subtotalPnpSop) subtotalPnpSop.style.display = isRehistro ? 'none' : '';
-        if (subtotalLtoSop) subtotalLtoSop.style.display = isRehistro ? 'none' : '';
-        if (subtotalService) subtotalService.style.display = isRehistro ? '' : 'none';
-        if (subtotalConvenience) subtotalConvenience.style.display = '';
+        if (subtotalLto) subtotalLto.style.display = isRegistration ? '' : 'none';
+        if (subtotalPnp) subtotalPnp.style.display = (isRegistration && !isRehistro) ? '' : 'none';
+        if (subtotalMisc) subtotalMisc.style.display = (isRegistration && !isRehistro) ? '' : 'none';
+        if (subtotalPnpSop) subtotalPnpSop.style.display = (isRegistration && !isRehistro) ? '' : 'none';
+        if (subtotalLtoSop) subtotalLtoSop.style.display = (isRegistration && !isRehistro) ? '' : 'none';
+        if (subtotalService) subtotalService.style.display = (isRegistration && isRehistro) ? '' : 'none';
+        if (subtotalConvenience) subtotalConvenience.style.display = isRegistration ? '' : 'none';
 
-        const subtotal = document.getElementById('previewScheduleSubtotalPlateRequest');
-        if (subtotal) subtotal.hidden = !hasPlateRequests;
-        const baseColspan = isRehistro ? (hasPlateRequests ? 11 : 10) : (hasPlateRequests ? 14 : 13);
-        for (const id of ['previewScheduleAdditionalTotalRow', 'previewScheduleGrandTotalRow']) {
+        const subtotalPlate = document.getElementById('previewScheduleSubtotalPlateRequest');
+        if (subtotalPlate) subtotalPlate.hidden = !hasPlateRequests;
+        const subtotalBalance = document.getElementById('previewScheduleSubtotalBalancePlate');
+        if (subtotalBalance) subtotalBalance.hidden = !hasBalancePlate;
+        const subtotalPenalty = document.getElementById('previewScheduleSubtotalPenalty');
+        if (subtotalPenalty) subtotalPenalty.hidden = !hasPenalty;
+        const subtotalOther = document.getElementById('previewScheduleSubtotalOther');
+        if (subtotalOther) subtotalOther.hidden = !hasOtherFees;
+        const extraCols = (hasPlateRequests ? 1 : 0) + (hasBalancePlate ? 1 : 0) + (hasPenalty ? 1 : 0) + (hasOtherFees ? 1 : 0);
+        const baseColspan = (isRegistration ? (isRehistro ? 10 : 13) : 7) + extraCols;
+        for (const id of ['previewScheduleConvenienceRow', 'previewScheduleGrandTotalRow']) {
             const label = document.getElementById(id)?.firstElementChild;
             if (label) label.colSpan = baseColspan;
         }
+    }
+
+    function shortPaymentValuedBoxes(checked) {
+        if (isRegistration) return checked || [];
+        return (checked || []).filter(box => {
+            const totalExtra = sumCardsCents(registrationPlateOnlyCards(box.value))
+                + sumCardsCents(registrationBalancePlateCards(box.value))
+                + sumCardsCents(registrationPenaltyCards(box.value))
+                + sumCardsCents(registrationOtherFeeCards(box.value));
+            return totalExtra > 0;
+        });
     }
 
     function renderVehicleSchedule(checked) {
@@ -831,7 +899,8 @@
         const schedBody = document.getElementById('previewScheduleBody');
         if (!page2 || !schedBody) return;
 
-        if (!checked || checked.length === 0) {
+        const visibleBoxes = shortPaymentValuedBoxes(checked);
+        if (!visibleBoxes || visibleBoxes.length === 0) {
             page2.style.display = 'none';
             schedBody.innerHTML = '';
             return;
@@ -839,30 +908,6 @@
 
         page2.style.display = 'block';
         schedBody.innerHTML = '';
-
-        if (!isRegistration) {
-            let totalCents = 0;
-            document.querySelectorAll('#shortPaymentItemsList .sp-item-card').forEach((card, index) => {
-                const unitId = card.querySelector('.sp-unit-select')?.value;
-                const unitBox = boxes.find(box => String(box.value) === String(unitId));
-                const shortType = card.querySelector('.sp-item-name-select')?.value || '';
-                const rawAmount = card.querySelector('.sp-amount-input')?.value.trim() || '';
-                const amountCents = shortPaymentAmountCents(rawAmount);
-                totalCents += amountCents;
-                const row = document.createElement('tr');
-                [index + 1, unitBox?.dataset.cs || '', unitBox?.dataset.customer || '', shortType, card.querySelector('.sp-desc-input')?.value.trim() || '\u2014', (amountCents / 100).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2})].forEach((value, column) => {
-                    const cell = document.createElement('td');
-                    cell.style.cssText = 'padding:3px 5px;border:1px solid #666;' + (column === 5 ? 'text-align:right;' : '');
-                    cell.textContent = value;
-                    row.appendChild(cell);
-                });
-                schedBody.appendChild(row);
-            });
-            const numericTotal = ((totalCents + requestConvenienceFeeCents()) / 100).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-            const subTotEl = document.getElementById('previewScheduleSubtotalTotal');
-            if (subTotEl) subTotEl.textContent = numericTotal;
-            return;
-        }
 
         const dateVal = document.getElementById('requestedDate')?.value;
         const schedDate = document.getElementById('previewScheduleDate');
@@ -872,75 +917,93 @@
 
         const selectedPayee = document.getElementById('checkPayTo')?.value;
         const isRehistro = isThirdPartyPayeeValue(selectedPayee);
-        const isPlateComposer = typeof inlinePlateRequestComposer !== 'undefined' && Boolean(inlinePlateRequestComposer);
-        const hasPlateRequests = isPlateComposer && checked.some(box => registrationPlateRequestCards(box.value).length > 0);
-        syncVehicleScheduleColumns(hasPlateRequests, isRehistro);
+        const hasPlateRequests = visibleBoxes.some(box => registrationPlateOnlyCards(box.value).length > 0);
+        const hasBalancePlate = visibleBoxes.some(box => registrationBalancePlateCards(box.value).length > 0);
+        const hasPenalty = visibleBoxes.some(box => registrationPenaltyCards(box.value).length > 0);
+        const hasOtherFees = visibleBoxes.some(box => registrationOtherFeeCards(box.value).length > 0);
+        syncVehicleScheduleColumns(hasPlateRequests, hasBalancePlate, hasPenalty, isRehistro, hasOtherFees);
         const formatMoney = cents => (cents / 100).toLocaleString('en-PH', {minimumFractionDigits:2, maximumFractionDigits:2});
-        const feeTotals = {lto: 0, pnp: 0, misc: 0, pnpSop: 0, ltoSop: 0, service: 0, convenience: 0, plateRequest: 0};
-        checked.forEach((box, idx) => {
-            const ltoCents = Math.round(Number(box.dataset.lto || 0) * 100);
-            const convenienceCents = Math.round(Number(box.dataset.convenience || 0) * 100);
+        const feeTotals = {lto: 0, pnp: 0, misc: 0, pnpSop: 0, ltoSop: 0, service: 0, convenience: 0, plateRequest: 0, balancePlate: 0, penalty: 0, other: 0};
+        let scheduleRowTotalCents = 0;
+
+        visibleBoxes.forEach((box, idx) => {
+            const ltoCents = isRegistration ? Math.round(Number(box.dataset.lto || 0) * 100) : 0;
+            const convenienceCents = isRegistration ? Math.round(Number(box.dataset.convenience || 0) * 100) : 0;
             feeTotals.lto += ltoCents;
             feeTotals.convenience += convenienceCents;
             let feeCells = '';
-            if (isRehistro) {
-                const serviceCents = Math.round(Number(box.dataset.service || 0) * 100);
-                feeTotals.service += serviceCents;
-                feeCells = `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(ltoCents)}</td>`
-                         + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(serviceCents)}</td>`
-                         + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(convenienceCents)}</td>`;
-            } else {
-                const pnpCents = Math.round(Number(box.dataset.pnp || 0) * 100);
-                const miscCents = Math.round(Number(box.dataset.misc || 0) * 100);
-                const pnpSopCents = Math.round(Number(box.dataset.pnpSop || 0) * 100);
-                const ltoSopCents = Math.round(Number(box.dataset.ltoSop || 0) * 100);
-                feeTotals.pnp += pnpCents;
-                feeTotals.misc += miscCents;
-                feeTotals.pnpSop += pnpSopCents;
-                feeTotals.ltoSop += ltoSopCents;
-                feeCells = `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(ltoCents)}</td>`
-                         + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(pnpCents)}</td>`
-                         + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(miscCents)}</td>`
-                         + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(pnpSopCents)}</td>`
-                         + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(ltoSopCents)}</td>`
-                         + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(convenienceCents)}</td>`;
+            if (isRegistration) {
+                if (isRehistro) {
+                    const serviceCents = Math.round(Number(box.dataset.service || 0) * 100);
+                    feeTotals.service += serviceCents;
+                    feeCells = `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(ltoCents)}</td>`
+                             + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(serviceCents)}</td>`
+                             + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(convenienceCents)}</td>`;
+                } else {
+                    const pnpCents = Math.round(Number(box.dataset.pnp || 0) * 100);
+                    const miscCents = Math.round(Number(box.dataset.misc || 0) * 100);
+                    const pnpSopCents = Math.round(Number(box.dataset.pnpSop || 0) * 100);
+                    const ltoSopCents = Math.round(Number(box.dataset.ltoSop || 0) * 100);
+                    feeTotals.pnp += pnpCents;
+                    feeTotals.misc += miscCents;
+                    feeTotals.pnpSop += pnpSopCents;
+                    feeTotals.ltoSop += ltoSopCents;
+                    feeCells = `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(ltoCents)}</td>`
+                             + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(pnpCents)}</td>`
+                             + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(miscCents)}</td>`
+                             + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(pnpSopCents)}</td>`
+                             + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(ltoSopCents)}</td>`
+                             + `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(convenienceCents)}</td>`;
+                }
             }
-            const plateRequestCents = isPlateComposer ? registrationPlateRequestCents(box.value) : 0;
-            feeTotals.plateRequest += plateRequestCents;
-            const plateRequestCell = hasPlateRequests
-                ? `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(plateRequestCents)}</td>`
-                : '';
-            const plateDetails = isPlateComposer && registrationPlateRequestLabel(box.value)
-                ? `<div style="font-size:8px;line-height:1.25;">${registrationPlateRequestLabel(box.value)}</div>`
-                : (registrationPlateFor(box) ? `<div style="font-size:9px;">Plate / Ending: ${escapeScheduleText(registrationPlateFor(box))}</div>` : '');
+            const plateOnlyCents = sumCardsCents(registrationPlateOnlyCards(box.value));
+            const balancePlateCents = sumCardsCents(registrationBalancePlateCards(box.value));
+            const penaltyCents = sumCardsCents(registrationPenaltyCards(box.value));
+            const otherCents = sumCardsCents(registrationOtherFeeCards(box.value));
+            const extraCents = plateOnlyCents + balancePlateCents + penaltyCents + otherCents;
+            feeTotals.plateRequest += plateOnlyCents;
+            feeTotals.balancePlate += balancePlateCents;
+            feeTotals.penalty += penaltyCents;
+            feeTotals.other += otherCents;
+            const baseCents = isRegistration ? Math.round(Number(box.dataset.amount || 0) * 100) : 0;
+            const rowTotalCents = baseCents + extraCents;
+            scheduleRowTotalCents += rowTotalCents;
+            const extraCells = (hasPlateRequests ? `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(plateOnlyCents)}</td>` : '')
+                + (hasBalancePlate ? `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(balancePlateCents)}</td>` : '')
+                + (hasPenalty ? `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(penaltyCents)}</td>` : '')
+                + (hasOtherFees ? `<td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(otherCents)}</td>` : '');
             const tr = document.createElement('tr');
             tr.innerHTML = `
                 <td style="padding:3px 5px;border:1px solid #666;text-align:center;">${idx + 1}</td>
-                <td style="padding:3px 5px;border:1px solid #666;">${box.dataset.branch || ''}</td>
-                <td style="padding:3px 5px;border:1px solid #666;"><strong>${box.dataset.customer || ''}</strong></td>
-                <td style="padding:3px 5px;border:1px solid #666;font-family:monospace;font-weight:bold;">${box.dataset.cs || ''}</td>
-                <td style="padding:3px 5px;border:1px solid #666;font-family:monospace;font-size:10px;">${box.dataset.engine || ''}</td>
-                <td style="padding:3px 5px;border:1px solid #666;font-family:monospace;font-size:10px;">${box.dataset.chassis || ''}</td>
-                <td style="padding:3px 5px;border:1px solid #666;">${escapeScheduleText(box.dataset.model)}${plateDetails}</td>
+                <td style="padding:3px 5px;border:1px solid #666;">${escapeScheduleText(box.dataset.branch || '')}</td>
+                <td style="padding:3px 5px;border:1px solid #666;"><strong>${escapeScheduleText(box.dataset.customer || '')}</strong></td>
+                <td style="padding:3px 5px;border:1px solid #666;font-family:monospace;font-weight:bold;">${escapeScheduleText(box.dataset.cs || '')}</td>
+                <td style="padding:3px 5px;border:1px solid #666;font-family:monospace;font-size:10px;">${escapeScheduleText(box.dataset.engine || '')}</td>
+                <td style="padding:3px 5px;border:1px solid #666;font-family:monospace;font-size:10px;">${escapeScheduleText(box.dataset.chassis || '')}</td>
+                <td style="padding:3px 5px;border:1px solid #666;">${escapeScheduleText(box.dataset.model || '')}</td>
                 ${feeCells}
-                ${plateRequestCell}
-                <td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(Math.round(Number(box.dataset.amount || 0) * 100) + plateRequestCents)}</td>
+                ${extraCells}
+                <td style="padding:3px 5px;border:1px solid #666;text-align:right;">${formatMoney(rowTotalCents)}</td>
             `;
             schedBody.appendChild(tr);
         });
 
-        for (const [field, suffix] of Object.entries({lto: 'Lto', pnp: 'Pnp', misc: 'Misc', pnpSop: 'PnpSop', ltoSop: 'LtoSop', service: 'Service', convenience: 'Convenience'})) {
+        for (const [field, suffix] of Object.entries({lto: 'Lto', pnp: 'Pnp', misc: 'Misc', pnpSop: 'PnpSop', ltoSop: 'LtoSop', service: 'Service', convenience: 'Convenience', plateRequest: 'PlateRequest', balancePlate: 'BalancePlate', penalty: 'Penalty', other: 'Other'})) {
             const subtotal = document.getElementById('previewScheduleSubtotal' + suffix);
             if (subtotal) subtotal.textContent = formatMoney(feeTotals[field]);
         }
-        const additionalTotal = registrationAdditionalFeeCents();
-        const plateRequestSubtotal = document.getElementById('previewScheduleSubtotalPlateRequest');
-        if (plateRequestSubtotal) plateRequestSubtotal.textContent = formatMoney(feeTotals.plateRequest);
         const subTot = document.getElementById('previewScheduleSubtotalTotal');
-        const vehicleBaseTotalCents = boxes.filter(box => box.checked).reduce((sum, box) => sum + Math.round(Number(box.dataset.amount || 0) * 100), 0);
-        if (subTot) subTot.textContent = formatMoney(vehicleBaseTotalCents + (isPlateComposer ? feeTotals.plateRequest : 0));
+        if (subTot) subTot.textContent = formatMoney(scheduleRowTotalCents);
+
+        const reqConvCents = !isRegistration ? requestConvenienceFeeCents() : 0;
+        const convRow = document.getElementById('previewScheduleConvenienceRow');
+        const convAmt = document.getElementById('previewScheduleConvenienceFeeAmount');
+        const grandRow = document.getElementById('previewScheduleGrandTotalRow');
         const grandTotal = document.getElementById('previewScheduleGrandTotal');
-        if (grandTotal) grandTotal.textContent = formatMoney(vehicleBaseTotalCents + additionalTotal);
+        if (convAmt) convAmt.textContent = formatMoney(reqConvCents);
+        if (grandTotal) grandTotal.textContent = formatMoney(scheduleRowTotalCents + reqConvCents);
+        if (convRow) convRow.hidden = isRegistration || reqConvCents <= 0;
+        if (grandRow) grandRow.hidden = isRegistration || reqConvCents <= 0;
     }
 
     function syncPreviewFields() {
@@ -990,10 +1053,11 @@
         }
 
         const brandVal = cleanText(document.getElementById('brandSelect')?.value) || 'HONDA';
-        const checkedCount = boxes.filter(b => b.checked).length;
+        const checkedBoxes = boxes.filter(b => b.checked);
+        const visibleUnitCount = isRegistration ? checkedBoxes.length : shortPaymentValuedBoxes(checkedBoxes).length;
         const reUnits = document.getElementById('previewReUnits');
         if (reUnits) {
-            reUnits.textContent = `${checkedCount} VEHICLES ${brandVal.toUpperCase()}`;
+            reUnits.textContent = `${visibleUnitCount} VEHICLES ${brandVal.toUpperCase()}`;
         }
 
         const schedDate = document.getElementById('previewScheduleDate');
@@ -1020,13 +1084,48 @@
         }));
     }
 
+    function requestSlotForType(type) {
+        if (type === 'Regular Plate Request' || type === 'Special Plate Request') return 'plate';
+        if (type === 'Balance Plate') return 'balance_plate';
+        if (type === 'Penalty') return 'penalty';
+        return null;
+    }
+
+    function usedSlotsForCardUnit(unitId, excludeCard = null) {
+        const slots = new Set();
+        if (!unitId) return slots;
+        document.querySelectorAll('#shortPaymentItemsList .sp-item-card').forEach(card => {
+            if (card === excludeCard) return;
+            if (String(card.querySelector('.sp-unit-select')?.value || '') !== String(unitId)) return;
+            const slot = requestSlotForType(card.querySelector('.sp-item-name-select')?.value || '');
+            if (slot) slots.add(slot);
+        });
+        return slots;
+    }
+
+    function countCardsForUnit(unitId, excludeCard = null) {
+        if (!unitId) return 0;
+        return [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')].filter(card =>
+            card !== excludeCard && String(card.querySelector('.sp-unit-select')?.value || '') === String(unitId)
+        ).length;
+    }
+
+    function hasCardSlotConflicts() {
+        const seen = new Map();
+        for (const card of document.querySelectorAll('#shortPaymentItemsList .sp-item-card')) {
+            const unitId = String(card.querySelector('.sp-unit-select')?.value || '');
+            const slot = requestSlotForType(card.querySelector('.sp-item-name-select')?.value || '');
+            if (!unitId || !slot) continue;
+            if (!seen.has(unitId)) seen.set(unitId, new Set());
+            if (seen.get(unitId).has(slot)) return true;
+            seen.get(unitId).add(slot);
+        }
+        return false;
+    }
+
     function buildUnitOptionsHtml(selectedId = null, currentCard = null) {
-        const assignedUnitIds = new Set([...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')]
-            .filter(card => card !== currentCard)
-            .map(card => String(card.querySelector('.sp-unit-select')?.value || ''))
-            .filter(Boolean));
         const units = getSelectableUnits().filter(unit => !inlinePlateRequestComposer
-            || (unit.checked && (!assignedUnitIds.has(String(unit.id)) || String(unit.id) === String(selectedId))));
+            || (unit.checked && (countCardsForUnit(unit.id, currentCard) < 3 || String(unit.id) === String(selectedId))));
         if (units.length === 0) {
             return '<option value="">No vehicles available</option>';
         }
@@ -1048,6 +1147,15 @@
                 unitSelect.innerHTML = buildUnitOptionsHtml(currentVal, card);
                 if (currentVal) unitSelect.value = currentVal;
             }
+            const typeSelect = card.querySelector('.sp-item-name-select');
+            if (typeSelect && unitSelect) {
+                const usedSlots = usedSlotsForCardUnit(unitSelect.value, card);
+                const selectedType = typeSelect.value;
+                [...(typeSelect.options || [])].forEach(opt => {
+                    const optSlot = requestSlotForType(opt.value);
+                    opt.disabled = !!optSlot && opt.value !== selectedType && usedSlots.has(optSlot);
+                });
+            }
         });
         refreshPlateRequestControls();
     }
@@ -1064,27 +1172,39 @@
         });
         const status = document.getElementById('plateRequestSelectionStatus');
         if (status) status.textContent = !selectedCount
-            ? 'Select vehicles before adding plate requests.'
-            : (complete ? 'Plate requests are optional. You can continue with no plate requests.'
-                : 'Assign each plate request to a different selected vehicle, or remove it.');
+            ? 'Select vehicles before adding requests.'
+            : (complete ? 'Per vehicle: up to one plate request (Plate Ending or Special Plate), plus one Balance Plate and one Penalty.'
+                : 'Each vehicle can only have one plate request (Plate Ending or Special Plate), one Balance Plate, and one Penalty.');
         const submitButton = document.getElementById('createRfpButton');
         if (submitButton) submitButton.disabled = selectedCount === 0 || !complete;
         if (!button) return;
         const countLabel = selectedCount === 1 ? '1 vehicle is selected' : `${selectedCount} vehicles are selected`;
-        const requestLabel = selectedCount === 1 ? '1 plate request' : `${selectedCount} plate requests`;
-        const message = `${countLabel}; add up to ${requestLabel}, one per selected vehicle.`;
+        const message = `${countLabel}; each vehicle may have up to one plate request (Plate Ending or Special Plate), plus one Balance Plate and one Penalty.`;
         button.title = message;
-        button.setAttribute('aria-label', `Add plate request. ${message}`);
+        button.setAttribute('aria-label', `Add other request type. ${message}`);
     }
 
     function plateRequestSelectionComplete() {
-        if (!inlinePlateRequestComposer) return true;
         const selectedUnitIds = boxes.filter(box => box.checked).map(box => String(box.value));
-        const requestedUnitIds = [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')]
-            .map(card => String(card.querySelector('.sp-unit-select')?.value || ''));
-        return selectedUnitIds.length > 0
-            && new Set(requestedUnitIds).size === requestedUnitIds.length
-            && requestedUnitIds.every(unitId => selectedUnitIds.includes(unitId));
+        const cards = [...document.querySelectorAll('#shortPaymentItemsList .sp-item-card')];
+        const slotOf = type => (type === 'Regular Plate Request' || type === 'Special Plate Request')
+            ? 'plate' : (type === 'Balance Plate' ? 'balance_plate' : (type === 'Penalty' ? 'penalty' : null));
+        const seenSlots = new Map();
+        const perUnitCounts = new Map();
+        for (const card of cards) {
+            const unitId = String(card.querySelector('.sp-unit-select')?.value || '');
+            if (inlinePlateRequestComposer && !selectedUnitIds.includes(unitId)) return false;
+            const nextCount = (perUnitCounts.get(unitId) || 0) + 1;
+            if (inlinePlateRequestComposer && nextCount > 3) return false;
+            perUnitCounts.set(unitId, nextCount);
+            const slot = slotOf(card.querySelector('.sp-item-name-select')?.value || '');
+            if (unitId && slot) {
+                if (!seenSlots.has(unitId)) seenSlots.set(unitId, new Set());
+                if (seenSlots.get(unitId).has(slot)) return false;
+                seenSlots.get(unitId).add(slot);
+            }
+        }
+        return !inlinePlateRequestComposer || selectedUnitIds.length > 0;
     }
 
     function refreshShortPaymentRemoveButtons() {
@@ -1112,16 +1232,16 @@
         card.dataset.cardIndex = cardIdx;
         const checkedBoxes = boxes.filter(b => b.checked);
         const existingCards = [...list.querySelectorAll('.sp-item-card')];
-        const assignedUnitIds = new Set(existingCards.map(existing => String(existing.querySelector('.sp-unit-select')?.value || '')).filter(Boolean));
         const requestedInitialUnitId = String(initial.lto_record_id || '');
-        const nextUnassignedUnit = checkedBoxes.find(box => !assignedUnitIds.has(String(box.value)));
+        const nextZeroCardUnit = checkedBoxes.find(box => countCardsForUnit(box.value) === 0);
+        const nextOpenSlotUnit = nextZeroCardUnit || checkedBoxes.find(box => countCardsForUnit(box.value) < 3 && usedSlotsForCardUnit(box.value).size < 3);
         const defaultUnitId = inlinePlateRequestComposer
-            ? (requestedInitialUnitId && checkedBoxes.some(box => String(box.value) === requestedInitialUnitId) && !assignedUnitIds.has(requestedInitialUnitId)
-                ? requestedInitialUnitId : (nextUnassignedUnit?.value || ''))
-            : (initial.lto_record_id || (checkedBoxes.length === 1 ? checkedBoxes[0].value : (boxes.length === 1 ? boxes[0].value : '')));
+            ? (requestedInitialUnitId && checkedBoxes.some(box => String(box.value) === requestedInitialUnitId) && countCardsForUnit(requestedInitialUnitId) < 3
+                ? requestedInitialUnitId : (nextOpenSlotUnit?.value || ''))
+            : (initial.lto_record_id || (checkedBoxes.length === 1 ? checkedBoxes[0].value : (nextOpenSlotUnit?.value || (boxes.length === 1 ? boxes[0].value : ''))));
 
-        if (inlinePlateRequestComposer && existingCards.length >= checkedBoxes.length) {
-            if (showLimitAlert) void window.GLSDialog.alert('Plate request limit reached. You can add only one plate request per selected vehicle.', {title: 'Plate request limit', tone: 'warning'});
+        if ((inlinePlateRequestComposer || !isRegistration) && checkedBoxes.length > 0 && (existingCards.length >= checkedBoxes.length * 3 || !nextOpenSlotUnit)) {
+            if (showLimitAlert) void window.GLSDialog.alert('Request limit reached. Each vehicle can have only one plate request (Plate Ending or Special Plate), one Balance Plate, and one Penalty.', {title: 'Request limit reached', tone: 'warning'});
             return;
         }
 
@@ -1134,23 +1254,32 @@
                     </select>
                 </div>
                 <div class="sp-field">
-                    <label for="spType${cardIdx}">Short Type <span style="color:#ef4444">*</span></label>
+                    <label for="spType${cardIdx}">Other Request Type <span style="color:#ef4444">*</span></label>
                     <select id="spType${cardIdx}" name="short_payments[${cardIdx}][item_name]" class="form-control sp-item-name-select" required>
-                        <option value="">Select short type...</option>
-                        <option value="MVUC Fees">MVUC Fees</option>
-                        <option value="Penalty Fees">Penalty Fees</option>
+                        <option value="">Select request type...</option>
+                        <option value="Regular Plate Request">Plate Ending</option>
+                        <option value="Special Plate Request">Special Plate</option>
+                        <option value="Balance Plate">Balance Plate</option>
+                        <option value="Penalty">Penalty</option>
                     </select>
                 </div>
-                <div class="sp-field sp-specific-short-text-group">
-                    <label for="spDescription${cardIdx}">Particular <span style="color:#ef4444">*</span></label>
-                    <input id="spDescription${cardIdx}" type="text" name="short_payments[${cardIdx}][item_description]" class="form-control sp-desc-input" maxlength="255" placeholder="Enter particular" required>
+                <div class="sp-field sp-specific-short-text-group" hidden>
+                    <label for="spDescription${cardIdx}">Details</label>
+                    <input id="spDescription${cardIdx}" type="text" name="short_payments[${cardIdx}][item_description]" class="form-control sp-desc-input" maxlength="255" placeholder="Enter details" disabled>
+                </div>
+                <div class="sp-field sp-config-col">
+                    <div class="sp-plate-number-group" hidden>
+                        <label for="spPlate${cardIdx}"><span class="sp-plate-input-label">Details</span></label>
+                        <input id="spPlate${cardIdx}" type="text" name="short_payments[${cardIdx}][plate_number]" class="form-control sp-plate-number-input" maxlength="255" placeholder="Enter details" disabled>
+                        <small class="rfp-hint sp-plate-ending-number" aria-live="polite" hidden></small>
+                    </div>
                 </div>
                 <div class="sp-field">
                     <label for="spAmount${cardIdx}">Amount (&#8369;) <span style="color:#ef4444">*</span></label>
                     <input id="spAmount${cardIdx}" type="text" inputmode="decimal" name="short_payments[${cardIdx}][amount]" class="form-control sp-amount-input" placeholder="0.00" pattern="[0-9]+([.][0-9]{1,2})?" required>
                 </div>
                 <div class="sp-field" style="display:flex;align-items:flex-end">
-                    <button type="button" class="sp-remove-btn" title="Remove short payment item">&times;</button>
+                    <button type="button" class="sp-remove-btn" title="Remove request item">&times;</button>
                 </div>
             `;
         } else {
@@ -1162,20 +1291,20 @@
                     </select>
                 </div>
                 <div class="sp-field">
-                    <label for="spType${cardIdx}">${inlinePlateRequestComposer ? 'Plate Request Type' : 'Short Type'} <span style="color:#ef4444">*</span></label>
+                    <label for="spType${cardIdx}">${inlinePlateRequestComposer ? 'Other Request Type' : 'Short Type'} <span style="color:#ef4444">*</span></label>
                     <select id="spType${cardIdx}" name="short_payments[${cardIdx}][item_name]" class="form-control sp-item-name-select" required>
                         ${inlinePlateRequestComposer
-                            ? '<option value="">Choose plate request type</option><option value="Regular Plate Request">Plate Ending</option><option value="Special Plate Request">Special Plate</option>'
-                            : '<option value="">Select short type...</option><option value="Fees &amp; Penalties">Fees &amp; Penalties</option><option value="Plate Ending">Plate Ending</option>'}
+                            ? '<option value="">Choose request type</option><option value="Regular Plate Request">Plate Ending</option><option value="Special Plate Request">Special Plate</option><option value="Balance Plate">Balance Plate</option><option value="Penalty">Penalty</option>'
+                            : '<option value="">Select short type...</option><option value="Fees &amp; Penalties">Fees &amp; Penalties</option><option value="Plate Ending">Plate Ending</option><option value="Balance Plate">Balance Plate</option><option value="Penalty">Penalty</option>'}
                     </select>
                 </div>
                 <div class="sp-field sp-specific-short-text-group" hidden>
-                    <label for="spDescription${cardIdx}">Particulars <span style="color:#ef4444">*</span></label>
-                    <input id="spDescription${cardIdx}" type="text" name="short_payments[${cardIdx}][item_description]" class="form-control sp-desc-input" maxlength="255" placeholder="Describe the specific fee or penalty" disabled>
+                    <label for="spDescription${cardIdx}">${inlinePlateRequestComposer ? 'Details' : 'Particulars <span style="color:#ef4444">*</span>'}</label>
+                    <input id="spDescription${cardIdx}" type="text" name="short_payments[${cardIdx}][item_description]" class="form-control sp-desc-input" maxlength="255" placeholder="Enter details" disabled>
                 </div>
                 <div class="sp-field sp-config-col">
                     <div class="sp-plate-number-group" hidden>
-                        <label for="spPlate${cardIdx}"><span class="sp-plate-input-label">${inlinePlateRequestComposer ? 'Plate details' : 'Plate Number'}</span> ${inlinePlateRequestComposer ? '' : '<span style="color:#ef4444">*</span>'}</label>
+                        <label for="spPlate${cardIdx}"><span class="sp-plate-input-label">${inlinePlateRequestComposer ? 'Details' : 'Plate Number'}</span> ${inlinePlateRequestComposer ? '' : '<span style="color:#ef4444">*</span>'}</label>
                         <input id="spPlate${cardIdx}" type="text" name="short_payments[${cardIdx}][plate_number]" class="form-control sp-plate-number-input" maxlength="30" placeholder="Actual vehicle plate number" disabled>
                         <small class="rfp-hint sp-plate-ending-number" aria-live="polite" hidden></small>
                     </div>
@@ -1201,48 +1330,59 @@
         const unitSelect = card.querySelector('.sp-unit-select');
         const amountInput = card.querySelector('.sp-amount-input');
         const shortType = initial.item_name || initial.short_type || '';
-        itemSelect.value = shortType === 'Additional Registration Percentage' ? 'Fees & Penalties' : shortType;
+        const normalizedType = shortType === 'Additional Registration Percentage' ? 'Fees & Penalties' : shortType;
+        if (normalizedType && ![...itemSelect.options].some(opt => opt.value === normalizedType)) {
+            const legacyOpt = document.createElement('option');
+            legacyOpt.value = normalizedType;
+            legacyOpt.textContent = normalizedType;
+            itemSelect.appendChild(legacyOpt);
+        }
+        itemSelect.value = normalizedType;
         if (plateInput) plateInput.value = initial.plate_number || '';
         amountInput.value = initial.amount ?? '';
         descInput.value = initial.item_description || '';
 
         const syncPlateField = () => {
-            if (!isRegistration) {
-                if (descGroup) descGroup.hidden = false;
-                if (descInput) {
-                    descInput.disabled = false;
-                    descInput.required = true;
-                }
-                return;
-            }
-            const regularPlate = itemSelect.value === 'Regular Plate Request';
-            const specialPlate = itemSelect.value === 'Special Plate Request';
-            const needsPlate = itemSelect.value === 'Plate Ending' || regularPlate || specialPlate;
+            const selectedType = itemSelect.value;
+            const regularPlate = selectedType === 'Regular Plate Request';
+            const specialPlate = selectedType === 'Special Plate Request';
+            const legacyPlate = selectedType === 'Plate Ending';
+            const needsPlate = legacyPlate || regularPlate || specialPlate;
+            const freeTextOther = selectedType === 'Balance Plate' || selectedType === 'Penalty';
+            const legacyFreeText = ['MVUC Fees', 'Penalty Fees', 'Fees & Penalties'].includes(selectedType);
+            const needsSpecificText = freeTextOther || legacyFreeText;
+
             if (plateGroup) plateGroup.hidden = !needsPlate;
             if (plateInput) {
                 plateInput.disabled = !needsPlate;
-                plateInput.required = needsPlate && !inlinePlateRequestComposer;
+                plateInput.required = legacyPlate && !inlinePlateRequestComposer;
+                if (regularPlate || specialPlate) {
+                    const plateLabel = card.querySelector('.sp-plate-input-label');
+                    if (plateLabel) plateLabel.textContent = 'Details';
+                    plateInput.maxLength = regularPlate ? 1 : 255;
+                    plateInput.inputMode = regularPlate ? 'numeric' : 'text';
+                    if (regularPlate) plateInput.setAttribute('pattern', '[0-9]');
+                    else plateInput.removeAttribute('pattern');
+                    plateInput.placeholder = regularPlate ? '0–9' : 'Enter special plate details';
+                    const plateValue = plateInput.value.trim();
+                    const validPlate = !regularPlate || /^[0-9]$/.test(plateValue);
+                    plateInput.setCustomValidity(plateValue && !validPlate
+                        ? 'Enter one plate-ending digit from 0 to 9.' : '');
+                    if (plateEndingNumber) {
+                        plateEndingNumber.textContent = '';
+                        plateEndingNumber.hidden = true;
+                    }
+                } else {
+                    plateInput.setCustomValidity('');
+                }
             }
-            if (inlinePlateRequestComposer && isRegistration) {
-                const plateLabel = card.querySelector('.sp-plate-input-label');
-                if (plateLabel) plateLabel.textContent = 'Plate details';
-                plateInput.maxLength = regularPlate ? 1 : 255;
-                plateInput.inputMode = regularPlate ? 'numeric' : 'text';
-                if (regularPlate) plateInput.setAttribute('pattern', '[0-9]');
-                else plateInput.removeAttribute('pattern');
-                plateInput.placeholder = regularPlate ? '0–9' : 'Enter special plate details';
-                const plateValue = plateInput.value.trim();
-                const validPlate = !regularPlate || /^[0-9]$/.test(plateValue);
-                plateInput.setCustomValidity(plateValue && !validPlate
-                    ? 'Enter one plate-ending digit from 0 to 9.' : '');
-                plateEndingNumber.textContent = '';
-                plateEndingNumber.hidden = true;
-            }
-            const needsSpecificText = itemSelect.value === 'Fees & Penalties';
             if (descGroup) descGroup.hidden = !needsSpecificText;
             if (descInput) {
                 descInput.disabled = !needsSpecificText;
-                descInput.required = needsSpecificText;
+                descInput.required = legacyFreeText;
+                descInput.placeholder = selectedType === 'Penalty'
+                    ? 'Enter penalty details'
+                    : (selectedType === 'Balance Plate' ? 'Enter balance plate details' : 'Describe the specific fee or penalty');
             }
         };
         const selectCardUnit = () => {
@@ -1252,13 +1392,23 @@
         syncPlateField();
         selectCardUnit();
         itemSelect.addEventListener('change', () => {
-            if (inlinePlateRequestComposer && plateInput) plateInput.value = '';
+            if (plateInput) plateInput.value = '';
+            if (descInput) descInput.value = '';
             syncPlateField();
+            refreshAllCardUnits();
             recalc();
         });
         unitSelect.addEventListener('change', () => {
             selectCardUnit();
-            if (inlinePlateRequestComposer) refreshAllCardUnits();
+            const usedSlots = usedSlotsForCardUnit(unitSelect.value, card);
+            const selectedSlot = requestSlotForType(itemSelect.value);
+            if (selectedSlot && usedSlots.has(selectedSlot)) {
+                itemSelect.value = '';
+                if (plateInput) plateInput.value = '';
+                if (descInput) descInput.value = '';
+                syncPlateField();
+            }
+            refreshAllCardUnits();
             recalc();
         });
         if (plateInput) plateInput.addEventListener('input', () => { syncPlateField(); recalc(); });
@@ -1277,10 +1427,10 @@
                         : '<div class="sp-empty-notice">No short payment items entered. Use the Add button to enter MVUC Fees or Penalty Fees.</div>');
             }
             refreshShortPaymentRemoveButtons();
-            if (inlinePlateRequestComposer) refreshAllCardUnits();
+            refreshAllCardUnits();
             recalc();
         });
-        if (inlinePlateRequestComposer) refreshAllCardUnits();
+        refreshAllCardUnits();
         recalc();
     }
 
@@ -1430,11 +1580,30 @@
     function updateShortPaymentAddButton() {
         const button = document.getElementById('addShortPaymentBottomBtn');
         if (!button) return;
-        const hasItems = document.querySelector('#shortPaymentItemsList .sp-item-card');
-        button.textContent = hasItems ? '+ Add another short payment' : '+ Add new short payment';
+        button.textContent = '+ Other Request Type';
     }
 
-    function updateAmountPreview(totalCents) {
+    function parseAccountAmountCents(rawValue) {
+        const cleaned = String(rawValue ?? '').replace(/[₱P,\s]/gi, '').trim();
+        if (!cleaned || !/^-?(?:\d+\.?\d*|\.\d+)$/.test(cleaned)) return 0;
+        const amount = Number(cleaned);
+        if (!Number.isFinite(amount) || Math.abs(amount) > 99999999.99) return 0;
+        return Math.round(amount * 100);
+    }
+
+    function getAccountAmountInputs() {
+        return [...document.querySelectorAll('#previewAccountsBody .account-amount-field')];
+    }
+
+    function hasManualAccountAmount() {
+        return getAccountAmountInputs().some(input => input.dataset?.manualOverride === 'true');
+    }
+
+    function accountTableTotalCents() {
+        return getAccountAmountInputs().reduce((sum, input) => sum + parseAccountAmountCents(input.value), 0);
+    }
+
+    function applyAmountDisplay(totalCents) {
         const safeCents = Number.isFinite(totalCents) && totalCents > 0 ? Math.round(totalCents) : 0;
         const formattedNumeric = (safeCents / 100).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2});
         const formattedTotal = '₱' + formattedNumeric;
@@ -1459,7 +1628,22 @@
         if (pTot) pTot.textContent = formattedNumeric;
         const pTableTot = document.getElementById('previewTableTotal');
         if (pTableTot) pTableTot.textContent = 'P ' + formattedNumeric;
+        return formattedNumeric;
+    }
+
+    function syncTotalsFromAccountTable() {
+        applyAmountDisplay(accountTableTotalCents());
+    }
+
+    function updateAmountPreview(totalCents) {
+        const safeCents = Number.isFinite(totalCents) && totalCents > 0 ? Math.round(totalCents) : 0;
+        const formattedNumeric = (safeCents / 100).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2});
         syncPrimaryAccountAmount(formattedNumeric);
+        if (hasManualAccountAmount()) {
+            syncTotalsFromAccountTable();
+            return;
+        }
+        applyAmountDisplay(safeCents);
     }
 
     function recalc() {
@@ -1469,13 +1653,14 @@
         syncPreviewFields();
         updateRateCardSummary(checked);
         renderAdditionalFees();
+        const visibleChecked = isRegistration ? checked : shortPaymentValuedBoxes(checked);
         const selectedCountEl = document.getElementById('rfpSelectedCount');
-        if (selectedCountEl) selectedCountEl.textContent = checked.length;
+        if (selectedCountEl) selectedCountEl.textContent = visibleChecked.length;
 
         const brandVal = cleanText(document.getElementById('brandSelect')?.value) || 'HONDA';
         const reUnits = document.getElementById('previewReUnits');
         if (reUnits) {
-            reUnits.textContent = `${checked.length} VEHICLES ${brandVal.toUpperCase()}`;
+            reUnits.textContent = `${visibleChecked.length} VEHICLES ${brandVal.toUpperCase()}`;
         }
 
         if (!isRegistration) {
@@ -1558,7 +1743,6 @@
             el.addEventListener('change', syncPreviewFields);
         }
     });
-    document.getElementById('seriesCode').addEventListener('input', () => { seriesManuallyEdited = true; });
 
 
 
@@ -1735,33 +1919,45 @@
                 return;
             }
 
-            if (inlinePlateRequestComposer) {
+            if (inlinePlateRequestComposer || hasCardSlotConflicts()) {
                 const selectedUnitIds = boxes.filter(box => box.checked).map(box => String(box.value));
-                const requestedUnitIds = spCards.map(card => String(card.querySelector('.sp-unit-select')?.value || ''));
                 const complete = plateRequestSelectionComplete();
-                if (!complete) {
+                if (!complete || hasCardSlotConflicts()) {
                     event.preventDefault();
                     document.dispatchEvent(new Event('rfp:edit-required'));
-                    await window.GLSDialog.alert('Assign each plate request to a different selected vehicle, or remove it to continue.', {title: 'Check payment request', tone: 'warning'});
-                    const duplicateOrUnselected = spCards.find(card => {
+                    await window.GLSDialog.alert('Each vehicle can only have one plate request (Plate Ending or Special Plate), one Balance Plate, and one Penalty.', {title: 'Check payment request', tone: 'warning'});
+                    const invalidCard = spCards.find(card => {
                         const unitId = String(card.querySelector('.sp-unit-select')?.value || '');
-                        return !selectedUnitIds.includes(unitId) || requestedUnitIds.filter(id => id === unitId).length > 1;
+                        const slot = requestSlotForType(card.querySelector('.sp-item-name-select')?.value || '');
+                        return !selectedUnitIds.includes(unitId) || (slot && usedSlotsForCardUnit(unitId, card).has(slot));
                     });
-                    (duplicateOrUnselected?.querySelector('.sp-unit-select') || addBtn)?.focus({ preventScroll: true });
-                    window.GLSViewSnap?.snap?.(duplicateOrUnselected || addBtn, { block: 'center' });
+                    (invalidCard?.querySelector('.sp-item-name-select') || invalidCard?.querySelector('.sp-unit-select') || addBtn)?.focus({ preventScroll: true });
+                    window.GLSViewSnap?.snap?.(invalidCard || addBtn, { block: 'center' });
                     return;
                 }
             }
 
-            spCards.forEach(card => {
-                const unitId = card.querySelector('.sp-unit-select')?.value;
-                if (unitId) {
-                    const targetBox = boxes.find(b => String(b.value) === String(unitId));
-                    if (targetBox && !targetBox.checked && !inlinePlateRequestComposer) {
-                        targetBox.checked = true;
-                    }
+            if (!isRegistration) {
+                const valuedUnitIds = new Set(spCards
+                    .filter(card => shortPaymentAmountCents(card.querySelector('.sp-amount-input')?.value) > 0)
+                    .map(card => String(card.querySelector('.sp-unit-select')?.value || ''))
+                    .filter(Boolean));
+                if (valuedUnitIds.size > 0) {
+                    boxes.forEach(box => {
+                        box.checked = valuedUnitIds.has(String(box.value));
+                    });
                 }
-            });
+            } else {
+                spCards.forEach(card => {
+                    const unitId = card.querySelector('.sp-unit-select')?.value;
+                    if (unitId) {
+                        const targetBox = boxes.find(b => String(b.value) === String(unitId));
+                        if (targetBox && !targetBox.checked && !inlinePlateRequestComposer) {
+                            targetBox.checked = true;
+                        }
+                    }
+                });
+            }
 
             for (let i = 0; i < spCards.length; i++) {
                 const card = spCards[i];
@@ -1788,25 +1984,24 @@
                 if (plateInput && itemSelect.value === 'Plate Ending' && !plateInput.value.trim()) {
                     event.preventDefault();
                     document.dispatchEvent(new Event('rfp:edit-required'));
-                    await window.GLSDialog.alert(`Please enter the actual Plate Number for Short Payment #${i + 1}.`, {title: 'Check payment request', tone: 'warning'});
+                    await window.GLSDialog.alert(`Please enter the actual Plate Number for Request #${i + 1}.`, {title: 'Check payment request', tone: 'warning'});
+                    window.GLSViewSnap?.snap?.(card, { block: 'center' });
+                    plateInput.focus({ preventScroll: true });
+                    return;
+                }
+                if (plateInput && itemSelect.value === 'Regular Plate Request' && plateInput.value.trim() && !/^[0-9]$/.test(plateInput.value.trim())) {
+                    event.preventDefault();
+                    document.dispatchEvent(new Event('rfp:edit-required'));
+                    await window.GLSDialog.alert(`Enter one plate-ending digit from 0 to 9 for Request #${i + 1}.`, {title: 'Check payment request', tone: 'warning'});
                     window.GLSViewSnap?.snap?.(card, { block: 'center' });
                     plateInput.focus({ preventScroll: true });
                     return;
                 }
                 const descInput = card.querySelector('.sp-desc-input');
-                if (!isRegistration) {
-                    if (!descInput.value.trim()) {
-                        event.preventDefault();
-                        document.dispatchEvent(new Event('rfp:edit-required'));
-                        await window.GLSDialog.alert(`Please enter the particular for Short Payment #${i + 1}.`, {title: 'Check payment request', tone: 'warning'});
-                        window.GLSViewSnap?.snap?.(card, { block: 'center' });
-                        descInput.focus({ preventScroll: true });
-                        return;
-                    }
-                } else if (itemSelect.value === 'Fees & Penalties' && !descInput.value.trim()) {
+                if (['MVUC Fees', 'Penalty Fees', 'Fees & Penalties'].includes(itemSelect.value) && descInput && !descInput.value.trim()) {
                     event.preventDefault();
                     document.dispatchEvent(new Event('rfp:edit-required'));
-                    await window.GLSDialog.alert(`Please enter the particulars for Short Payment #${i + 1}.`, {title: 'Check payment request', tone: 'warning'});
+                    await window.GLSDialog.alert(`Please enter the particulars for Request #${i + 1}.`, {title: 'Check payment request', tone: 'warning'});
                     window.GLSViewSnap?.snap?.(card, { block: 'center' });
                     descInput.focus({ preventScroll: true });
                     return;
@@ -1838,6 +2033,36 @@
     if (printBtn) {
         printBtn.addEventListener('click', () => {
             window.print();
+        });
+    }
+
+    const orientationBtn = document.getElementById('toggleLandscapePreviewButton');
+    if (orientationBtn) {
+        const previewPage = document.getElementById('rfpPreviewPage');
+        const previewDoc = document.getElementById('rfpLivePreview');
+        const orientationLabel = orientationBtn.querySelector('[data-rfp-orientation-label]');
+        let isLandscape = false;
+        const syncOrientation = () => {
+            orientationBtn.setAttribute('aria-pressed', String(isLandscape));
+            orientationBtn.classList.toggle('is-landscape-active', isLandscape);
+            if (orientationLabel) orientationLabel.textContent = isLandscape ? 'Portrait' : 'Landscape';
+            if (previewPage) previewPage.dataset.rfpOrientation = isLandscape ? 'landscape' : 'portrait';
+            previewDoc?.classList.toggle('is-landscape', isLandscape);
+            let styleEl = document.getElementById('rfpOrientationPrintStyle');
+            if (isLandscape) {
+                if (!styleEl) {
+                    styleEl = document.createElement('style');
+                    styleEl.id = 'rfpOrientationPrintStyle';
+                    document.head.appendChild(styleEl);
+                }
+                styleEl.textContent = '@media print { @page rfp-landscape { size: A4 landscape; margin: 10mm 12mm; } .rfp-document.is-landscape .rfp-page-break { page: rfp-landscape; } }';
+            } else {
+                styleEl?.remove();
+            }
+        };
+        orientationBtn.addEventListener('click', () => {
+            isLandscape = !isLandscape;
+            syncOrientation();
         });
     }
 
@@ -1929,8 +2154,6 @@
         const savedShortPayments = Array.isArray(initialShortPayments) ? initialShortPayments : Object.values(initialShortPayments || {});
         if (savedShortPayments.length > 0) {
             savedShortPayments.forEach(sp => createShortPaymentRow(sp, false));
-        } else if (!isRegistration) {
-            createShortPaymentRow();
         }
     }
 

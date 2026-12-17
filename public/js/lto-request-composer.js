@@ -81,19 +81,74 @@
                 window.sessionStorage.removeItem(legacyKey);
             } catch (error) { /* The server still restores the selection when browser storage is unavailable. */ }
         }
+        const requestSlotForType = type => {
+            if (type === 'Regular Plate Request' || type === 'Special Plate Request') return 'plate';
+            if (type === 'Balance Plate') return 'balance_plate';
+            if (type === 'Penalty') return 'penalty';
+            return null;
+        };
+        const slotErrorFor = slot => {
+            if (slot === 'plate') return 'Each vehicle can only have either a Plate Ending or Special Plate request (not both).';
+            if (slot === 'balance_plate') return 'Balance Plate can only be added once per vehicle.';
+            if (slot === 'penalty') return 'Penalty can only be added once per vehicle.';
+            return '';
+        };
+        const rowUnitId = row => String(row.querySelector('[data-composer-fee-unit]')?.value || row.querySelector('.sp-unit-select')?.value || '');
+        const rowTypeValue = row => String(row.querySelector('[data-composer-plate-request-type]')?.value || row.querySelector('.sp-item-name-select')?.value || row.querySelector('[data-composer-short-type]')?.value || '');
+        const isShortPaymentCardEmpty = row => {
+            const typeVal = (row.querySelector('.sp-item-name-select')?.value || row.querySelector('[data-composer-short-type]')?.value || '').trim();
+            const amountVal = (row.querySelector('[data-composer-short-amount]')?.value || row.querySelector('.sp-amount-input')?.value || '').trim();
+            const plateVal = (row.querySelector('[data-composer-plate-number]')?.value || '').trim();
+            const descVal = (row.querySelector('.sp-desc-input')?.value || row.querySelector('[data-composer-specific-text]')?.value || '').trim();
+            return !typeVal && !amountVal && !plateVal && !descVal;
+        };
+        const usedSlotsForUnit = (unitId, excludeRow = null) => {
+            const slots = new Set();
+            if (!unitId) return slots;
+            shortPaymentRows.forEach(other => {
+                if (other === excludeRow) return;
+                if (rowUnitId(other) !== String(unitId)) return;
+                const slot = requestSlotForType(rowTypeValue(other));
+                if (slot) slots.add(slot);
+            });
+            return slots;
+        };
+        const countRowsForUnit = (unitId, excludeRow = null) => {
+            if (!unitId) return 0;
+            return shortPaymentRows.filter(other => other !== excludeRow && rowUnitId(other) === String(unitId)).length;
+        };
+        const nextAvailableUnitId = () => {
+            const zeroRow = rows.find(selected => countRowsForUnit(selected.dataset.recordId) === 0);
+            if (zeroRow) return zeroRow.dataset.recordId;
+            const openSlot = rows.find(selected => usedSlotsForUnit(selected.dataset.recordId).size < 3 && countRowsForUnit(selected.dataset.recordId) < 3);
+            return openSlot?.dataset.recordId || '';
+        };
+        const hasRequestSlotConflicts = () => {
+            const seen = new Map();
+            for (const row of shortPaymentRows) {
+                const unitId = rowUnitId(row);
+                const slot = requestSlotForType(rowTypeValue(row));
+                if (!unitId || !slot) continue;
+                if (!seen.has(unitId)) seen.set(unitId, new Set());
+                if (seen.get(unitId).has(slot)) return true;
+                seen.get(unitId).add(slot);
+            }
+            return false;
+        };
         if (feeList) {
-            const assignedUnitIds = new Set();
+            const perUnitCount = new Map();
             shortPaymentRows.forEach(row => {
                 const unit = row.querySelector('[data-composer-fee-unit]');
                 if (!unit) return;
                 const isSelectedUnit = rows.some(selected => selected.dataset.recordId === unit.value);
-                if (unit.value && isSelectedUnit && !assignedUnitIds.has(unit.value)) {
-                    assignedUnitIds.add(unit.value);
+                const currentCount = perUnitCount.get(unit.value) || 0;
+                if (unit.value && isSelectedUnit && currentCount < 3) {
+                    perUnitCount.set(unit.value, currentCount + 1);
                     return;
                 }
-                const nextUnit = rows.find(selected => !assignedUnitIds.has(selected.dataset.recordId));
+                const nextUnit = rows.find(selected => (perUnitCount.get(selected.dataset.recordId) || 0) < 3);
                 unit.value = nextUnit?.dataset.recordId || '';
-                if (nextUnit) assignedUnitIds.add(nextUnit.dataset.recordId);
+                if (nextUnit) perUnitCount.set(nextUnit.dataset.recordId, (perUnitCount.get(nextUnit.dataset.recordId) || 0) + 1);
             });
         }
         let suggestedSeries = series.dataset.suggestedSeries || '';
@@ -113,10 +168,13 @@
             refreshRegistrationPresets(false);
             refreshShortPayments(refreshConvenienceFee());
             const assignedUnitIds = shortPaymentRows
-                .map(row => row.querySelector('[data-composer-fee-unit]')?.value || row.querySelector('.sp-unit-select')?.value || '');
+                .map(row => rowUnitId(row));
+            const hasSlotConflicts = hasRequestSlotConflicts();
             const plateRequestsComplete = !feeList || (assignedUnitIds.every(id => rows.some(unit => unit.dataset.recordId === id))
-                && new Set(assignedUnitIds).size === assignedUnitIds.length);
-            const hasShortPayments = form.dataset.composeType !== 'short_payment' || shortPaymentRows.length > 0;
+                && !hasSlotConflicts
+                && rows.every(unit => countRowsForUnit(unit.dataset.recordId) <= 3));
+            const hasShortPayments = form.dataset.composeType !== 'short_payment'
+                || (shortPaymentList ? shortPaymentRows.some(row => !isShortPaymentCardEmpty(row)) : shortPaymentRows.length > 0);
             const hasUnconfiguredModels = form.dataset.composeType === 'registration'
                 && rows.some(row => row.dataset.modelUnconfigured === '1');
             const modelErrorsBanner = scope.querySelector('[data-composer-model-errors]');
@@ -126,14 +184,14 @@
                 });
                 modelErrorsBanner.hidden = !hasUnconfiguredModels;
             }
-            const ready = rows.length > 0 && hasShortPayments && plateRequestsComplete && !hasUnconfiguredModels && !seriesPending && form.checkValidity();
+            const ready = rows.length > 0 && hasShortPayments && plateRequestsComplete && !hasSlotConflicts && !hasUnconfiguredModels && !seriesPending && form.checkValidity();
             if (preview) preview.disabled = !ready;
-            const plateRequestStatus = 'Assign each plate request to a different selected vehicle, or remove it to continue without a plate request.';
+            const plateRequestStatus = 'Each vehicle can only have one plate request (Plate Ending or Special Plate), one Balance Plate, and one Penalty.';
             if (status) status.textContent = seriesPending
                 ? 'Updating the series suggestion.'
                 : (!rows.length ? 'No vehicles selected. Cancel to choose available vehicles.'
                     : (hasUnconfiguredModels ? 'Configure the unaccepted vehicle models in Fees before previewing.'
-                        : (feeList && !plateRequestsComplete ? plateRequestStatus
+                        : ((feeList && !plateRequestsComplete) || hasSlotConflicts ? plateRequestStatus
                             : (!hasShortPayments ? 'Add at least one short payment item to continue.' : ''))));
             if (emptyRow) emptyRow.hidden = rows.length > 0;
             rows.forEach(row => {
@@ -194,6 +252,7 @@
                     const shortPayments = shortPaymentList ? shortPaymentRows.map(card => ({
                         lto_record_id: card.querySelector('.sp-unit-select')?.value,
                         item_name: card.querySelector('.sp-item-name-select')?.value,
+                        plate_number: card.querySelector('.sp-plate-number-input')?.value,
                         item_description: card.querySelector('.sp-desc-input')?.value,
                         amount: card.querySelector('.sp-amount-input')?.value,
                     })) : undefined;
@@ -228,17 +287,29 @@
                 row.querySelectorAll('input, select, textarea, button').forEach(control => control.setAttribute('form', form.id));
             }
             row.querySelector('[data-composer-plate-request-type]')?.addEventListener('change', () => {
-                row.querySelector('[data-composer-plate-number]').value = '';
+                const plateInput = row.querySelector('[data-composer-plate-number]');
+                if (plateInput) plateInput.value = '';
+                const textInput = row.querySelector('[data-composer-specific-text]');
+                if (textInput) textInput.value = '';
                 refreshSelection();
             });
             const unit = row.querySelector('[data-composer-fee-unit]');
             unit?.addEventListener('change', () => {
                 if (!unit.value) return;
-                const alreadyRequested = shortPaymentRows.some(other => other !== row
-                    && other.querySelector('[data-composer-fee-unit]')?.value === unit.value);
-                if (alreadyRequested) {
+                const usedSlots = usedSlotsForUnit(unit.value, row);
+                if (countRowsForUnit(unit.value, row) >= 3 || usedSlots.size >= 3) {
                     unit.value = '';
-                    window.GLSDialog.alert('This vehicle is already requesting a plate number.', { title: 'Plate request already added', tone: 'warning' });
+                    window.GLSDialog.alert('This vehicle already has all allowed request types (Plate/Special Plate, Balance Plate, and Penalty).', { title: 'Request limit reached', tone: 'warning' });
+                    return;
+                }
+                const typeSelect = row.querySelector('[data-composer-plate-request-type]');
+                const selectedSlot = requestSlotForType(typeSelect?.value || '');
+                if (selectedSlot && usedSlots.has(selectedSlot)) {
+                    typeSelect.value = '';
+                    const plateInput = row.querySelector('[data-composer-plate-number]');
+                    if (plateInput) plateInput.value = '';
+                    const textInput = row.querySelector('[data-composer-specific-text]');
+                    if (textInput) textInput.value = '';
                 }
             });
             row.querySelector('[data-remove-composer-fee]')?.addEventListener('click', () => {
@@ -248,7 +319,7 @@
             });
         }
         function addFeeRow(refresh = true, values = {}) {
-            if (!feeTemplate || !feeList || shortPaymentRows.length >= rows.length || shortPaymentRows.length >= 1000) return;
+            if (!feeTemplate || !feeList || shortPaymentRows.length >= rows.length * 3 || shortPaymentRows.length >= 1000) return;
             const holder = document.createElement('template');
             holder.innerHTML = feeTemplate.innerHTML.replaceAll('__INDEX__', nextFeeIndex++);
             const row = holder.content.firstElementChild;
@@ -257,12 +328,8 @@
                 const key = feeFieldName(field);
                 if (typeof values[key] === 'string') field.value = values[key];
             });
-            const assignedUnitIds = new Set(shortPaymentRows
-                .map(existing => existing.querySelector('[data-composer-fee-unit]')?.value)
-                .filter(Boolean));
-            if (!rows.some(selected => selected.dataset.recordId === unit.value) || assignedUnitIds.has(unit.value)) {
-                const nextUnit = rows.find(selected => !assignedUnitIds.has(selected.dataset.recordId));
-                unit.value = nextUnit?.dataset.recordId || '';
+            if (!rows.some(selected => selected.dataset.recordId === unit.value) || countRowsForUnit(unit.value) >= 3) {
+                unit.value = nextAvailableUnitId();
             }
             feeList.appendChild(row);
             shortPaymentRows.push(row);
@@ -278,8 +345,8 @@
         }
         shortPaymentRows.forEach(wireFeeRow);
         addFeeButton?.addEventListener('click', () => {
-            if (shortPaymentRows.length >= rows.length) {
-                window.GLSDialog.alert('Plate request limit reached. You can add only one plate request per selected vehicle.', { title: 'Plate request limit reached', tone: 'warning' });
+            if (shortPaymentRows.length >= rows.length * 3 || !nextAvailableUnitId()) {
+                window.GLSDialog.alert('Request limit reached. Each vehicle can have only one plate request (Plate Ending or Special Plate), one Balance Plate, and one Penalty.', { title: 'Request limit reached', tone: 'warning' });
                 return;
             }
             addFeeRow();
@@ -330,16 +397,34 @@
                 card.remove();
                 shortPaymentRows = shortPaymentRows.filter(item => item !== card);
                 if (shortPaymentList && shortPaymentRows.length === 0) {
-                    shortPaymentList.innerHTML = '<div class="sp-empty-notice">No short payment items entered. Use the Add button to enter MVUC Fees or Penalty Fees.</div>';
+                    shortPaymentList.innerHTML = '<div class="sp-empty-notice">No items entered. Use the + Other Request Type button to add one.</div>';
                 }
                 refreshSelection();
+                scheduleShortPaymentDraftSave();
             });
             const unitSelect = card.querySelector('.sp-unit-select');
             unitSelect?.addEventListener('change', () => {
                 card.dataset.recordId = unitSelect.value;
+                const typeSelect = card.querySelector('.sp-item-name-select');
+                const usedSlots = usedSlotsForUnit(unitSelect.value, card);
+                const selectedSlot = requestSlotForType(typeSelect?.value || '');
+                if (selectedSlot && usedSlots.has(selectedSlot)) {
+                    typeSelect.value = '';
+                    const plateInput = card.querySelector('.sp-plate-number-input');
+                    if (plateInput) plateInput.value = '';
+                    const descInput = card.querySelector('.sp-desc-input');
+                    if (descInput) descInput.value = '';
+                }
                 refreshSelection();
             });
-            card.querySelector('.sp-item-name-select')?.addEventListener('change', refreshSelection);
+            card.querySelector('.sp-item-name-select')?.addEventListener('change', () => {
+                const plateInput = card.querySelector('.sp-plate-number-input');
+                if (plateInput) plateInput.value = '';
+                const descInput = card.querySelector('.sp-desc-input');
+                if (descInput) descInput.value = '';
+                refreshSelection();
+            });
+            card.querySelector('.sp-plate-number-input')?.addEventListener('input', refreshSelection);
             card.querySelector('.sp-desc-input')?.addEventListener('input', refreshSelection);
             card.querySelector('.sp-amount-input')?.addEventListener('input', refreshSelection);
         }
@@ -366,29 +451,40 @@
                     </select>
                 </div>
                 <div class="sp-field">
-                    <label for="spType_${cardIdx}">Short Type <span style="color:#ef4444">*</span></label>
+                    <label for="spType_${cardIdx}">Other Request Type <span style="color:#ef4444">*</span></label>
                     <select id="spType_${cardIdx}" name="short_payments[${cardIdx}][item_name]" class="form-control sp-item-name-select" required data-composer-short-type data-composer-shared-field>
-                        <option value="">Select short type...</option>
-                        <option value="MVUC Fees">MVUC Fees</option>
-                        <option value="Penalty Fees">Penalty Fees</option>
+                        <option value="">Select request type...</option>
+                        <option value="Regular Plate Request">Plate Ending</option>
+                        <option value="Special Plate Request">Special Plate</option>
+                        <option value="Balance Plate">Balance Plate</option>
+                        <option value="Penalty">Penalty</option>
                     </select>
                 </div>
                 <div class="sp-field sp-specific-short-text-group">
-                    <label for="spDescription_${cardIdx}">Particular <span style="color:#ef4444">*</span></label>
-                    <input id="spDescription_${cardIdx}" type="text" name="short_payments[${cardIdx}][item_description]" class="form-control sp-desc-input" maxlength="255" placeholder="Enter particular" required data-composer-short-desc data-composer-shared-field>
+                    <label for="spDescription_${cardIdx}">Details</label>
+                    <div data-composer-plate-field hidden>
+                        <input id="spPlate_${cardIdx}" type="text" name="short_payments[${cardIdx}][plate_number]" class="form-control sp-plate-number-input" maxlength="255" placeholder="Enter details" aria-label="Details" disabled data-composer-plate-number data-composer-shared-field>
+                    </div>
+                    <div data-composer-specific-text-field hidden>
+                        <input id="spDescription_${cardIdx}" type="text" name="short_payments[${cardIdx}][item_description]" class="form-control sp-desc-input" maxlength="255" placeholder="Enter details" aria-label="Details" disabled data-composer-short-desc data-composer-specific-text data-composer-shared-field>
+                    </div>
                 </div>
                 <div class="sp-field">
                     <label for="spAmount_${cardIdx}">Amount (₱) <span style="color:#ef4444">*</span></label>
                     <input id="spAmount_${cardIdx}" type="text" inputmode="decimal" name="short_payments[${cardIdx}][amount]" class="form-control sp-amount-input" placeholder="0.00" pattern="[0-9]+([.][0-9]{1,2})?" required data-composer-short-amount data-composer-shared-field>
                 </div>
                 <div class="sp-field" style="display:flex;align-items:flex-end">
-                    <button type="button" class="sp-remove-btn" title="Remove short payment item">&times;</button>
+                    <button type="button" class="sp-remove-btn" title="Remove request item">&times;</button>
                 </div>
             `;
 
             if (initial.item_name) {
                 const typeSelect = card.querySelector('.sp-item-name-select');
                 if (typeSelect) typeSelect.value = initial.item_name;
+            }
+            if (initial.plate_number) {
+                const plateInput = card.querySelector('.sp-plate-number-input');
+                if (plateInput) plateInput.value = initial.plate_number;
             }
             if (initial.item_description) {
                 const descInput = card.querySelector('.sp-desc-input');
@@ -422,8 +518,20 @@
             if (shortPaymentRows.length === 0) {
                 createShortPaymentRow();
             }
-            addShortPaymentBtn?.addEventListener('click', () => createShortPaymentRow({}, true));
-            addShortPaymentBottomBtn?.addEventListener('click', () => createShortPaymentRow({}, true));
+            addShortPaymentBtn?.addEventListener('click', () => {
+                if (shortPaymentRows.length >= rows.length * 3 || !nextAvailableUnitId()) {
+                    window.GLSDialog?.alert?.('Request limit reached. Each vehicle can have only one plate request (Plate Ending or Special Plate), one Balance Plate, and one Penalty.', { title: 'Request limit reached', tone: 'warning' });
+                    return;
+                }
+                createShortPaymentRow({ lto_record_id: nextAvailableUnitId() }, true);
+            });
+            addShortPaymentBottomBtn?.addEventListener('click', () => {
+                if (shortPaymentRows.length >= rows.length * 3 || !nextAvailableUnitId()) {
+                    window.GLSDialog?.alert?.('Request limit reached. Each vehicle can have only one plate request (Plate Ending or Special Plate), one Balance Plate, and one Penalty.', { title: 'Request limit reached', tone: 'warning' });
+                    return;
+                }
+                createShortPaymentRow({ lto_record_id: nextAvailableUnitId() }, true);
+            });
         }
 
         function isThirdPartyPayeeValue(val) {
@@ -517,10 +625,9 @@
             if (feeLimitInfo) {
                 const selectedCount = rows.length;
                 const countLabel = selectedCount === 1 ? '1 vehicle is selected' : `${selectedCount} vehicles are selected`;
-                const requestLabel = selectedCount === 1 ? '1 plate request' : `${selectedCount} plate requests`;
-                const message = `${countLabel}; you can add up to ${requestLabel}, one per selected vehicle.`;
+                const message = `${countLabel}; each vehicle may have up to one plate request (Plate Ending or Special Plate), plus one Balance Plate and one Penalty.`;
                 feeLimitInfo.title = message;
-                feeLimitInfo.setAttribute('aria-label', `Plate request limit information: ${message}`);
+                feeLimitInfo.setAttribute('aria-label', `Request limit information: ${message}`);
             }
             if (feeTableHead) feeTableHead.hidden = !hasAdditionalFees;
             if (feeScroll) feeScroll.hidden = !hasAdditionalFees;
@@ -558,18 +665,22 @@
                 : 0;
             const totalConvenienceCents = (convenienceFeeCents ?? 0) * (feeList ? configuredRegistrationCount : 1);
             let totalCents = totalConvenienceCents + registrationFeeCents + serviceFeeCents;
+            const hasPopulatedShortPayment = shortPaymentList ? shortPaymentRows.some(row => !isShortPaymentCardEmpty(row)) : false;
             shortPaymentRows.forEach(row => {
                 const unit = row.querySelector('[data-composer-fee-unit]');
+                const currentUnitId = unit?.value || row.dataset.recordId || '';
+                const usedSlots = usedSlotsForUnit(currentUnitId, row);
                 if (unit) {
                     row.dataset.recordId = unit.value;
-                    [...unit.options].forEach(option => {
-                        option.disabled = !!option.value && !rows.some(selected => selected.dataset.recordId === option.value);
+                    [...(unit.options || [])].forEach(option => {
+                        const isSelected = !!option.value && rows.some(selected => selected.dataset.recordId === option.value);
+                        const optionFull = !!option.value && option.value !== unit.value && countRowsForUnit(option.value, row) >= 3;
+                        option.disabled = (!!option.value && !isSelected) || optionFull;
                     });
                     const unitNotSelected = unit.value && !rows.some(selected => selected.dataset.recordId === unit.value);
-                    const unitAlreadyRequested = feeList && unit.value && shortPaymentRows.some(other => other !== row
-                        && other.querySelector('[data-composer-fee-unit]')?.value === unit.value);
+                    const unitOverLimit = feeList && unit.value && countRowsForUnit(unit.value, row) >= 3;
                     unit.setCustomValidity(unitNotSelected ? 'Choose a selected vehicle for this fee.'
-                        : (unitAlreadyRequested ? 'This vehicle is already requesting a plate number.' : ''));
+                        : (unitOverLimit ? 'This vehicle already has all allowed request types.' : ''));
                 }
                 const type = row.querySelector('[data-composer-short-type]');
                 const specificText = row.querySelector('[data-composer-specific-text]');
@@ -579,32 +690,102 @@
                 const noPlate = row.querySelector('[data-composer-no-plate]');
                 const plateRequestType = row.querySelector('[data-composer-plate-request-type]');
                 const amount = row.querySelector('[data-composer-short-amount]') || row.querySelector('.sp-amount-input');
+                if (shortPaymentList && hasPopulatedShortPayment && isShortPaymentCardEmpty(row)) {
+                    const typeSelect = row.querySelector('.sp-item-name-select') || type;
+                    const descInput = row.querySelector('.sp-desc-input');
+                    if (unit) { unit.required = false; unit.setCustomValidity(''); }
+                    if (typeSelect) { typeSelect.required = false; typeSelect.setCustomValidity(''); }
+                    if (plateField) plateField.hidden = true;
+                    if (plate) { plate.disabled = true; plate.required = false; plate.setCustomValidity(''); }
+                    if (specificTextField) specificTextField.hidden = true;
+                    if (descInput) { descInput.disabled = true; descInput.required = false; descInput.setCustomValidity(''); }
+                    if (amount) { amount.required = false; amount.setCustomValidity(''); }
+                    row.dataset.shortPaymentEmpty = 'true';
+                    return;
+                }
+                if (shortPaymentList) {
+                    const typeSelect = row.querySelector('.sp-item-name-select') || type;
+                    if (unit) unit.required = true;
+                    if (typeSelect) typeSelect.required = true;
+                    if (amount) amount.required = true;
+                    delete row.dataset.shortPaymentEmpty;
+                }
                 if (plateRequestType) {
                     const selectedType = plateRequestType.value;
+                    [...(plateRequestType.options || [])].forEach(opt => {
+                        const optSlot = requestSlotForType(opt.value);
+                        opt.disabled = !!optSlot && opt.value !== selectedType && usedSlots.has(optSlot);
+                    });
+                    const selectedSlot = requestSlotForType(selectedType);
+                    plateRequestType.setCustomValidity(selectedSlot && usedSlots.has(selectedSlot) ? slotErrorFor(selectedSlot) : '');
+                    const regularPlate = selectedType === 'Regular Plate Request';
+                    const specialPlate = selectedType === 'Special Plate Request';
+                    const freeTextType = selectedType === 'Balance Plate' || selectedType === 'Penalty';
+                    const requiresPlate = regularPlate || specialPlate;
+                    if (plateField) plateField.hidden = !requiresPlate;
+                    if (plate) {
+                        plate.required = false;
+                        plate.disabled = !requiresPlate;
+                        plate.maxLength = regularPlate ? 1 : 255;
+                        plate.inputMode = regularPlate ? 'numeric' : 'text';
+                        plate.setAttribute('aria-label', 'Details');
+                        if (regularPlate) plate.setAttribute('pattern', '[0-9]');
+                        else plate.removeAttribute('pattern');
+                        plate.placeholder = regularPlate ? '0–9' : 'Enter special plate details';
+                        const plateValue = plate.value.trim();
+                        const validPlate = !regularPlate || /^[0-9]$/.test(plateValue);
+                        plate.setCustomValidity(requiresPlate && plateValue && !validPlate
+                            ? 'Enter one plate-ending digit from 0 to 9.' : '');
+                    }
+                    if (specificTextField) specificTextField.hidden = !freeTextType;
+                    if (specificText) {
+                        specificText.required = false;
+                        specificText.disabled = !freeTextType;
+                        specificText.maxLength = 255;
+                        specificText.inputMode = 'text';
+                        specificText.setAttribute('aria-label', 'Details');
+                        specificText.placeholder = selectedType === 'Penalty' ? 'Enter penalty details' : 'Enter balance plate details';
+                        specificText.setCustomValidity('');
+                    }
+                } else if (shortPaymentList) {
+                    const typeSelect = row.querySelector('.sp-item-name-select') || row.querySelector('[data-composer-short-type]');
+                    const selectedType = typeSelect?.value || '';
+                    if (typeSelect) {
+                        [...(typeSelect.options || [])].forEach(opt => {
+                            const optSlot = requestSlotForType(opt.value);
+                            opt.disabled = !!optSlot && opt.value !== selectedType && usedSlots.has(optSlot);
+                        });
+                        const selectedSlot = requestSlotForType(selectedType);
+                        typeSelect.setCustomValidity(!selectedType
+                            ? 'Select a request type.'
+                            : (selectedSlot && usedSlots.has(selectedSlot) ? slotErrorFor(selectedSlot) : ''));
+                    }
                     const regularPlate = selectedType === 'Regular Plate Request';
                     const specialPlate = selectedType === 'Special Plate Request';
                     const requiresPlate = regularPlate || specialPlate;
-                    plateField.hidden = !requiresPlate;
-                    plate.required = false;
-                    plate.disabled = !requiresPlate;
-                    plate.maxLength = regularPlate ? 1 : 255;
-                    plate.inputMode = regularPlate ? 'numeric' : 'text';
-                    plate.setAttribute('aria-label', 'Plate details');
-                    if (regularPlate) plate.setAttribute('pattern', '[0-9]');
-                    else plate.removeAttribute('pattern');
-                    plate.placeholder = regularPlate ? '0–9' : 'Enter special plate details';
-                    const plateValue = plate.value.trim();
-                    const validPlate = !regularPlate || /^[0-9]$/.test(plateValue);
-                    plate.setCustomValidity(plateValue && !validPlate
-                        ? 'Enter one plate-ending digit from 0 to 9.' : '');
-                } else if (shortPaymentList) {
-                    const typeSelect = row.querySelector('.sp-item-name-select') || row.querySelector('[data-composer-short-type]');
-                    if (typeSelect) {
-                        typeSelect.setCustomValidity(!typeSelect.value ? 'Select a short type.' : '');
+                    const freeTextType = ['Balance Plate', 'Penalty', 'MVUC Fees', 'Penalty Fees', 'Fees & Penalties'].includes(selectedType);
+                    if (plateField) plateField.hidden = !requiresPlate;
+                    if (plate) {
+                        plate.required = false;
+                        plate.disabled = !requiresPlate;
+                        plate.maxLength = regularPlate ? 1 : 255;
+                        plate.inputMode = regularPlate ? 'numeric' : 'text';
+                        plate.setAttribute('aria-label', 'Details');
+                        if (regularPlate) plate.setAttribute('pattern', '[0-9]');
+                        else plate.removeAttribute('pattern');
+                        plate.placeholder = regularPlate ? '0–9' : 'Enter special plate details';
+                        const plateValue = plate.value.trim();
+                        const validPlate = !regularPlate || /^[0-9]$/.test(plateValue);
+                        plate.setCustomValidity(requiresPlate && plateValue && !validPlate
+                            ? 'Enter one plate-ending digit from 0 to 9.' : '');
                     }
                     const descInput = row.querySelector('.sp-desc-input');
+                    if (specificTextField) specificTextField.hidden = !freeTextType;
                     if (descInput) {
-                        descInput.setCustomValidity(!descInput.value.trim() ? 'Enter the particular for this short payment.' : '');
+                        descInput.disabled = !freeTextType;
+                        descInput.required = false;
+                        descInput.placeholder = selectedType === 'Penalty' ? 'Enter penalty details' : 'Enter balance plate details';
+                        descInput.setCustomValidity('');
                     }
                 } else {
                     const requiresPlate = type?.value === 'Plate Ending';
@@ -648,8 +829,10 @@
             else scope.querySelector('[data-cancel-request-composer]')?.focus({ preventScroll: true });
         });
 
+        const seriesManualFlag = form.querySelector('[data-series-manual-flag]');
         function refreshSeriesButton() {
             resetSeries.hidden = !manuallyEdited || !suggestedSeries;
+            if (seriesManualFlag) seriesManualFlag.value = manuallyEdited ? '1' : '0';
         }
         function applySuggestedSeries() {
             series.value = suggestedSeries;
@@ -662,6 +845,33 @@
             manuallyEdited = series.value.trim().toUpperCase() !== suggestedSeries;
             refreshSeriesButton();
         });
+        refreshSeriesButton();
+
+        let spDraftSaveTimer = null;
+        function scheduleShortPaymentDraftSave() {
+            if (isRegistration) return;
+            const updateUrl = form.dataset.shortPaymentDraftUpdateUrl;
+            const tokenInput = form.querySelector('[data-short-payment-draft-input]');
+            if (!updateUrl || !tokenInput?.value) return;
+            clearTimeout(spDraftSaveTimer);
+            spDraftSaveTimer = window.setTimeout(() => {
+                const csrf = form.querySelector('input[name="_token"]')?.value
+                    || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                const formData = new FormData(form);
+                formData.set('_method', 'PATCH');
+                fetch(updateUrl, {
+                    method: 'POST',
+                    body: formData,
+                    headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrf, 'X-Requested-With': 'XMLHttpRequest' },
+                    credentials: 'same-origin',
+                    keepalive: true,
+                }).catch(() => {});
+            }, 450);
+        }
+        if (!isRegistration) {
+            form.addEventListener('input', scheduleShortPaymentDraftSave);
+            form.addEventListener('change', scheduleShortPaymentDraftSave);
+        }
         series.addEventListener('blur', () => {
             series.value = series.value.trim().toUpperCase();
             refreshSelection();
@@ -766,7 +976,7 @@
     const cancellationTrigger = document.querySelector('[data-open-empty-request-modal]');
     const keepRequest = cancellationModal?.querySelector('[data-keep-empty-request]');
     const signature = ids => [...ids].sort().join(',');
-    const groupFor = box => JSON.stringify(['brand', 'branch', 'area', 'composeType']
+    const groupFor = box => JSON.stringify(['brand', 'area', 'composeType']
         .map(key => (box.dataset[key] || '').trim().replace(/\s+/g, ' ').toUpperCase()));
     const typeFor = box => (box.dataset.composeType || '').trim().toLowerCase();
     const isRfpGroupingActive = () => rfpGroupingToggle?.getAttribute?.('aria-pressed') === 'true';
@@ -1189,7 +1399,9 @@
 
         const scrollerRect = scroller.getBoundingClientRect();
         const mainHeadHeight = mainThead.getBoundingClientRect().height || 0;
-        const composerRowTop = active.row.getBoundingClientRect().top;
+        const composerRowRect = active.row.getBoundingClientRect();
+        const composerRowTop = composerRowRect.top;
+        const composerRowBottom = composerRowRect.bottom;
         const composerHeadRect = composerThead.getBoundingClientRect();
         const composerHeadHeight = composerHeadRect.height || mainHeadHeight || 42;
         const tailRow = (active.feesRow && !active.feesRow.hidden && typeof active.feesRow.getBoundingClientRect === 'function')
@@ -1220,9 +1432,9 @@
 
         // Dock the 7-column RFP Registration / Short Payment header at the top once it reaches scroller's top.
         const composerPanel = composerTable.closest('[data-request-composer]');
-        const shouldDock = !composerPanel?.scrollTop && composerHeadRect.top <= scrollerRect.top + 1 && composerBottom > scrollerRect.top + 1;
+        const shouldDock = !composerPanel?.scrollTop && composerHeadRect.top <= scrollerRect.top + 1 && composerRowBottom > scrollerRect.top + 1;
         if (shouldDock && syncStickyHeaderColumns()) {
-            const stickyOffset = Math.min(0, composerBottom - (scrollerRect.top + composerHeadHeight));
+            const stickyOffset = Math.min(0, composerRowBottom - (scrollerRect.top + composerHeadHeight));
             stickyHeaderHost.hidden = false;
             stickyHeaderHost.dataset.active = 'true';
             stickyHeaderShell.style.setProperty('--composer-sticky-offset', `${stickyOffset}px`);
@@ -1386,7 +1598,7 @@
         }
         pendingCancellation = { composer: active, ids, returnFocus };
         const type = active.row.querySelector('[data-request-composer]').dataset.composeType === 'short_payment'
-            ? 'Short Payment RFP' : 'Registration RFP';
+            ? 'RFP Short Payment' : 'RFP Registration';
         cancellationModal.querySelector('[data-empty-request-message]').textContent =
             `No vehicles will remain selected. The ${type} will be cancelled. Continue?`;
         cancellationTrigger.click();
@@ -1416,7 +1628,7 @@
         if (control.checked && active) {
             if (control !== master && groupFor(control) !== active.group) {
                 control.checked = false;
-                status.textContent = 'Choose vehicles with the same brand, branch, area and request type for this RFP.';
+                status.textContent = 'Choose vehicles with the same brand, area and request type for this RFP.';
                 status.setAttribute('data-error', '');
                 status.hidden = false;
                 refreshCheckboxes();
@@ -1575,7 +1787,7 @@
         const unitBox = selected[0];
         if (!unitBox) return;
         if (selected.some(box => groupFor(box) !== groupFor(unitBox))) {
-            status.textContent = 'Choose vehicles from the same brand, branch and area with the same request type for one RFP.';
+            status.textContent = 'Choose vehicles from the same brand and area with the same request type for one RFP.';
             status.setAttribute('data-error', '');
             status.hidden = false;
             return;
@@ -1590,9 +1802,10 @@
             snapComposer();
             return;
         }
+        const composeType = typeFor(unitBox);
         const url = new URL(window.location.href);
-        ['compose_record', 'record_ids[]', 'record_ids', 'composer_resume'].forEach(param => url.searchParams.delete(param));
-        url.searchParams.set('compose_type', typeFor(unitBox));
+        ['compose_record', 'record_ids[]', 'record_ids', 'composer_resume', 'sp_draft'].forEach(param => url.searchParams.delete(param));
+        url.searchParams.set('compose_type', composeType);
         ids.forEach(id => url.searchParams.append('record_ids[]', id));
         composerRequest?.abort();
         const request = new AbortController();
@@ -1602,6 +1815,32 @@
         status.hidden = false;
         card.setAttribute('aria-busy', 'true');
         try {
+            if (composeType === 'short_payment') {
+                const draftEndpoint = vehicleRfpProceed?.dataset.shortPaymentDraftUrl;
+                if (draftEndpoint) {
+                    const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                    const draftBody = new URLSearchParams();
+                    ids.forEach(id => draftBody.append('record_ids[]', id));
+                    const draftRes = await fetch(draftEndpoint, {
+                        method: 'POST',
+                        headers: {
+                            Accept: 'application/json',
+                            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                            'X-CSRF-TOKEN': csrf,
+                            'X-Requested-With': 'XMLHttpRequest',
+                        },
+                        body: draftBody.toString(),
+                        credentials: 'same-origin',
+                        signal: request.signal,
+                    });
+                    if (draftRes.ok) {
+                        const draftJson = await draftRes.json().catch(() => null);
+                        if (draftJson?.token) {
+                            url.searchParams.set('sp_draft', draftJson.token);
+                        }
+                    }
+                }
+            }
             const response = await fetch(url, {
                 headers: { Accept: 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
                 credentials: 'same-origin',

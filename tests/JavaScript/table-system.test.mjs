@@ -171,6 +171,8 @@ test('the plate request table moves and resizes columns, saves its layout and al
     const state = setup({ plateRequests: true });
     const table = state.first;
     assert.equal(table.dataset.tableKey, 'lto-composer-plate-requests');
+    assert.equal(table.dataset.tableFillWidth, 'true');
+    assert.equal(table.style.minWidth, '100%');
     assert.deepEqual(state.order(table), ['vehicle-customer', 'plate-request-type', 'plate-details', 'amount', 'actions']);
     fire(state, state.header(table, 'amount').querySelector('.unified-column-mover'), 'keydown', { key: 'ArrowLeft' });
     assert.deepEqual(state.order(table), ['vehicle-customer', 'plate-request-type', 'amount', 'plate-details', 'actions']);
@@ -850,4 +852,30 @@ test('tables use fixed viewport-responsive default sizing even when empty and st
     assert.equal(card.classList.contains('is-table-width-resized'), false);
     assert.equal(scroll.classList.contains('is-table-height-resized'), false);
     assert.ok(handleX);
+});
+
+test('show view vehicle-detail tables size to their contents instead of using the default viewport height', () => {
+    const tableSystemCss = readFileSync(new URL('../../public/css/table-system.css', import.meta.url), 'utf8');
+    const transmittalShow = readFileSync(new URL('../../resources/views/customer-transmittals/_show-content.blade.php', import.meta.url), 'utf8');
+    const rfpIncluded = readFileSync(new URL('../../resources/views/rfp/_included-vehicles.blade.php', import.meta.url), 'utf8');
+    const rfpFeeSummary = readFileSync(new URL('../../resources/views/rfp/_fee-summary.blade.php', import.meta.url), 'utf8');
+
+    assert.match(tableSystemCss, /\.rfp-vehicle-details \.lto-table-scroll:not\(\.is-table-height-resized\)/);
+    assert.match(tableSystemCss, /\.rfp-vehicle-details \.table-responsive:not\(\.is-table-height-resized\):has\(> table\.lto-style-table\)/);
+    assert.match(tableSystemCss, /\.table-responsive\[data-table-compact="true"\]:not\(\.is-table-height-resized\):has\(> table\.lto-style-table\)/);
+
+    assert.match(transmittalShow, /data-transmittal-included-vehicles[\s\S]*?<div class="table-responsive[^"]*" data-table-compact="true"[\s\S]*?data-table-key="customer-transmittal-vehicles"[^>]*data-table-row-height="auto"/);
+    assert.match(rfpIncluded, /data-rfp-included-vehicles[\s\S]*?<div class="table-responsive[^"]*" data-table-compact="true"[\s\S]*?data-table-key="rfp-included-vehicles"[^>]*data-table-row-height="auto"/);
+    assert.match(rfpFeeSummary, /data-rfp-fee-summary[\s\S]*?<div class="table-responsive" data-table-compact="true"/);
+});
+
+test('registration composer additional fees table fills viewport width and avoids nested vertical scroll traps', () => {
+    const unifiedCss = readFileSync(new URL('../../public/css/unified-processing.css', import.meta.url), 'utf8');
+    const composerView = readFileSync(new URL('../../resources/views/lto/_request-composer.blade.php', import.meta.url), 'utf8');
+
+    assert.match(composerView, /<table[^>]*data-table-key="lto-composer-plate-requests"[^>]*data-table-fill-width="true"/);
+    assert.match(unifiedCss, /\.unified-composer-additional-fees\s*\{[^}]*width:\s*100%/);
+    assert.match(unifiedCss, /\.unified-composer-fee-scroll\.table-responsive:has\(> table\.lto-style-table\)\s*\{[^}]*width:\s*100%/);
+    assert.doesNotMatch(unifiedCss, /\.unified-composer-fee-scroll[^}]*width:\s*fit-content/);
+    assert.doesNotMatch(unifiedCss, /\.unified-row-composer-fees \.unified-row-composer-content\s*\{[^}]*max-height:/);
 });

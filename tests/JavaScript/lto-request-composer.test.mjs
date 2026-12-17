@@ -77,16 +77,20 @@ function setup({ beforeRemoveUnit = () => true, onRemoveUnit = () => {}, count =
             options: [{ value: '' }, ...rows.map(unit => ({ value: unit.dataset.recordId }))] });
         row.type = new Control({ value: values.type || 'Regular Plate Request', name: `short_payments[${index}][item_name]`, required: true, parentRow: row });
         row.plate = new Control({ value: values.plate || '', name: `short_payments[${index}][plate_number]`, parentRow: row });
+        row.specificText = new Control({ value: values.details || '', name: `short_payments[${index}][item_description]`, parentRow: row });
+        row.plateField = new Control();
+        row.specificTextField = new Control();
         row.amount = new Control({ value: values.amount || '100', name: `short_payments[${index}][amount]`, required: true, parentRow: row });
         row.ending = new Control();
         row.removeButton = new Control();
         row.selectors = {
             '[data-composer-fee-unit]': row.unit, '[data-composer-short-type]': row.type,
             '[data-composer-plate-request-type]': row.type, '[data-composer-plate-number]': row.plate,
-            '[data-composer-short-amount]': row.amount, '[data-composer-plate-field]': new Control(),
+            '[data-composer-specific-text]': row.specificText, '[data-composer-specific-text-field]': row.specificTextField,
+            '[data-composer-short-amount]': row.amount, '[data-composer-plate-field]': row.plateField,
             '[data-composer-plate-hint]': row.ending, '[data-remove-composer-fee]': row.removeButton,
         };
-        row.allSelectors = { '[data-composer-shared-field]': [row.unit, row.type, row.plate, row.amount] };
+        row.allSelectors = { '[data-composer-shared-field]': [row.unit, row.type, row.plate, row.specificText, row.amount] };
         return row;
     });
     const presetRows = feePresets ? rows.map(row => {
@@ -103,7 +107,7 @@ function setup({ beforeRemoveUnit = () => true, onRemoveUnit = () => {}, count =
     const presetInputs = presetRows.flatMap(row => row.fields);
     const sharedFields = [date, series, to, from, payee, otherName, fee];
     sharedFields.push(...presetInputs);
-    sharedFields.push(...shortRows.flatMap(row => [row.type, row.plate, row.amount]));
+    sharedFields.push(...shortRows.flatMap(row => [row.type, row.plate, row.specificText, row.amount].filter(Boolean)));
     if (registrationFees) sharedFields.push(...shortRows.map(row => row.unit));
     const feeHead = new Control();
     const additionalTotalCell = new Control();
@@ -253,7 +257,7 @@ test('special plate requests accept optional free-text plate details', () => {
     assert.equal(row.plate.maxLength, 255);
     assert.equal(row.plate.inputMode, 'text');
     assert.equal(row.plate.attributes.pattern, undefined);
-    assert.equal(row.plate.attributes['aria-label'], 'Plate details');
+    assert.equal(row.plate.attributes['aria-label'], 'Details');
     for (const details of ['A', 'ABCDE', 'CUSTOM', 'ABC123', 'ABCDEFG', 'ABC 1234', 'A'.repeat(255)]) {
         state.edit(row.plate, details);
         assert.equal(state.preview.disabled, false);
@@ -279,6 +283,23 @@ test('switching plate types resets the requested value and changes the input con
     assert.equal(row.plate.attributes.pattern, '[0-9]');
     assert.equal(row.plate.inputMode, 'numeric');
     assert.equal(state.preview.disabled, false);
+});
+
+test('Balance Plate and Penalty use free-text details textbox with amount and hide plate input', () => {
+    for (const type of ['Balance Plate', 'Penalty']) {
+        const state = setup({ registrationFees: [{ type, amount: '350.00' }] });
+        const row = state.shortRows[0];
+        assert.equal(row.plateField.hidden, true);
+        assert.equal(row.plate.disabled, true);
+        assert.equal(row.specificTextField.hidden, false);
+        assert.equal(row.specificText.disabled, false);
+        assert.equal(row.specificText.maxLength, 255);
+        assert.equal(row.specificText.attributes['aria-label'], 'Details');
+        state.edit(row.specificText, `${type} note 123`);
+        assert.equal(state.shortTotal.textContent, '₱350.00');
+        assert.equal(state.preview.disabled, false);
+        assert.equal(state.submit().defaultPrevented, false);
+    }
 });
 
 test('liaison convenience replaces each vehicle preset and service uses the configured third-party preset only', () => {

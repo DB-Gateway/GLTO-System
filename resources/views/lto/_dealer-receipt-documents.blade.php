@@ -1,15 +1,25 @@
 @php
+    $isCustomerReceivingOperator = auth()->user()->isDealers();
+    $isItAdminViewer = auth()->user()->can('administer-processing-records');
+    $canPreviewCustomerReceipt = auth()->user()->isDealerPortalViewer() || $isItAdminViewer;
     $dealerReceivingStep = collect($timelineSteps ?? [])->first(fn ($step) => array_key_exists('dealer_receipts', $step));
     $dealerReceiptConfirmation = auth()->user()?->isDealerPortalViewer()
         ? collect($dealerReceivingStep['dealer_receipts'] ?? [])->first(fn ($confirmation) => (int) $confirmation['record']->id === (int) $record->id)
         : null;
+    if ($dealerReceiptConfirmation === null && auth()->user()?->isDealerPortalViewer() && $canViewDealerReceiptDocuments) {
+        $dealerReceiptConfirmation = [
+            'record' => $record,
+            'can_confirm' => app(\App\Services\DealerReceiptWorkflow::class)->eligible($record, auth()->user())
+                && strtolower(trim((string) auth()->user()->status)) === 'active',
+            'can_receive_plate' => $record->canDealerReceivePhysicalPlate(),
+        ];
+    }
     $receivingStages = app(\App\Services\DealerReceivingStage::class);
     $receiptStage = $transmittalStage ?? $receivingStages->resolve($record);
     $receiptStageState = $receivingStages->state($record, $receiptStage);
     $dealerReceiptSaved = $receivingStages->saved($record, $receiptStage);
     $receiptForm = $receivingStages->formForStage($record, $receiptStage);
-    $receiptUndoLocked = $receiptForm?->isDocumentScoped() && $record->hasLaterPreparedTransmittal($receiptForm->stepNumber())
-        && $record->transmittalReceiptConfirmed($receiptForm);
+    $receiptUndoLocked = false;
     $receivedBy = $receiptStageState['dealer_received_by'] ?? 'customer';
     $isFinancingReceipt = strtolower(trim((string) ($record->transmittal_type ?? ''))) === 'financing'
         || strtolower(trim((string) ($record->customerTransmittal?->type ?? ''))) === 'financing';
@@ -27,7 +37,7 @@
         : null;
     $dealerCanReceivePlateStage = $documentScopedStageAvailable !== null
         ? $documentScopedStageAvailable
-        : ($record->hasPhysicalPlateTransmitted() && ($isPlateOnlyReceipt || $record->dealerOrCrReceiptComplete()));
+        : $record->hasPhysicalPlateTransmitted();
     $canConfirmReceipt = (bool) ($dealerReceiptConfirmation['can_confirm'] ?? false)
         && $receivingTimelineReady
         && ($documentScopedStageAvailable !== null ? $documentScopedStageAvailable : (!$isPlateReceiptStage || $dealerCanReceivePlateStage));
@@ -40,7 +50,7 @@
         && ($documentScopedStageAvailable !== null ? $documentScopedStageAvailable : (!$isPlateReceiptStage || $dealerCanReceivePlateStage));
     $plateFollowUpUnlocked = $record->canConfirmFollowUpPhysicalPlateReceipt() && $canConfirmReceipt && $canAccessStep1
         && !in_array($transmittalStage ?? '', ['or_cr', 'original_cr'], true);
-    $dealerStep1Locked = auth()->user()->isDealers() && !$canAccessStep1;
+    $dealerStep1Locked = $isCustomerReceivingOperator && !$canAccessStep1;
     $dealerReceiptStep2Locked = $dealerStep1Locked || !$canAccessStep1 || !$canConfirmReceipt;
     $stageDocuments = $receivingStages->documents($record, $receiptStage);
     $authLetterDoc = $stageDocuments->firstWhere('document_type', $receivingStages->documentType(\App\Models\DealerReceiptDocument::AUTHORIZATION_LETTER, $receiptStage));
@@ -51,23 +61,267 @@
     $step2Complete = $receivedBy === 'customer' || ($receivedBy === 'representative' && $hasAuthLetter);
     $step3Complete = $hasSignedReceipt;
     $checklistLocked = $dealerStep1Locked || !$canConfirmReceipt;
-    $stageChecklistReadOnly = auth()->user()->isDealers() && $record->usesDocumentScopedTransmittal();
+    $stageChecklistReadOnly = $isCustomerReceivingOperator && $record->usesDocumentScopedTransmittal();
     $dealerReceiptUnavailable = auth()->user()->can('upload-dealer-receipt-documents')
         && ! $canUploadDealerReceiptDocuments
         && $record->dealerReceiptDocuments->isEmpty()
         && ! $dealerReceiptConfirmation;
-    $dealerReceiptLocked = auth()->user()->isDealers()
+    $dealerReceiptLocked = $isCustomerReceivingOperator
         && ($dealerReceiptUnavailable || $dealerStep1Locked || ($dealerReceiptConfirmation && !$canConfirmReceipt));
+    $embedRegistrationInDealerCard = $embedRegistrationInDealerCard ?? false;
+    $showDealerReceiptCard = $canViewDealerReceiptDocuments
+        && ($canUploadDealerReceiptDocuments || $record->dealerReceiptDocuments->isNotEmpty() || $dealerReceiptConfirmation || $dealerReceiptUnavailable || auth()->user()->isCentralAdmin() || $isItAdminViewer);
+    $dealerCardCanShowRegistrationInside = $showDealerReceiptCard && !$dealerReceiptUnavailable && !$dealerReceiptLocked;
+    $isVehicleReceiptEligible = app(\App\Services\VehicleReceipt::class)->eligible($record);
+    $transmittedDealerSteps = $record->usesDocumentScopedTransmittal()
+        ? (($dealerTransmittalSteps ?? collect())->isNotEmpty() ? $dealerTransmittalSteps : $receivingStages->plannedSteps($record))
+            ->filter(fn ($step) => ($step['stage'] ?? null) !== null && ($step['available'] ?? false))
+            ->values()
+        : collect();
+    $legacyBothStagesTransmitted = !$record->usesDocumentScopedTransmittal()
+        && ($twoStageTransmittal ?? $record->requiresTwoTransmittals())
+        && !$isPlateOnlyReceipt
+        && ($record->customerTransmittal?->isTransmitted() ?? false)
+        && $record->hasPhysicalPlateTransmitted();
+    if ($transmittedDealerSteps->count() > 1) {
+        $receivingColumns = $transmittedDealerSteps->map(fn ($step) => [
+            'stage' => $step['stage'],
+            'title' => $step['title'],
+            'step' => $step,
+        ])->values()->all();
+    } elseif ($legacyBothStagesTransmitted) {
+        $receivingColumns = [
+            ['stage' => 'or_cr', 'title' => 'OR/CR', 'step' => null],
+            ['stage' => 'plate', 'title' => 'Physical Plate', 'step' => null],
+        ];
+    } else {
+        $receivingColumns = [[
+            'stage' => $receiptStage,
+            'title' => $selectedDealerStep['title'] ?? null,
+            'step' => $selectedDealerStep ?? null,
+        ]];
+    }
+    $isParallelMultiStage = count($receivingColumns) > 1;
+    $unsavedReceivingColumns = collect($receivingColumns)->filter(fn ($col) => !$receivingStages->saved($record, $col['stage']))->values();
+    $visibleReceivingColumnsCount = $unsavedReceivingColumns->count();
+    $columnRecipients = collect($receivingColumns)->map(fn ($col) => $receivingStages->state($record, $col['stage'])['dealer_received_by'] ?? 'customer');
+    $defaultCombineRecipient = $isParallelMultiStage && $visibleReceivingColumnsCount > 1 && $columnRecipients->unique()->count() === 1;
+    $anyDealerStageSaved = collect($receivingColumns)->contains(fn ($col) => $receivingStages->saved($record, $col['stage']));
+    $allDealerStagesSaved = collect($receivingColumns)->every(fn ($col) => $receivingStages->saved($record, $col['stage']));
+    $allUnsavedHaveSignedReceipt = $visibleReceivingColumnsCount > 1
+        && $unsavedReceivingColumns->every(fn ($col) => (bool) $receivingStages->documents($record, $col['stage'])
+            ->firstWhere('document_type', $receivingStages->documentType(\App\Models\DealerReceiptDocument::SIGNED_RECEIPT, $col['stage'])));
+    $canShowSaveAll = $isCustomerReceivingOperator
+        && $isParallelMultiStage
+        && $allUnsavedHaveSignedReceipt
+        && (bool) ($dealerReceiptConfirmation['can_confirm'] ?? false)
+        && $receivingTimelineReady;
+
+    $showDealerTransmittalButtons = ($isDealerOrCncViewer ?? false) || $isItAdminViewer;
+    $dealerPrintableTransmittals = $showDealerTransmittalButtons
+        ? collect($transmittalSection['printableTransmittals'] ?? [])
+            ->filter(fn ($entry) => ($entry['form'] ?? null)?->isTransmitted() && filled($entry['form']->path))
+            ->values()
+            ->all()
+        : [];
+    $receivingColumnStages = collect($receivingColumns)->pluck('stage')->all();
+    $dealerUploadedSignedReceipts = $showDealerTransmittalButtons
+        ? $record->dealerReceiptDocuments
+            ->filter(fn ($doc) => str_ends_with((string) $doc->document_type, 'signed_receipt'))
+            // Only surface an uploaded Transmittal to Customer once its stage's "Save Received Items" is done (IT Admin sees all uploaded signed receipts to allow step-by-step undo).
+            ->filter(function ($doc) use ($receivingStages, $record, $receiptStage, $receivingColumnStages, $isItAdminViewer) {
+                if ($isItAdminViewer) {
+                    return true;
+                }
+                $docStage = match ((string) $doc->document_type) {
+                    \App\Models\DealerReceiptDocument::PLATE_SIGNED_RECEIPT => 'plate',
+                    \App\Models\DealerReceiptDocument::ORIGINAL_CR_SIGNED_RECEIPT => 'original_cr',
+                    default => in_array('or_cr', $receivingColumnStages, true)
+                        ? 'or_cr'
+                        : (in_array('combined', $receivingColumnStages, true) ? 'combined' : (in_array($receiptStage, ['or_cr', 'combined'], true) ? $receiptStage : 'or_cr')),
+                };
+
+                return $receivingStages->saved($record, $docStage);
+            })
+            ->values()
+        : collect();
+    $adminDealerReceiptHasSaved = $isItAdminViewer && (
+        $record->dealer_receipt_saved_at !== null
+        || $record->dealer_receipt_completed_at !== null
+        || $record->dealer_received_or_at !== null
+        || $record->dealer_received_cr_at !== null
+        || $record->dealer_received_plate_at !== null
+    );
 @endphp
-@if($canViewDealerReceiptDocuments && ($canUploadDealerReceiptDocuments || $record->dealerReceiptDocuments->isNotEmpty() || $dealerReceiptConfirmation || $dealerReceiptUnavailable || auth()->user()->isCentralAdmin()))
+@php
+    $orCrSourceImported = $record->wasImportedClosed();
+    $orCrImportedDocs = $record->relationLoaded('importedRegistrationDocuments')
+        ? $record->importedRegistrationDocuments
+        : $record->importedRegistrationDocuments()->get();
+    $orCrRfpDocs = ($primaryRfpItem ?? null)?->registrationDocuments ?? collect();
+    $uploadedOrCrItems = collect([
+        'official_receipt' => 'OR Copy',
+        'certificate_of_registration' => 'CR Copy',
+    ])->map(function (string $docLabel, string $docType) use ($orCrSourceImported, $orCrImportedDocs, $orCrRfpDocs, $record, $primaryRfp, $primaryRfpItem) {
+        $doc = $orCrSourceImported
+            ? ($orCrImportedDocs->firstWhere('document_type', $docType) ?? $orCrRfpDocs->firstWhere('document_type', $docType))
+            : ($primaryRfpItem ? $orCrRfpDocs->firstWhere('document_type', $docType) : $orCrImportedDocs->firstWhere('document_type', $docType));
+        if (!$doc) {
+            return null;
+        }
+        $isImportedDoc = $doc instanceof \App\Models\ImportedRegistrationDocument;
+        if (!$isImportedDoc && (!$primaryRfp || !$primaryRfpItem)) {
+            return null;
+        }
+        $routePrefix = $isImportedDoc ? 'lto.imported-registration' : 'rfp.registration';
+        $routeParams = $isImportedDoc ? [$record, $doc] : [$primaryRfp, $primaryRfpItem, $doc];
+
+        return [
+            'label' => $docLabel,
+            'document' => $doc,
+            'preview_url' => route($routePrefix.'.preview', $routeParams),
+            'download_url' => route($routePrefix.'.download', $routeParams),
+        ];
+    })->filter()->values();
+@endphp
+@php
+    $showActiveTransferRegistrationCard = auth()->user()->isDealers()
+        && $record->hasActiveDestinationTransfer()
+        && ($uploadedOrCrItems->isNotEmpty() || $record->has_physical_plate || $record->has_original_cr || ($primaryRfpItem ?? null) !== null);
+    $uploadedOrCrByType = $uploadedOrCrItems->keyBy(fn (array $entry) => (string) $entry['document']->document_type);
+@endphp
+@if($embedRegistrationInDealerCard && !empty($rfpSections[0]))
+    <section class="table-card no-print" id="vehicle-registration-documents-section" style="margin-bottom: 16px; padding: 20px;">
+        @if(!$dealerCardCanShowRegistrationInside && !empty($dealerPrintableTransmittals))
+            <div class="dealer-receipt-documents-heading" data-dealer-receipt-heading style="margin-bottom: 12px; display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                @foreach($dealerPrintableTransmittals as $printableEntry)
+                    <button type="button"
+                            class="btn btn-primary btn-sm"
+                            data-transmittal-document-open="{{ $printableEntry['modalId'] }}"
+                            aria-haspopup="dialog"
+                            aria-controls="{{ $printableEntry['modalId'] }}"
+                            aria-expanded="{{ !empty($printableEntry['isPrintOpen']) ? 'true' : 'false' }}">
+                        {{ $printableEntry['buttonLabel'] }}
+                    </button>
+                @endforeach
+            </div>
+        @endif
+        @include('rfp._registration-documents', [
+            ...$rfpSections[0],
+            'embedded' => true,
+            'hideRegistrationIdentityToggles' => true,
+            'forceMinimizedIdentity' => true,
+        ])
+    </section>
+@elseif(($showDealerReceiptCard && !$dealerReceiptUnavailable && $uploadedOrCrItems->isNotEmpty()) || $showActiveTransferRegistrationCard)
+    @php
+        $dealerFallbackCsNo = filled($record->cs_no) ? mb_strtoupper((string) $record->cs_no, 'UTF-8') : 'not provided';
+        $dealerHasPlate = (bool) $record->has_physical_plate;
+        $dealerHasOrigCr = (bool) $record->has_original_cr;
+    @endphp
+    <section class="table-card no-print" id="vehicle-registration-documents-section" style="margin-bottom: 16px; padding: 20px;" aria-labelledby="dealer-fallback-registration-heading">
+        <div class="rfp-section rfp-registration">
+            <div class="rfp-section-body rfp-registration-heading">
+                <div>
+                    <h2 class="rfp-section-title" id="dealer-fallback-registration-heading">Vehicle registration documents</h2>
+                </div>
+            </div>
+            <div class="rfp-registration-vehicles">
+                <article class="rfp-registration-vehicle is-minimized" aria-labelledby="dealer-fallback-vehicle-heading-{{ $record->id }}">
+                    <div class="rfp-registration-vehicle-heading">
+                        <div>
+                            <h3 id="dealer-fallback-vehicle-heading-{{ $record->id }}">Vehicle 1 <span>&middot; CS {{ $dealerFallbackCsNo }}</span></h3>
+                        </div>
+                    </div>
+                    <div class="rfp-registration-files">
+                        @foreach(['official_receipt' => 'Official receipt (OR)', 'certificate_of_registration' => 'Certificate of registration (CR)'] as $docType => $docTitle)
+                            @php
+                                $orCrItem = $uploadedOrCrByType->get($docType);
+                            @endphp
+                            @if($orCrItem)
+                                @php
+                                    $doc = $orCrItem['document'];
+                                    $docUploadedAt = $doc->updated_at ?? $doc->created_at;
+                                @endphp
+                                <div class="rfp-registration-file has-document">
+                                    <div class="rfp-registration-file-heading">
+                                        <strong>{{ $docTitle }}</strong>
+                                        <span>Uploaded</span>
+                                    </div>
+                                    <div class="rfp-registration-file-row" data-registration-saved-file>
+                                        <a class="rfp-registration-download lto-doc-preview-trigger" data-loading-skip
+                                           href="{{ $orCrItem['preview_url'] }}"
+                                           data-preview-url="{{ $orCrItem['preview_url'] }}"
+                                           data-download-url="{{ $orCrItem['download_url'] }}"
+                                           data-doc-title="{{ $docTitle }}"
+                                           data-doc-vehicle="Vehicle 1 &bull; CS {{ $dealerFallbackCsNo }}"
+                                           data-filename="{{ $doc->original_name }}"
+                                           data-mime="{{ $doc->mime_type }}"
+                                           data-audit="Uploaded by {{ $doc->uploadedBy?->name ?: 'LTO team' }}{{ $docUploadedAt ? ' on '.$docUploadedAt->copy()->timezone('Asia/Manila')->format('M d, Y, g:i A').' PHT' : '' }}"
+                                           aria-haspopup="dialog"
+                                           aria-controls="lto-document-viewer-modal"
+                                           title="Click to view {{ $doc->original_name }} in modal">
+                                            <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="flex-shrink:0;color:#0284c7;"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                                            <x-attachment-icon :filename="$doc->original_name" :mime="$doc->mime_type" />
+                                            <span class="rfp-doc-filename-text">{{ $doc->original_name }}</span>
+                                        </a>
+                                        <a href="{{ $orCrItem['download_url'] }}" data-loading-skip
+                                           class="rfp-direct-download-icon"
+                                           title="Download {{ $doc->original_name }} directly"
+                                           aria-label="Download {{ $doc->original_name }} directly">
+                                            <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                                        </a>
+                                    </div>
+                                    @if($docUploadedAt)
+                                        <p class="rfp-hint">{{ $docUploadedAt->copy()->timezone('Asia/Manila')->format('M d, Y, g:i A') }}</p>
+                                    @endif
+                                </div>
+                            @elseif($showActiveTransferRegistrationCard)
+                                <div class="rfp-registration-file">
+                                    <div class="rfp-registration-file-heading">
+                                        <strong>{{ $docTitle }}</strong>
+                                        <span>Pending</span>
+                                    </div>
+                                </div>
+                            @endif
+                        @endforeach
+                    </div>
+                    <div class="rfp-registration-confirmations">
+                        <div class="rfp-physical-plate-container" data-physical-plate-container data-loading-exempt>
+                            <div class="rfp-physical-plate-question-row">
+                                <div class="rfp-physical-plate-info">
+                                    <span class="rfp-field-label">Physical Plate Available?</span>
+                                </div>
+                                <div class="physical-plate-actions">
+                                    <button type="button" class="btn btn-primary btn-sm {{ $dealerHasPlate ? 'is-confirmed-yes' : '' }}" disabled>{{ $dealerHasPlate ? 'Yes' : 'Pending' }}</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="rfp-physical-plate-container" data-original-cr-panel data-loading-exempt>
+                            <div class="rfp-physical-plate-question-row">
+                                <div class="rfp-physical-plate-info">
+                                    <span class="rfp-field-label">Original CR Available?</span>
+                                </div>
+                                <div class="physical-plate-actions">
+                                    <button type="button" class="btn btn-primary btn-sm {{ $dealerHasOrigCr ? 'is-confirmed-yes' : '' }}" disabled>{{ $dealerHasOrigCr ? 'Yes' : 'Pending' }}</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </article>
+            </div>
+        </div>
+    </section>
+@endif
+@if($showDealerReceiptCard)
     @pushOnce('styles', 'dealer-receipt-documents-styles')
         <link rel="stylesheet" href="{{ asset('css/dealer-receipt-documents.css') }}?v={{ filemtime(public_path('css/dealer-receipt-documents.css')) }}">
     @endPushOnce
     @pushOnce('scripts', 'dealer-receipt-documents-scripts')
         <script src="{{ asset('js/dealer-receipt-documents.js') }}?v={{ filemtime(public_path('js/dealer-receipt-documents.js')) }}" defer></script>
     @endPushOnce
-    <section class="table-card dealer-receipt-documents no-print {{ $dealerReceiptUnavailable ? 'is-unavailable' : '' }} {{ auth()->user()->isDealers() ? 'is-dealer-receipt' : '' }} {{ $dealerReceiptLocked ? 'is-receipt-locked' : '' }}" id="dealer-receipt-documents"
-        @if($dealerReceiptUnavailable) aria-label="Receipt Documents & Physical Receiving" @else aria-labelledby="dealer-receipt-documents-title" @endif
+    <section class="table-card dealer-receipt-documents no-print {{ $dealerReceiptUnavailable ? 'is-unavailable' : '' }} {{ ($isCustomerReceivingOperator || $isItAdminViewer) ? 'is-dealer-receipt' : '' }} {{ $dealerReceiptLocked ? 'is-receipt-locked' : '' }}" id="dealer-receipt-documents"
+        @if($dealerReceiptUnavailable) aria-label="Transmittal to Customer" @else aria-labelledby="dealer-receipt-documents-title" @endif
         @if($dealerReceiptLocked) aria-describedby="dealer-receipt-lock-description" @endif
         data-record-id="{{ $record->id }}"
         data-recipient-update-url="{{ route('lto.receipt-recipient.update', $record) }}"
@@ -121,39 +375,101 @@
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/><path d="M12 14v3"/></svg>
                     </div>
                     <h3>Receipt documents are locked</h3>
-                    <p>LTO must upload the signed transmittal and complete this vehicle's transmittal before you can print receipts, upload documents or confirm customer receiving.</p>
+                    <p>Awaiting signed LTO transmittal.</p>
                 </div>
             @endunless
         @else
         @if($dealerReceiptLocked)
             <div class="dealer-receipt-content" inert>
         @endif
-        <div class="dealer-receipt-documents-heading" data-dealer-receipt-heading>
-            <div>
-                @php
-                    $stageHeading = match ($transmittalStage ?? '') {
-                        'or_cr' => $receiptForm?->includesDocument('physical_plate')
-                            ? 'OR/CR & Physical Plate Receiving'
-                            : ($receiptForm?->includesDocumentFor('original_cr', $record) ? 'OR/CR & Original CR Receiving' : 'OR/CR Receiving'),
-                        'plate' => $receiptForm?->includesDocument('or')
-                            ? 'OR/CR & Physical Plate Receiving'
-                            : ($receiptForm?->includesDocumentFor('original_cr', $record) ? 'Original CR & Physical Plate Receiving' : 'Physical Plate Receiving'),
-                        'original_cr' => 'Original CR Receiving',
-                        default => 'Receipt Documents & Physical Receiving',
-                    };
-                @endphp
-                <h3 class="vehicle-section-title" id="dealer-receipt-documents-title">{{ $stageHeading }}</h3>
+        <div class="dealer-receipt-documents-heading" data-dealer-receipt-heading style="display:flex;align-items:center;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                <h3 class="vehicle-section-title" id="dealer-receipt-documents-title" style="margin:0;">Transmittals</h3>
                 <button type="button" class="dealer-cr-acknowledged-badge" data-cr-acknowledged-badge
                     aria-label="View who acknowledged the Certificate of Registration reminder" aria-haspopup="dialog"
                     @if(!$crAcknowledgment) hidden @endif>Acknowledged</button>
             </div>
-            @if($dealerReceiptSaved)
-                <div class="dealer-saved-badge-wrap">
-                    <span class="badge {{ $record->dealerReceiptComplete() ? 'badge-completed' : 'badge-warning' }}">
-                        {{ $receiptStage === 'or_cr' ? ($receiptForm?->includesDocument('physical_plate') ? 'OR/CR & Physical Plate Receiving Saved' : 'OR/CR Receiving Saved') : ($record->dealerReceiptComplete() ? ($record->dealer_received_cr_at ? 'All Received · COMPLETED' : 'Receiving Complete · COMPLETED') : 'Receiving Saved (Incomplete)') }}
-                    </span>
-                </div>
-            @endif
+            <div class="dealer-receipt-print-btn-wrap" style="display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-left:auto;">
+                @unless($isParallelMultiStage || $hasSignedReceipt)
+                    @if($canPreviewCustomerReceipt && $isVehicleReceiptEligible)
+                        @include('lto._receipt-button', ['receiptRecord' => $record, 'receiptIconOnly' => false, 'receiptDraftForm' => $isCustomerReceivingOperator && $dealerReceiptConfirmation ? 'dealer-receiving-form-'.$record->id : null])
+                    @else
+                        <button type="button" class="btn btn-primary btn-sm" disabled title="Receipt printing is available after the signed LTO transmittal is uploaded and registration is complete.">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6zM18 12h.01"/></svg>
+                            <span>Print receipt</span>
+                        </button>
+                    @endif
+                @endunless
+                @foreach($dealerPrintableTransmittals as $printableEntry)
+                    <button type="button"
+                            class="btn btn-primary btn-sm"
+                            data-transmittal-document-open="{{ $printableEntry['modalId'] }}"
+                            aria-haspopup="dialog"
+                            aria-controls="{{ $printableEntry['modalId'] }}"
+                            aria-expanded="{{ !empty($printableEntry['isPrintOpen']) ? 'true' : 'false' }}">
+                        {{ $printableEntry['buttonLabel'] }}
+                    </button>
+                @endforeach
+                @foreach($dealerUploadedSignedReceipts as $uploadedReceiptDoc)
+                    @php
+                        $receiptBtnLabel = match (true) {
+                            str_contains((string) $uploadedReceiptDoc->document_type, 'plate') => 'Transmittal to Customer (Plate)',
+                            str_contains((string) $uploadedReceiptDoc->document_type, 'original_cr') => 'Transmittal to Customer (Original CR)',
+                            $isParallelMultiStage => 'Transmittal to Customer (OR/CR)',
+                            default => 'Transmittal to Customer',
+                        };
+                        $uploadedReceiptStage = match ((string) $uploadedReceiptDoc->document_type) {
+                            \App\Models\DealerReceiptDocument::PLATE_SIGNED_RECEIPT => 'plate',
+                            \App\Models\DealerReceiptDocument::ORIGINAL_CR_SIGNED_RECEIPT => 'original_cr',
+                            default => in_array('or_cr', $receivingColumnStages, true)
+                                ? 'or_cr'
+                                : (in_array('combined', $receivingColumnStages, true) ? 'combined' : (in_array($receiptStage, ['or_cr', 'combined'], true) ? $receiptStage : 'or_cr')),
+                        };
+                        $uploadedReceiptUndoFormId = $isItAdminViewer
+                            ? ($adminDealerReceiptHasSaved
+                                ? 'admin-dealer-receipt-modal-undo-confirmation-'.$record->id
+                                : 'admin-dealer-receipt-modal-undo-doc-'.$uploadedReceiptDoc->id)
+                            : 'dealer-receipt-undo-form-'.$record->id.'-'.$uploadedReceiptStage;
+                    @endphp
+                    <a href="{{ route('lto.receipt-documents.preview', [$record, $uploadedReceiptDoc]) }}"
+                       class="btn btn-primary btn-sm dealer-receipt-doc-preview-trigger"
+                       data-preview-url="{{ route('lto.receipt-documents.preview', [$record, $uploadedReceiptDoc]) }}"
+                       data-download-url="{{ route('lto.receipt-documents.download', [$record, $uploadedReceiptDoc]) }}"
+                       data-doc-title="{{ $receiptBtnLabel }}"
+                       data-filename="{{ $uploadedReceiptDoc->original_name }}"
+                       data-mime="{{ $uploadedReceiptDoc->mime_type }}"
+                       data-doc-vehicle="CS #{{ $record->cs_no }}"
+                       data-audit="{{ $uploadedReceiptDoc->updated_at->copy()->timezone('Asia/Manila')->format('M d, Y, g:i A') }}"
+                       data-undo-form="{{ $uploadedReceiptUndoFormId }}"
+                       data-loading-skip
+                       aria-haspopup="dialog"
+                       aria-controls="dealer-receipt-document-viewer-modal">
+                        {{ $receiptBtnLabel }}
+                    </a>
+                    @if($isItAdminViewer)
+                        <form id="admin-dealer-receipt-modal-undo-doc-{{ $uploadedReceiptDoc->id }}" method="POST" action="{{ route('lto.admin.undo-dealer-receipt-document', [$record, $uploadedReceiptDoc]) }}"
+                              data-confirm="Undo uploaded {{ $receiptBtnLabel }} ({{ $uploadedReceiptDoc->original_name }}) for CS #{{ $record->cs_no }}?"
+                              data-confirm-title="Undo Uploaded {{ $receiptBtnLabel }}?"
+                              data-confirm-accept="Undo upload"
+                              data-confirm-tone="warning"
+                              data-confirm-password
+                              hidden>
+                            @csrf
+                        </form>
+                    @endif
+                @endforeach
+                @if($isItAdminViewer && $adminDealerReceiptHasSaved)
+                    <form id="admin-dealer-receipt-modal-undo-confirmation-{{ $record->id }}" method="POST" action="{{ route('lto.admin.undo-dealer-receipt', $record) }}"
+                          data-confirm="Undo saved Dealer Receipt confirmation for CS #{{ $record->cs_no }}? This unlocks undoing uploaded receipt documents and signed transmittals step by step."
+                          data-confirm-title="Undo Dealer Receipt Confirmation?"
+                          data-confirm-accept="Undo confirmation"
+                          data-confirm-tone="warning"
+                          data-confirm-password
+                          hidden>
+                        @csrf
+                    </form>
+                @endif
+            </div>
         </div>
 
         @if($errors->dealerReceiptDocuments->any())
@@ -171,349 +487,67 @@
             </div>
         @endif
 
-        {{-- STEP 1: Physical Checklist (OR, CR & Physical Plate) --}}
-        @if($dealerReceiptConfirmation)
-            <div @class(['dealer-step-card dealer-step-1-card', 'is-locked is-undone-locked' => $checklistLocked, 'is-unlocked' => !$checklistLocked && !$stageChecklistReadOnly, 'is-readonly' => $stageChecklistReadOnly]) data-dealer-step="1">
-                <div class="dealer-step-header">
-                    <div class="dealer-step-badge-title">
-                        <span class="dealer-step-num">Step 1</span>
-                        <div>
-                            <h4 class="dealer-step-title">OR / CR / Physical Plate Checklist</h4>
-                        </div>
-                    </div>
-                    <div class="dealer-step-status-indicator" data-step-1-indicator>
-                        @if($checklistLocked)
-                            <span class="dealer-status-pill is-pending" data-step-1-pill>
-                                Locked · Awaiting Transmittal
-                            </span>
-                        @elseif($stageChecklistReadOnly)
-                            <span class="dealer-status-pill {{ $dealerReceiptSaved ? 'is-complete' : 'is-pending' }}" data-step-1-pill>
-                                {{ $dealerReceiptSaved ? 'Receipt saved' : 'Items on signed transmittal' }}
-                            </span>
-                        @else
-                            <span class="dealer-status-pill {{ $step1Complete ? 'is-complete' : 'is-pending' }}" data-step-1-pill>
-                                {{ $step1Complete ? '✓ Step 1 Complete' : 'Step 1 Incomplete' }}
-                            </span>
-                        @endif
-                    </div>
-                </div>
-
-                @if($dealerStep1Locked)
-                    <div class="dealer-lock-message" style="margin-bottom: 16px;">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                        <div>
-                            <strong>Step 1 Locked (Awaiting Transmittal or Registration Incomplete)</strong>
-                            <p>LTO must upload the signed transmittal and complete this vehicle's transmittal before you can print receipts, upload documents or confirm customer receiving.</p>
-                        </div>
-                    </div>
-                @endif
-
-                @include('components.dealer-receipt-checklist', [
-                    'confirmation' => $dealerReceiptConfirmation,
-                    'dealerReceiptLocked' => $dealerReceiptLocked,
-                    'dealerStep1Locked' => $dealerStep1Locked,
-                ])
-            </div>
+        @if($isParallelMultiStage && $visibleReceivingColumnsCount > 1)
+            @include('lto._dealer-combined-recipient-card')
         @endif
-
-        {{-- STEP 2: Documents to be received by: --}}
-        <div class="dealer-step-card dealer-step-2-card {{ $dealerStep1Locked ? 'is-locked is-undone-locked' : '' }}" data-dealer-step="2">
-            <div class="dealer-step-header">
-                <div class="dealer-step-badge-title">
-                    <span class="dealer-step-num">Step 2</span>
-                    <div>
-                        <h4 class="dealer-step-title">Documents to be received by:</h4>
-                    </div>
+        <div @class(['dealer-receiving-columns-grid' => $isParallelMultiStage && $visibleReceivingColumnsCount > 1, 'is-combined-recipient' => $defaultCombineRecipient]) data-dealer-columns-container @if($isParallelMultiStage && $visibleReceivingColumnsCount > 1) data-default-combined-recipient="{{ $defaultCombineRecipient ? 'true' : 'false' }}" @endif @if($allDealerStagesSaved) hidden style="display:none;" @endif>
+            @foreach($receivingColumns as $columnIndex => $column)
+                @include('lto._dealer-receipt-stage-column', ['column' => $column, 'columnIndex' => $columnIndex])
+            @endforeach
+        </div>
+        <div id="dealer-receipt-pending-uploads-bar" class="gls-save-all-floating no-print" data-dealer-receipt-pending-bar role="region" aria-label="Selected receiving documents">
+            <div class="gls-save-all-floating-header">
+                <div class="gls-save-all-floating-summary">
+                    <span class="gls-save-all-floating-badge" aria-hidden="true">✓</span>
+                    <strong class="gls-save-all-floating-title" data-dealer-receipt-pending-title>Documents selected for upload (<span data-dealer-receipt-pending-count>0</span>)</strong>
                 </div>
-                <div class="dealer-step-status-indicator" data-step-2-indicator>
-                    @if($dealerStep1Locked)
-                        <span class="dealer-status-pill is-pending" data-step-2-pill>
-                            Locked · Awaiting Transmittal
-                        </span>
-                    @else
-                        <span class="dealer-status-pill {{ $step2Complete ? 'is-complete' : 'is-pending' }}" data-step-2-pill>
-                            {{ $step2Complete ? '✓ Step 2 Complete' : 'Step 2 Incomplete' }}
-                        </span>
-                    @endif
-                </div>
+                <button type="button" class="gls-save-all-floating-minimize" data-floating-save-all-minimize aria-expanded="true" aria-label="Minimize Save all panel" title="Minimize Save all panel">−</button>
             </div>
-
-            {{-- Recipient Choice: Customer vs Representative --}}
-            <div class="dealer-recipient-selection-block">
-                <label class="dealer-recipient-selection-label">
-                    <span>Documents to be received by:</span>
-                </label>
-                <div class="dealer-recipient-choices" role="radiogroup" aria-label="Documents to be received by">
-                    <label class="dealer-recipient-choice-btn {{ ($receivedBy === 'customer') ? 'is-selected' : '' }}" data-recipient-label="customer">
-                        <input type="radio" name="dealer_received_by_toggle" value="customer" @checked(($receivedBy === 'customer')) @disabled($dealerReceiptSaved || !$canAccessStep1 || !auth()->user()->isDealers())>
-                        <span class="dealer-choice-details">
-                            <span class="dealer-choice-title">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                                Customer
-                            </span>
-                        </span>
-                    </label>
-
-                    <label class="dealer-recipient-choice-btn {{ ($receivedBy === 'representative') ? 'is-selected' : '' }}" data-recipient-label="representative">
-                        <input type="radio" name="dealer_received_by_toggle" value="representative" @checked(($receivedBy === 'representative')) @disabled($dealerReceiptSaved || !$canAccessStep1 || !auth()->user()->isDealers())>
-                        <span class="dealer-choice-details">
-                            <span class="dealer-choice-title">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                                Representative
-                            </span>
-                        </span>
-                    </label>
-                </div>
-            </div>
-
-            {{-- Authorization Letter Upload Card (Only needed if Representative) --}}
-            @php
-                $isAuthLetterHidden = ($receivedBy === 'customer');
-            @endphp
-            <div class="dealer-receipt-document-grid">
-                <div class="dealer-receipt-document {{ $isAuthLetterHidden ? 'is-hidden-by-recipient' : '' }}"
-                     data-dealer-receipt-document
-                     data-document-type="{{ \App\Models\DealerReceiptDocument::AUTHORIZATION_LETTER }}"
-                     data-saved="{{ $authLetterDoc ? 'true' : 'false' }}"
-                     data-receiving-locked="{{ $dealerReceiptSaved ? 'true' : 'false' }}"
-                     @if($isAuthLetterHidden) style="display: none;" @endif>
-                    <div class="dealer-doc-header">
-                        <h4>Authorization letter</h4>
-                        <span class="dealer-receipt-required-badge {{ $authLetterDoc ? 'is-uploaded' : '' }}" data-auth-badge>{{ $authLetterDoc ? 'Uploaded' : 'Required for Representative' }}</span>
-                    </div>
-                    @if($authLetterDoc)
-                        <p class="dealer-receipt-document-saved">
-                            @if(auth()->user()->isDealerPortalViewer())
-                                <a href="{{ route('lto.receipt-documents.preview', [$record, $authLetterDoc]) }}" class="dealer-receipt-doc-preview-trigger"
-                                   data-preview-url="{{ route('lto.receipt-documents.preview', [$record, $authLetterDoc]) }}"
-                                   data-download-url="{{ route('lto.receipt-documents.download', [$record, $authLetterDoc]) }}"
-                                   data-doc-title="Authorization letter" data-filename="{{ $authLetterDoc->original_name }}"
-                                   data-doc-vehicle="CS #{{ $record->cs_no }}"
-                                   data-audit="Uploaded {{ $authLetterDoc->updated_at->copy()->timezone('Asia/Manila')->format('M d, Y g:i A') }}"
-                                   data-loading-skip aria-haspopup="dialog" aria-controls="dealer-receipt-document-viewer-modal">{{ $authLetterDoc->original_name }}</a>
-                            @else
-                                <a href="{{ route('lto.receipt-documents.download', [$record, $authLetterDoc]) }}" data-loading-skip>{{ $authLetterDoc->original_name }}</a>
-                            @endif
-                            <span>Uploaded {{ $authLetterDoc->updated_at->copy()->timezone('Asia/Manila')->format('M d, Y g:i A') }}</span>
-                        </p>
-                    @else
-                        <p class="dealer-receipt-document-empty">No document uploaded.</p>
-                    @endif
-
-                    @if(!$canAccessStep1)
-                        @if($authLetterDoc)
-                            <p class="dealer-receipt-document-locked">{{ auth()->user()->isCentralAdmin() ? 'Uploaded by the dealer; Central Admin access is view-only.' : '' }}</p>
-                        @else
-                            <p class="dealer-receipt-document-empty">{{ auth()->user()->isCentralAdmin() ? 'The dealer has not uploaded this document.' : 'Uploads are locked until LTO uploads the signed transmittal and registration is complete.' }}</p>
-                        @endif
-                    @elseif($canUploadDealerReceiptDocuments)
-                        <form method="POST" action="{{ route('lto.receipt-documents.upload', $record) }}" enctype="multipart/form-data" data-dealer-receipt-upload>
-                            @csrf
-                            <input type="hidden" name="transmittal_stage" value="{{ $receiptStage }}">
-                            @if(!empty($navFrom))
-                                <input type="hidden" name="from" value="{{ $navFrom }}">
-                            @endif
-                            @if(request()->boolean('modal'))
-                                <input type="hidden" name="modal" value="1">
-                            @endif
-                            <input type="hidden" name="document_type" value="{{ \App\Models\DealerReceiptDocument::AUTHORIZATION_LETTER }}">
-                            <input type="hidden" name="dealer_received_by" value="{{ $receivedBy }}" data-form-received-by>
-                            <fieldset class="dealer-receipt-upload-fields" @disabled($dealerReceiptSaved || !$canAccessStep1)>
-                                <legend class="dealer-receipt-sr-only">Upload Authorization letter</legend>
-                                <label for="dealer-receipt-authorization_letter" class="dealer-receipt-drop-zone {{ $authLetterDoc ? 'has-document' : '' }}" data-dealer-receipt-drop-zone>
-                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
-                                    <strong data-dealer-receipt-file-name>{{ $authLetterDoc ? 'Document uploaded' : 'Drag and drop a document' }}</strong>
-                                    <span data-dealer-receipt-file-hint>{{ $authLetterDoc ? 'Upload locked' : 'or choose a file' }}</span>
-                                    <span class="dealer-receipt-drop-meta" id="dealer-receipt-help-authorization_letter">PDF, JPG or PNG · Up to 10 MB</span>
-                                    <input type="file" name="document" id="dealer-receipt-authorization_letter" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" aria-label="Choose authorization letter" aria-describedby="dealer-receipt-help-authorization_letter" required @disabled($dealerReceiptSaved || !$canAccessStep1)>
-                                </label>
-                            </fieldset>
-                            <div class="dealer-receipt-upload-actions">
-                                <button type="submit" class="btn {{ $authLetterDoc ? 'btn-secondary' : 'btn-primary' }} btn-sm" data-dealer-receipt-upload-button @disabled($dealerReceiptSaved || !$canAccessStep1 || $authLetterDoc)>{{ $authLetterDoc ? 'Uploaded' : 'Upload document' }}</button>
-                                @if($authLetterDoc)
-                                    <button type="submit" form="undo-dealer-receipt-document-{{ $authLetterDoc->id }}" class="btn btn-secondary btn-sm" aria-label="Undo upload of Authorization letter" @disabled($dealerReceiptSaved || !$canAccessStep1)>Undo</button>
-                                @else
-                                    <button type="button" class="btn btn-secondary btn-sm" data-dealer-receipt-clear aria-label="Undo selected authorization letter" hidden>Undo</button>
-                                @endif
-                            </div>
-                            <p class="dealer-receipt-drop-error" data-dealer-receipt-error role="alert" hidden></p>
-                        </form>
-                        @if($authLetterDoc)
-                            <form id="undo-dealer-receipt-document-{{ $authLetterDoc->id }}" method="POST" action="{{ route('lto.receipt-documents.undo', [$record, $authLetterDoc]) }}" data-snap-on-submit='[data-dealer-step="2"]' hidden>
-                                @csrf
-                            <input type="hidden" name="transmittal_stage" value="{{ $receiptStage }}">
-                            @if(!empty($navFrom))
-                                <input type="hidden" name="from" value="{{ $navFrom }}">
-                            @endif
-                            @if(request()->boolean('modal'))
-                                <input type="hidden" name="modal" value="1">
-                            @endif
-                            </form>
-                        @endif
-                    @elseif(auth()->user()->can('upload-dealer-receipt-documents'))
-                        <p class="dealer-receipt-document-empty">Uploads are available after LTO uploads the signed transmittal for this vehicle.</p>
-                    @endif
-                </div>
+            <div class="gls-save-all-floating-actions">
+                <button type="button" class="btn btn-primary btn-sm" style="font-weight:700;" data-dealer-receipt-upload-all-btn disabled>
+                    Save all (<span data-dealer-receipt-pending-count>0</span>)
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" style="background:#fff; color:#dc2626; border-color:#fca5a5;" data-dealer-receipt-clear-all-btn>
+                    Clear all staged
+                </button>
             </div>
         </div>
-
-        {{-- STEP 3: Signed printed receipt --}}
-        <div class="dealer-step-card dealer-step-3-card {{ $dealerStep1Locked ? 'is-locked is-undone-locked' : '' }}" data-dealer-step="3">
-            <div class="dealer-step-header">
-                <div class="dealer-step-badge-title">
-                    <span class="dealer-step-num">Step 3</span>
-                    <div>
-                        <h4 class="dealer-step-title">Signed printed receipt</h4>
+        @if($canShowSaveAll)
+            <div class="dealer-receipt-save-all-bar gls-save-all-floating is-visible no-print" data-dealer-receipt-save-all-bar role="region" aria-label="Save all received items">
+                <div class="gls-save-all-floating-header">
+                    <div class="gls-save-all-floating-summary">
+                        <span class="gls-save-all-floating-badge" aria-hidden="true">✓</span>
+                        <strong class="gls-save-all-floating-title">All transmittals ready to save ({{ $visibleReceivingColumnsCount }})</strong>
                     </div>
+                    <button type="button" class="gls-save-all-floating-minimize" data-floating-save-all-minimize aria-expanded="true" aria-label="Minimize Save all panel" title="Minimize Save all panel">−</button>
                 </div>
-                <div class="dealer-step-status-indicator" data-step-3-indicator>
-                    @if($dealerStep1Locked)
-                        <span class="dealer-status-pill is-pending" data-step-3-pill>
-                            Locked · Awaiting Transmittal
-                        </span>
-                    @else
-                        <span class="dealer-status-pill {{ $step3Complete ? 'is-complete' : 'is-pending' }}" data-step-3-pill>
-                            {{ $step3Complete ? '✓ Step 3 Complete' : 'Step 3 Incomplete' }}
-                        </span>
-                    @endif
-                </div>
-            </div>
-
-            @if($stageChecklistReadOnly && $dealerReceiptConfirmation)
-                <label class="dealer-receipt-remarks" for="dealer-receipt-remarks-{{ $record->id }}">
-                    <span>Remarks</span>
-                    <textarea class="form-control" id="dealer-receipt-remarks-{{ $record->id }}" name="receipt_remarks"
-                        form="dealer-receiving-form-{{ $record->id }}" rows="1"
-                        @disabled($checklistLocked || $dealerReceiptSaved)>{{ !$checklistLocked && !$dealerReceiptSaved ? old('receipt_remarks', $receiptStageState['remarks'] ?? '') : ($receiptStageState['remarks'] ?? '') }}</textarea>
-                </label>
-            @endif
-
-            {{-- Print Receipt Button inside Step 3 --}}
-            <div class="dealer-receipt-print-section">
-                <div class="dealer-receipt-print-info">
-                    <strong>Registration Receipt</strong>
-                </div>
-                <div class="dealer-receipt-print-btn-wrap">
-                    @if(auth()->user()?->isDealerPortalViewer() && app(\App\Services\VehicleReceipt::class)->eligible($record))
-                        @include('lto._receipt-button', ['receiptRecord' => $record, 'receiptIconOnly' => false, 'receiptDraftForm' => auth()->user()->isDealers() && $dealerReceiptConfirmation ? 'dealer-receiving-form-'.$record->id : null])
-                    @else
-                        <button type="button" class="btn btn-primary" disabled title="Receipt printing is available after the signed LTO transmittal is uploaded and registration is complete.">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6zM18 12h.01"/></svg>
-                            <span>Print receipt</span>
+                <div class="gls-save-all-floating-actions">
+                    <form id="dealer-receiving-save-all-form-{{ $record->id }}"
+                          method="POST"
+                          action="{{ route('lto.receipt-confirmation.update', $record) }}"
+                          data-dealer-receipt-save-all-form
+                          data-cs-no="{{ $record->cs_no }}"
+                          data-confirm="Confirm receipt of all transmitted items for CS #{{ $record->cs_no }}? Use Undo to edit any confirmation after saving."
+                          data-confirm-title="Save all received items?"
+                          data-confirm-accept="Save All"
+                          data-confirm-cancel="Keep editing"
+                          data-confirm-tone="warning">
+                        @csrf
+                        @method('PATCH')
+                        <input type="hidden" name="save_all" value="1">
+                        @if(!empty($navFrom))
+                            <input type="hidden" name="from" value="{{ $navFrom }}">
+                        @endif
+                        @if(request()->boolean('modal'))
+                            <input type="hidden" name="modal" value="1">
+                        @endif
+                        <div data-save-all-stage-inputs></div>
+                        <button type="submit" class="btn btn-primary btn-sm" style="font-weight:700;" data-dealer-receipt-save-all-button>
+                            Save All
                         </button>
-                    @endif
+                    </form>
                 </div>
             </div>
-
-            {{-- Upload card for Signed printed receipt --}}
-            <div class="dealer-receipt-document-grid">
-                <div class="dealer-receipt-document"
-                     data-dealer-receipt-document
-                     data-document-type="{{ \App\Models\DealerReceiptDocument::SIGNED_RECEIPT }}"
-                     data-saved="{{ $signedReceiptDoc ? 'true' : 'false' }}"
-                     data-receiving-locked="{{ $dealerReceiptSaved ? 'true' : 'false' }}">
-                    <div class="dealer-doc-header">
-                        <h4>Signed printed receipt</h4>
-                        <span class="dealer-receipt-required-badge {{ $signedReceiptDoc ? 'is-uploaded' : '' }}">{{ $signedReceiptDoc ? 'Uploaded' : 'Required' }}</span>
-                    </div>
-                    @if($signedReceiptDoc)
-                        <p class="dealer-receipt-document-saved">
-                            @if(auth()->user()->isDealerPortalViewer())
-                                <a href="{{ route('lto.receipt-documents.preview', [$record, $signedReceiptDoc]) }}" class="dealer-receipt-doc-preview-trigger"
-                                   data-preview-url="{{ route('lto.receipt-documents.preview', [$record, $signedReceiptDoc]) }}"
-                                   data-download-url="{{ route('lto.receipt-documents.download', [$record, $signedReceiptDoc]) }}"
-                                   data-doc-title="Signed printed receipt" data-filename="{{ $signedReceiptDoc->original_name }}"
-                                   data-doc-vehicle="CS #{{ $record->cs_no }}"
-                                   data-audit="Uploaded {{ $signedReceiptDoc->updated_at->copy()->timezone('Asia/Manila')->format('M d, Y g:i A') }}"
-                                   data-loading-skip aria-haspopup="dialog" aria-controls="dealer-receipt-document-viewer-modal">{{ $signedReceiptDoc->original_name }}</a>
-                            @else
-                                <a href="{{ route('lto.receipt-documents.download', [$record, $signedReceiptDoc]) }}" data-loading-skip>{{ $signedReceiptDoc->original_name }}</a>
-                            @endif
-                            <span>Uploaded {{ $signedReceiptDoc->updated_at->copy()->timezone('Asia/Manila')->format('M d, Y g:i A') }}</span>
-                        </p>
-                    @else
-                        <p class="dealer-receipt-document-empty">No document uploaded.</p>
-                    @endif
-
-                    @if(!$canAccessStep1)
-                        @if($signedReceiptDoc)
-                            <p class="dealer-receipt-document-locked">{{ auth()->user()->isCentralAdmin() ? 'Uploaded by the dealer; Central Admin access is view-only.' : '' }}</p>
-                        @else
-                            <p class="dealer-receipt-document-empty">{{ auth()->user()->isCentralAdmin() ? 'The dealer has not uploaded this document.' : 'Uploads are locked until LTO uploads the signed transmittal and registration is complete.' }}</p>
-                        @endif
-                    @elseif($canUploadDealerReceiptDocuments)
-                        <form method="POST" action="{{ route('lto.receipt-documents.upload', $record) }}" enctype="multipart/form-data" data-dealer-receipt-upload data-dealer-receipt-auto-upload>
-                            @csrf
-                            <input type="hidden" name="transmittal_stage" value="{{ $receiptStage }}">
-                            @if(!empty($navFrom))
-                                <input type="hidden" name="from" value="{{ $navFrom }}">
-                            @endif
-                            @if(request()->boolean('modal'))
-                                <input type="hidden" name="modal" value="1">
-                            @endif
-                            <input type="hidden" name="document_type" value="{{ \App\Models\DealerReceiptDocument::SIGNED_RECEIPT }}">
-                            <input type="hidden" name="dealer_received_by" value="{{ $receivedBy }}" data-form-received-by>
-                            <fieldset class="dealer-receipt-upload-fields" @disabled($dealerReceiptSaved || !$canAccessStep1)>
-                                <legend class="dealer-receipt-sr-only">Upload Signed printed receipt</legend>
-                                <label for="dealer-receipt-signed_receipt" class="dealer-receipt-drop-zone {{ $signedReceiptDoc ? 'has-document' : '' }}" data-dealer-receipt-drop-zone>
-                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
-                                    <strong data-dealer-receipt-file-name>{{ $signedReceiptDoc ? 'Document uploaded' : 'Drag and drop a document' }}</strong>
-                                    <span data-dealer-receipt-file-hint>{{ $signedReceiptDoc ? 'Upload locked' : 'or choose a file to upload' }}</span>
-                                    <span class="dealer-receipt-drop-meta" id="dealer-receipt-help-signed_receipt">PDF, JPG or PNG · Up to 10 MB</span>
-                                    <input type="file" name="document" id="dealer-receipt-signed_receipt" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" aria-label="Choose signed printed receipt" aria-describedby="dealer-receipt-help-signed_receipt" required @disabled($dealerReceiptSaved || !$canAccessStep1 || $signedReceiptDoc)>
-                                </label>
-                            </fieldset>
-                            @if($signedReceiptDoc)
-                                <div class="dealer-receipt-upload-actions">
-                                    <button type="submit" form="undo-dealer-receipt-document-{{ $signedReceiptDoc->id }}" class="btn btn-secondary btn-sm" aria-label="Undo upload of Signed printed receipt" @disabled($dealerReceiptSaved || !$canAccessStep1)>Undo</button>
-                                </div>
-                            @else
-                                <noscript><button type="submit" class="btn btn-primary btn-sm" @disabled($dealerReceiptSaved || !$canAccessStep1)>Upload document</button></noscript>
-                            @endif
-                            <p class="dealer-receipt-drop-error" data-dealer-receipt-error role="alert" hidden></p>
-                        </form>
-                        @if($signedReceiptDoc)
-                            <form id="undo-dealer-receipt-document-{{ $signedReceiptDoc->id }}" method="POST" action="{{ route('lto.receipt-documents.undo', [$record, $signedReceiptDoc]) }}" data-snap-on-submit='[data-dealer-step="3"]' hidden>
-                                @csrf
-                            <input type="hidden" name="transmittal_stage" value="{{ $receiptStage }}">
-                            @if(!empty($navFrom))
-                                <input type="hidden" name="from" value="{{ $navFrom }}">
-                            @endif
-                            @if(request()->boolean('modal'))
-                                <input type="hidden" name="modal" value="1">
-                            @endif
-                            </form>
-                        @endif
-                    @elseif(auth()->user()->can('upload-dealer-receipt-documents'))
-                        <p class="dealer-receipt-document-empty">Uploads are available after LTO uploads the signed transmittal for this vehicle.</p>
-                    @endif
-                </div>
-            </div>
-        </div>
-
-        {{-- Actions: Undo & Save Received Items --}}
-        @if(auth()->user()->isDealers())
-        <div class="dealer-receipt-documents-actions" data-dealer-receipt-actions>
-            @if($dealerReceiptSaved && !$receiptUndoLocked)
-                <form method="POST" action="{{ route('lto.receipt-confirmation.undo', $record) }}" class="dealer-receipt-undo" data-dealer-receipt-undo data-snap-on-submit="#dealer-receipt-documents" data-confirm-password data-confirm="Undo saved receiving confirmation for CS #{{ $record->cs_no }}? This will unlock the checklist and documents for editing." data-confirm-title="Undo saved received items?" data-confirm-accept="Undo receiving" data-confirm-tone="warning">
-                    @csrf
-                            <input type="hidden" name="transmittal_stage" value="{{ $receiptStage }}">
-                            @if(!empty($navFrom))
-                                <input type="hidden" name="from" value="{{ $navFrom }}">
-                            @endif
-                            @if(request()->boolean('modal'))
-                                <input type="hidden" name="modal" value="1">
-                            @endif
-                    <button type="submit" class="btn btn-secondary btn-sm">Undo</button>
-                </form>
-            @endif
-            <button type="submit" form="dealer-receiving-form-{{ $record->id }}" class="btn btn-primary btn-sm {{ $dealerStep1Locked ? 'is-step-1-locked' : '' }} {{ $dealerReceiptSaved && !$plateFollowUpUnlocked ? 'is-receipt-saved' : '' }}" data-dealer-receipt-save-button @disabled(($dealerReceiptSaved && !$plateFollowUpUnlocked) || $dealerStep1Locked || !$canConfirmReceipt)>
-                @if($dealerStep1Locked)
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/></svg>
-                @endif
-                {{ $plateFollowUpUnlocked ? 'Save Physical Plate Receipt' : 'Save Received Items' }}
-            </button>
-        </div>
         @endif
         @if($dealerReceiptLocked)
             </div>
@@ -524,7 +558,7 @@
                 <div class="dealer-receipt-lock-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/><path d="M12 14v3"/></svg>
                 </div>
-                <p id="dealer-receipt-lock-description">{{ $record->usesDocumentScopedTransmittal() ? ($selectedDealerStep['blocker'] ?? 'This transmittal step is locked. LTO must upload the signed transmittal file first.') : ($isPlateReceiptStage ? 'Physical Plate receiving is locked. Complete OR/CR receiving and upload the signed Physical Plate transmittal first.' : 'Physical checklist is locked. Complete the LTO registration before confirming receipt.') }}</p>
+                <p id="dealer-receipt-lock-description">{{ $record->usesDocumentScopedTransmittal() ? ($selectedDealerStep['blocker'] ?? 'Awaiting signed LTO transmittal.') : ($isPlateReceiptStage ? 'Awaiting signed Physical Plate transmittal.' : 'Awaiting completed LTO registration.') }}</p>
             </div>
         @endif
     </section>
@@ -541,14 +575,14 @@
                 <button type="button" class="gls-system-dialog-close" data-dealer-notice-close aria-label="Close dialog">&times;</button>
             </header>
             <div class="gls-system-dialog-body">
-                <p id="dealer-notice-message" data-dealer-notice-message>Complete registration and upload the signed LTO transmittal before confirming customer receiving.</p>
+                <p id="dealer-notice-message" data-dealer-notice-message>Awaiting signed LTO transmittal.</p>
             </div>
             <footer class="gls-system-dialog-actions">
                 <button type="button" class="gls-system-dialog-button gls-system-dialog-primary" data-dealer-notice-close>OK</button>
             </footer>
         </div>
     </dialog>
-    @if(auth()->user()->isDealerPortalViewer())
+    @if($canPreviewCustomerReceipt)
         <x-document-viewer context="dealer-receipt" />
     @endif
 @endif

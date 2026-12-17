@@ -8,7 +8,7 @@
                     @foreach($archivedRegistrationDocuments as $audit)
                         @php($archivedFile = $audit->previous_state['document'] ?? [])
                         <li>
-                            <a href="{{ route('rfp.admin-undo-archive.download', [$rfp, $audit->id]) }}">{{ $archivedFile['original_name'] ?? 'Registration document' }}</a>
+                            <a href="{{ route('rfp.admin-undo-archive.download', [$rfp, $audit->id]) }}" data-loading-skip>{{ $archivedFile['original_name'] ?? 'Registration document' }}</a>
                             — {{ ($archivedFile['document_type'] ?? '') === 'official_receipt' ? 'Official Receipt' : 'Certificate of Registration' }},
                             undone by {{ $audit->actor_name ?: 'IT Admin' }} on {{ \Illuminate\Support\Carbon::parse($audit->created_at)->timezone('Asia/Manila')->format('M d, Y, g:i A') }}
                         </li>

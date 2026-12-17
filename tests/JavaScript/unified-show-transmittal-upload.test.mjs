@@ -215,3 +215,307 @@ test('unified show page isolates imported registration upload JS and RFP minimiz
     assert.equal(toggleAllBtn.getAttribute('aria-expanded'), 'false');
     assert.equal(document.getElementById('tx-vehicle-card').classList.contains('is-minimized'), false);
 });
+
+test('transmittal Save all bar stays hidden when only a single upload form exists', async () => {
+    const html = `<!doctype html>
+    <html>
+    <body>
+        <section id="section-transmittal">
+            <section id="signedTransmittal">
+                <div id="transmittal-pending-uploads-bar" class="rfp-pending-bar" data-transmittal-pending-bar>
+                    <strong data-transmittal-pending-title>Documents selected for upload (<span data-transmittal-pending-count>0</span>)</strong>
+                    <button type="button" id="transmittal-banner-save-all-btn" data-transmittal-save-all-btn disabled>Save all (<span data-transmittal-pending-count>0</span>)</button>
+                    <button type="button" id="transmittal-clear-all-drafts-btn" data-transmittal-clear-all-btn>Clear all staged</button>
+                </div>
+                <div class="rfp-registration-vehicle">
+                    <div class="rfp-registration-files rfp-registration-files--single">
+                        <section class="transmittal-step-container rfp-registration-file" data-transmittal-document-step="dealer">
+                            <form action="/customer-transmittals/8/signed-scan" method="POST" enctype="multipart/form-data" class="transmittal-signed-upload-form">
+                                <input type="hidden" name="_token" value="csrf-1">
+                                <input type="file" name="document" id="signedTransmittalFile" class="form-control transmittal-file-input" required>
+                                <p class="rfp-registration-drop-hint" data-transmittal-upload-status></p>
+                                <button type="submit">Upload Signed Transmittal</button>
+                            </form>
+                        </section>
+                    </div>
+                </div>
+            </section>
+        </section>
+    </body>
+    </html>`;
+
+    const { document } = parseHTML(html);
+    const window = {
+        document,
+        addEventListener() {},
+        location: { href: 'http://127.0.0.1:8006/lto/9?section=transmittal&transmittal_id=8#section-transmittal', reload() {} },
+        GLSViewSnap: { snap() {}, remember() {} },
+    };
+
+    const context = vm.createContext({
+        window,
+        document,
+        Event,
+        console,
+        URL,
+        FormData: class { constructor() {} },
+        fetch: async () => ({ ok: true, json: async () => ({ success: true }) }),
+    });
+
+    vm.runInContext(transmittalUploadScript, context);
+
+    const input = document.getElementById('signedTransmittalFile');
+    const bar = document.getElementById('transmittal-pending-uploads-bar');
+    const saveAllBtn = document.getElementById('transmittal-banner-save-all-btn');
+
+    Object.defineProperty(input, 'files', { value: [{ name: 'dealer.pdf', size: 2048, type: 'application/pdf' }], configurable: true });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(bar.style.display, 'none', 'Save all bar should remain hidden for a single upload form');
+    assert.equal(saveAllBtn.disabled, true);
+});
+
+test('transmittal Save all bar uploads multiple selected files sequentially and supports Clear all staged', async () => {
+    const html = `<!doctype html>
+    <html>
+    <body>
+        <section id="section-request">
+            <span class="rfp-pending-count">0</span>
+        </section>
+        <section id="section-transmittal">
+            <section id="signedTransmittal">
+                <div id="transmittal-pending-uploads-bar" class="rfp-pending-bar" data-transmittal-pending-bar>
+                    <strong data-transmittal-pending-title>Documents selected for upload (<span data-transmittal-pending-count>0</span>)</strong>
+                    <button type="button" id="transmittal-banner-save-all-btn" data-transmittal-save-all-btn disabled>Save all (<span data-transmittal-pending-count>0</span>)</button>
+                    <button type="button" id="transmittal-clear-all-drafts-btn" data-transmittal-clear-all-btn>Clear all staged</button>
+                </div>
+                <div class="rfp-registration-vehicle">
+                    <div class="rfp-registration-files rfp-registration-files--multi">
+                        <section class="transmittal-step-container rfp-registration-file" data-transmittal-document-step="dealer">
+                            <form action="/customer-transmittals/8/signed-scan" method="POST" enctype="multipart/form-data" class="transmittal-signed-upload-form" id="signedTransmittalForm">
+                                <input type="hidden" name="_token" value="csrf-token">
+                                <input type="file" name="document" id="signedTransmittalFile" class="form-control transmittal-file-input" required>
+                                <p class="rfp-registration-drop-hint" data-transmittal-upload-status></p>
+                                <button type="submit">Upload Signed Transmittal</button>
+                            </form>
+                        </section>
+                        <section class="transmittal-step-container rfp-registration-file" data-transmittal-document-step="cnc">
+                            <form action="/customer-transmittals/9/signed-scan" method="POST" enctype="multipart/form-data" class="transmittal-signed-upload-form">
+                                <input type="hidden" name="_token" value="csrf-token">
+                                <input type="file" name="document" id="signedTransmittalFile-9" class="form-control transmittal-file-input" required>
+                                <p class="rfp-registration-drop-hint" data-transmittal-upload-status></p>
+                                <button type="submit">Upload Signed Transmittal</button>
+                            </form>
+                        </section>
+                    </div>
+                </div>
+            </section>
+        </section>
+    </body>
+    </html>`;
+
+    const { document } = parseHTML(html);
+    const removedDrafts = [];
+    const submittedDrafts = [];
+    const fetchedRequests = [];
+    let reloadCount = 0;
+
+    const window = {
+        document,
+        addEventListener() {},
+        location: {
+            href: 'http://127.0.0.1:8006/lto/9?section=transmittal&transmittal_id=8&from=transmittals#section-transmittal',
+            assign() { throw new Error('Should reload instead of assign when redirect URL matches current href'); },
+            reload() { reloadCount++; },
+        },
+        GLSDialog: {
+            confirm: async () => true,
+            alert: async () => {},
+        },
+        GLSUploadDrafts: {
+            formKey: (form, input) => `${form.getAttribute ? form.getAttribute('action') : form.action}:${input.name}`,
+            save: async () => {},
+            load: async () => null,
+            remove: async key => { removedDrafts.push(key); },
+            markSubmitted: key => { submittedDrafts.push(key); },
+            assignFiles: () => false,
+        },
+        GLSViewSnap: { snap() {}, remember() {} },
+    };
+
+    const context = vm.createContext({
+        window,
+        document,
+        Event,
+        console,
+        URL,
+        FormData: class { constructor(form) { this.form = form; } },
+        fetch: async (url, options) => {
+            fetchedRequests.push({ url, options });
+            return {
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    message: 'Uploaded',
+                    redirect_url: 'http://127.0.0.1:8006/lto/9?section=transmittal&transmittal_id=8&from=transmittals#section-transmittal',
+                }),
+            };
+        },
+    });
+
+    vm.runInContext(transmittalUploadScript, context);
+
+    const input1 = document.getElementById('signedTransmittalFile');
+    const input2 = document.getElementById('signedTransmittalFile-9');
+    const bar = document.getElementById('transmittal-pending-uploads-bar');
+    const saveAllBtn = document.getElementById('transmittal-banner-save-all-btn');
+    const clearAllBtn = document.getElementById('transmittal-clear-all-drafts-btn');
+    const rfpCount = document.querySelector('.rfp-pending-count');
+
+    Object.defineProperty(input1, 'files', { value: [{ name: 'dealer.pdf', size: 2048, type: 'application/pdf' }], configurable: true });
+    input1.dispatchEvent(new Event('change', { bubbles: true }));
+    Object.defineProperty(input2, 'files', { value: [{ name: 'cnc.pdf', size: 4096, type: 'application/pdf' }], configurable: true });
+    input2.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(bar.style.display, 'flex');
+    assert.equal(saveAllBtn.disabled, false);
+    assert.equal(saveAllBtn.textContent.trim(), 'Save all (2)');
+    assert.equal(rfpCount.textContent, '0', 'RFP pending count must stay isolated from transmittal selections');
+
+    // Test Clear all staged
+    clearAllBtn.dispatchEvent(new Event('click', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(bar.style.display, 'none');
+    assert.equal(input1.files.length, 0);
+    assert.equal(input2.files.length, 0);
+    assert.deepEqual(removedDrafts, ['/customer-transmittals/8/signed-scan:document', '/customer-transmittals/9/signed-scan:document']);
+
+    // Re-select both files and click Save all
+    Object.defineProperty(input1, 'files', { value: [{ name: 'dealer.pdf', size: 2048, type: 'application/pdf' }], configurable: true });
+    input1.dispatchEvent(new Event('change', { bubbles: true }));
+    Object.defineProperty(input2, 'files', { value: [{ name: 'cnc.pdf', size: 4096, type: 'application/pdf' }], configurable: true });
+    input2.dispatchEvent(new Event('change', { bubbles: true }));
+
+    saveAllBtn.dispatchEvent(new Event('click', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    assert.equal(fetchedRequests.length, 2);
+    assert.equal(fetchedRequests[0].url, '/customer-transmittals/8/signed-scan');
+    assert.equal(fetchedRequests[0].options.headers.Accept, 'application/json');
+    assert.equal(fetchedRequests[0].options.headers['X-CSRF-TOKEN'], 'csrf-token');
+    assert.equal(fetchedRequests[1].url, '/customer-transmittals/9/signed-scan');
+    assert.deepEqual(submittedDrafts, ['/customer-transmittals/8/signed-scan:document', '/customer-transmittals/9/signed-scan:document']);
+    assert.equal(reloadCount, 1, 'Page should reload when redirect URL matches current URL with hash');
+});
+
+test('transmittal upload and Save all remember top-bar signed scan buttons for GLSViewSnap', async () => {
+    const html = `<!doctype html>
+    <html>
+    <body>
+        <div class="vehicle-show-header-bar">
+            <div class="vehicle-show-actions rfp-actions"></div>
+        </div>
+        <section id="section-transmittal">
+            <section id="signedTransmittal">
+                <div id="transmittal-pending-uploads-bar" class="rfp-pending-bar" data-transmittal-pending-bar>
+                    <strong data-transmittal-pending-title>Documents selected for upload (<span data-transmittal-pending-count>0</span>)</strong>
+                    <button type="button" id="transmittal-banner-save-all-btn" data-transmittal-save-all-btn disabled>Save all (<span data-transmittal-pending-count>0</span>)</button>
+                    <button type="button" id="transmittal-clear-all-drafts-btn" data-transmittal-clear-all-btn>Clear all staged</button>
+                </div>
+                <div class="rfp-registration-vehicle">
+                    <div class="rfp-registration-files rfp-registration-files--multi">
+                        <section class="transmittal-step-container rfp-registration-file" data-transmittal-document-step="dealer">
+                            <button type="button" data-transmittal-document-open="transmittal-document-modal">Transmittal to Dealer</button>
+                            <form action="/customer-transmittals/8/signed-scan" method="POST" enctype="multipart/form-data" class="transmittal-signed-upload-form" id="signedTransmittalForm">
+                                <input type="hidden" name="_token" value="csrf-token">
+                                <input type="file" name="document" id="signedTransmittalFile" class="form-control transmittal-file-input" required>
+                                <p class="rfp-registration-drop-hint" data-transmittal-upload-status></p>
+                                <button type="submit">Upload Signed Transmittal</button>
+                            </form>
+                        </section>
+                        <section class="transmittal-step-container rfp-registration-file" data-transmittal-document-step="cnc">
+                            <button type="button" data-transmittal-document-open="transmittal-document-modal-9">Transmittal to C&amp;C</button>
+                            <form action="/customer-transmittals/9/signed-scan" method="POST" enctype="multipart/form-data" class="transmittal-signed-upload-form" id="signedTransmittalForm-9">
+                                <input type="hidden" name="_token" value="csrf-token">
+                                <input type="file" name="document" id="signedTransmittalFile-9" class="form-control transmittal-file-input" required>
+                                <p class="rfp-registration-drop-hint" data-transmittal-upload-status></p>
+                                <button type="submit">Upload Signed Transmittal</button>
+                            </form>
+                        </section>
+                    </div>
+                </div>
+            </section>
+        </section>
+    </body>
+    </html>`;
+
+    const { document } = parseHTML(html);
+    const remembered = [];
+    const window = {
+        document,
+        addEventListener() {},
+        location: {
+            href: 'http://127.0.0.1:8006/lto/9?section=transmittal&transmittal_id=8&from=transmittals#section-transmittal',
+            reload() {},
+        },
+        GLSDialog: {
+            confirm: async () => true,
+            alert: async () => {},
+        },
+        GLSViewSnap: {
+            snap() {},
+            remember(targets, options) {
+                remembered.push({ targets, options });
+            },
+        },
+    };
+
+    const context = vm.createContext({
+        window,
+        document,
+        Event,
+        console,
+        URL,
+        FormData: class { constructor(form) { this.form = form; } },
+        fetch: async () => ({
+            ok: true,
+            json: async () => ({
+                success: true,
+                redirect_url: 'http://127.0.0.1:8006/lto/9?section=transmittal&transmittal_id=8&from=transmittals#section-transmittal',
+            }),
+        }),
+    });
+
+    vm.runInContext(transmittalUploadScript, context);
+
+    // 1. Single-form submit remembers that form's top-bar signed scan button
+    const form1 = document.getElementById('signedTransmittalForm');
+    form1.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    assert.deepEqual(JSON.parse(JSON.stringify(remembered[0])), {
+        targets: ['.vehicle-show-header-bar [data-transmittal-document-open="transmittal-document-modal"]'],
+        options: { block: 'start' },
+    });
+
+    // 2. Save all remembers all uploaded forms' top-bar signed scan buttons
+    const input1 = document.getElementById('signedTransmittalFile');
+    const input2 = document.getElementById('signedTransmittalFile-9');
+    const saveAllBtn = document.getElementById('transmittal-banner-save-all-btn');
+
+    Object.defineProperty(input1, 'files', { value: [{ name: 'dealer.pdf', size: 2048, type: 'application/pdf' }], configurable: true });
+    input1.dispatchEvent(new Event('change', { bubbles: true }));
+    Object.defineProperty(input2, 'files', { value: [{ name: 'cnc.pdf', size: 4096, type: 'application/pdf' }], configurable: true });
+    input2.dispatchEvent(new Event('change', { bubbles: true }));
+
+    saveAllBtn.dispatchEvent(new Event('click', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    assert.deepEqual(JSON.parse(JSON.stringify(remembered[1])), {
+        targets: [
+            '.vehicle-show-header-bar [data-transmittal-document-open="transmittal-document-modal"]',
+            '.vehicle-show-header-bar [data-transmittal-document-open="transmittal-document-modal-9"]',
+        ],
+        options: { block: 'start' },
+    });
+});

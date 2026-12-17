@@ -56,7 +56,7 @@ class ExcelTheme
             $sheet->getHeaderFooter()->setOddHeader('&C&G');
         }
 
-        $notice = config('registration-documents.footer_notice', 'This document has been electronically generated and verified through the Gateway New Vehicle Registration System.');
+        $notice = config('registration-documents.footer_notice', '');
         $sheet->getHeaderFooter()->setOddFooter('&L'.$notice.'&RPage &P of &N');
     }
 }

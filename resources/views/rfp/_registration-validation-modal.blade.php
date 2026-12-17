@@ -2,6 +2,9 @@
     @push('styles')
         <link rel="stylesheet" href="{{ asset('css/registration-validation.css') }}?v={{ filemtime(public_path('css/registration-validation.css')) }}">
     @endpush
+    @can('administer-processing-records')
+        <meta name="gls-can-clear-cancelled-history" content="1">
+    @endcan
 
     <dialog id="rfp-registration-validation-modal" class="rfp-validation-modal" aria-labelledby="rfp-validation-title" aria-describedby="rfp-validation-description">
         <div class="rfp-validation-header">
@@ -36,13 +39,15 @@
                 <ul class="rfp-validation-errors" data-validation-general-errors></ul>
             </section>
         </div>
+        <div class="rfp-validation-inline-alert" data-validation-inline-alert role="alert" aria-live="assertive" hidden></div>
         <div class="rfp-validation-footer" data-validation-default-actions data-validation-mismatch-actions>
             <button type="button" class="btn btn-secondary" data-registration-validation-cancel data-validation-mismatch-cancel>Cancel upload</button>
-            <div class="rfp-validation-actions-group">
+            <button type="button" class="btn btn-secondary rfp-history-clear-btn" data-registration-history-clear hidden>Clear cancelled history</button>
+            <div class="rfp-validation-actions-group" style="margin-left:auto;">
                 <button type="button" class="btn btn-secondary" data-registration-history-close hidden>Close</button>
                 <button type="button" class="btn btn-primary" data-validation-mismatch-confirm data-validation-continue>Accept and upload</button>
             </div>
         </div>
     </dialog>
-    <script src="{{ asset('js/registration-validation.js') }}?v={{ filemtime(public_path('js/registration-validation.js')) }}"></script>
+    <script src="{{ asset('js/registration-validation.js') }}?v={{ filemtime(public_path('js/registration-validation.js')) }}" defer></script>
 @endonce

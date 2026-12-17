@@ -391,3 +391,22 @@ test('nested document viewer modal is portaled directly onto document.body when 
     assert.equal(f.images.hidden, false);
     assert.equal(f.loading.hidden, true);
 });
+
+test('delegated clicks on any [data-viewer-close] control close an open document viewer modal', async () => {
+    const f = fixture();
+    await f.open({ previewUrl: '/rfp/12/preview', filename: 'OR.png', title: 'Official Receipt' });
+    assert.equal(f.modal.classList.contains('open'), true);
+
+    const footerClose = element();
+    footerClose.closest = selector => {
+        if (selector === '[data-viewer-close]') return footerClose;
+        if (selector === '[data-document-viewer]') return f.modal;
+        return null;
+    };
+    let prevented = false;
+    await f.document.fire('click', { target: footerClose, preventDefault() { prevented = true; } });
+
+    assert.equal(prevented, true);
+    assert.equal(f.modal.classList.contains('open'), false);
+    assert.equal(f.modal.getAttribute('aria-hidden'), 'true');
+});

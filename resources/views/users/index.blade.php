@@ -1,13 +1,141 @@
 @extends('layouts.app')
 
+@push('styles')
+<style>
+.user-area-checkbox-box {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+}
+.user-area-checkbox-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+.user-area-checkbox-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #334155;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.user-area-count-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #e0f2fe;
+    color: #0369a1;
+    font-size: 10.5px;
+    font-weight: 800;
+}
+.user-area-select-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #0f172a;
+    cursor: pointer;
+    user-select: none;
+}
+.user-area-select-all:hover {
+    border-color: #0284c7;
+}
+.user-area-select-all:has(input:checked) {
+    background: #eff6ff;
+    border-color: #2563eb;
+    color: #1d4ed8;
+}
+.user-area-hint {
+    font-size: 11.5px;
+    color: #64748b;
+    margin: 0 0 10px;
+    line-height: 1.45;
+}
+.user-area-checkbox-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+}
+@media (max-width: 520px) {
+    .user-area-checkbox-grid {
+        grid-template-columns: 1fr;
+    }
+}
+.user-area-checkbox-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    background: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color .15s ease, background-color .15s ease;
+}
+.user-area-checkbox-item:hover {
+    border-color: #38bdf8;
+    background: #f0f9ff;
+}
+.user-area-checkbox-item:has(input:checked) {
+    background: #eff6ff;
+    border-color: #2563eb;
+    color: #1e3a8a;
+    font-weight: 700;
+}
+.user-area-checkbox-item input[type="checkbox"] {
+    margin: 0;
+    width: 15px;
+    height: 15px;
+    accent-color: #2563eb;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.user-area-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.user-area-chip {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #0f172a;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.user-area-chip--all {
+    background: #dcfce7;
+    color: #166534;
+}
+.user-area-chip--none {
+    background: #fef3c7;
+    color: #92400e;
+}
+</style>
+@endpush
+
 @section('content')
 <div style="margin-bottom: 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 14px;">
     @can('manage-user-accounts')
-    <button type="button" class="btn btn-secondary" onclick="openModal('addBranchModal')">
-        <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"/></svg>
-        Add Branch
-    </button>
-    <button type="button" class="btn btn-primary" onclick="openModal('addUserModal')">
+    <button type="button" class="btn btn-primary" onclick="openAddUserModal()">
         <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"/></svg>
         New User Account
     </button>
@@ -35,11 +163,6 @@
                     @foreach($regions as $reg)
                         <option value="{{ $reg }}" @selected(request('region') == $reg)>{{ $reg }}</option>
                     @endforeach
-                    <optgroup label="CNC regions">
-                        @foreach($cncRegions as $key => $label)
-                            <option value="{{ $key }}" @selected(request('region') === $key)>{{ $label }}</option>
-                        @endforeach
-                    </optgroup>
                 </select>
             </div>
 
@@ -55,7 +178,7 @@
 
             <div>
                 <label style="font-size: 11px; font-weight: 700; color: #64748b; margin-bottom: 4px; display: block;">Search User</label>
-                <input type="text" name="search" class="form-control" value="{{ request('search') }}" placeholder="Name, email, username, staff code, branch...">
+                <input type="text" name="search" class="form-control" value="{{ request('search') }}" placeholder="Name, username, staff code, branch...">
             </div>
 
             <div style="display: flex; align-items: flex-end; gap: 8px;">
@@ -82,8 +205,7 @@
                     <th>User</th>
                     <th>Role</th>
                     <th>Username</th>
-                    <th>Email Address</th>
-                    <th>Region / Area</th>
+                    <th>Area Access</th>
                     <th>Branch / Assignment</th>
                     <th>Status</th>
                     @can('manage-user-accounts')
@@ -93,6 +215,10 @@
             </thead>
             <tbody>
                 @forelse($users as $u)
+                    @php
+                        $uAreas = $u->accessibleAreas();
+                        $uHasAllAreas = $u->hasAllAreaAccess();
+                    @endphp
                     <tr data-table-row-key="{{ $u->id }}">
                         <td>
                             <div style="display: flex; align-items: center; gap: 10px;">
@@ -116,38 +242,57 @@
                                 <span class="badge" style="background:#f1f5f9;color:#64748b">Dealer GM (retired)</span>
                             @elseif($u->isGM())
                                 <span class="badge" style="background:#ede9fe;color:#6d28d9">GM</span>
+                            @elseif($u->isCncStaff())
+                                <span class="badge" style="background: #ede9fe; color: #4338ca;" title="Credit and Collection Staff">CNC Staff</span>
                             @elseif($u->isCNC())
                                 <span class="badge" style="background: #e0e7ff; color: #3730a3;" title="Credit and Collection">CNC</span>
                             @elseif($u->isLTOAdmin())
                                 <span class="badge" style="background: #ccfbf1; color: #0f766e;">LTO Admin</span>
                             @elseif($u->isLTOSupervisor())
                                 <span class="badge" style="background: #fef3c7; color: #b45309;">LTO Supervisor</span>
-                            @elseif($u->role === 'LTO Staff')
+                            @elseif($u->isLTOStaff())
                                 <span class="badge" style="background: #e0f2fe; color: #0369a1;">LTO Staff</span>
                             @else
-                                <span class="badge" style="background: #dcfce7; color: #15803d;">Dealers</span>
+                                <span class="badge" style="background: #dcfce7; color: #15803d;">Dealer Admin</span>
                             @endif
                         </td>
                         <td><span style="font-family: monospace;">{{ $u->username ?: '-' }}</span></td>
-                        <td>{{ $u->email }}</td>
                         <td>
-                            <span class="badge" style="background: #f1f5f9; color: #0f172a; font-weight: 700;">
-                                {{ $u->isCNC() ? ($cncRegions[$u->cncGroup()] ?? 'Unassigned') : ($u->isCentralAdmin() ? 'Brand-wide' : ($u->region ?: 'NCR')) }}
-                            </span>
-                            @if($u->isDealers() || $u->isGM() || $u->isLTOStaff() || $u->isLTOSupervisor())
-                                @php $assignedCnc = $u->assignedCncGroup(); @endphp
-                                @if($assignedCnc)
+                            @if($u->isDealers() || $u->isGM())
+                                <span class="user-area-chip">{{ $u->assignedArea() ?: 'Unassigned' }}</span>
+                                @if($u->designatedLtoDepartment())
                                     <div style="font-size: 11px; color: #64748b; margin-top: 3px;">
-                                        CNC: {{ $cncRegions[$assignedCnc] ?? $assignedCnc }}
-                                        @if($u->isDealers() || $u->isGM())
-                                            &middot; {{ $u->designatedLtoDepartment() }}
-                                        @endif
+                                        {{ $u->designatedLtoDepartment() }}
                                     </div>
                                 @endif
+                            @elseif($u->isDealerGM())
+                                <span class="user-area-chip">All Areas (Brand)</span>
+                            @elseif($uHasAllAreas)
+                                <span class="user-area-chip user-area-chip--all">All Areas ({{ count($uAreas) }})</span>
+                            @elseif($uAreas === [])
+                                <span class="user-area-chip user-area-chip--none">No Areas</span>
+                            @else
+                                <div class="user-area-chips">
+                                    @foreach($uAreas as $areaItem)
+                                        <span class="user-area-chip">{{ $areaItem }}</span>
+                                    @endforeach
+                                </div>
                             @endif
                         </td>
                         <td>
-                            <div>{{ $u->isCNC() ? 'Credit and Collection' : ($u->isCentralAdmin() ? 'All dealers in brand' : ($u->branch ?: 'General Operations')) }}</div>
+                            <div>
+                                @if($u->isCncStaff())
+                                    Credit and Collection Staff
+                                @elseif($u->isCNC())
+                                    Credit and Collection
+                                @elseif($u->isCentralAdmin())
+                                    All Branches
+                                @elseif($u->isLTOAdmin() || $u->isITAdmin())
+                                    {{ $u->branch ?: 'Head Office' }}
+                                @else
+                                    {{ $u->branch ?: 'General Operations' }}
+                                @endif
+                            </div>
                             @if($u->brand)
                                 <div style="font-size: 11px; color: #64748b;">Brand: {{ $u->brand }}</div>
                             @endif
@@ -160,26 +305,39 @@
                         </td>
                         @can('manage-user-accounts')
                         <td>
-                            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                            <div class="unified-row-actions" style="display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 6px; white-space: nowrap;">
                                 @if($u->isDealerGM())
                                     <span style="font-size: 11px; color: #64748b; align-self: center;">Retired brand account</span>
                                 @else
                                 <button type="button" class="btn btn-secondary btn-sm"
-                                        data-user="{{ json_encode($u->only(['id', 'name', 'username', 'email', 'role', 'brand', 'branch', 'region', 'staff_code'])) }}"
+                                        data-user="{{ json_encode([
+                                            'id' => $u->id,
+                                            'name' => $u->name,
+                                            'username' => $u->username,
+                                            'role' => $u->roleLabel(),
+                                            'brand' => $u->brand,
+                                            'branch' => $u->branch,
+                                            'region' => $u->assignedArea() ?? $u->region,
+                                            'accessible_areas' => $uAreas,
+                                            'staff_code' => $u->staff_code,
+                                        ]) }}"
                                         data-update-url="{{ route('users.update', $u) }}" onclick="editUserModal(this)">
                                     Edit
                                 </button>
+                                @endif
                                 <button type="button" class="btn btn-secondary btn-sm"
                                         data-reset-user-id="{{ $u->id }}" data-user-name="{{ $u->name }}"
+                                        data-default-password="{{ $u->defaultTemporaryPassword() }}"
                                         data-reset-url="{{ route('users.password.reset', $u) }}" onclick="resetPasswordModal(this)">
-                                    Reset Password
+                                    Reset to Default
                                 </button>
-                                @endif
                                 @if($u->id !== auth()->id())
-                                <form method="POST" action="{{ route('users.destroy', $u) }}" data-confirm-password data-confirm="Delete this user?" data-confirm-title="Delete user account?" data-confirm-accept="Delete user" data-confirm-tone="danger" style="margin: 0;">
+                                <form method="POST" action="{{ route('users.destroy', $u) }}" data-confirm-password data-confirm="Delete this user?" data-confirm-title="Delete user account?" data-confirm-accept="Delete user" data-confirm-tone="danger" style="margin: 0; display: inline-flex; flex-shrink: 0;">
                                     @csrf
                                     @method('DELETE')
-                                    <button type="submit" class="btn btn-secondary btn-sm" style="color: #dc2626;">&times;</button>
+                                    <button type="submit" class="btn btn-secondary btn-sm" style="color: #dc2626; display: inline-flex; align-items: center; justify-content: center;" title="Delete user" aria-label="Delete user">
+                                        <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                                    </button>
                                 </form>
                                 @endif
                             </div>
@@ -188,7 +346,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="8" style="text-align: center; padding: 36px; color: #64748b;"><div class="lto-table-empty-state">No users found.</div></td>
+                        <td colspan="7" style="text-align: center; padding: 36px; color: #64748b;"><div class="lto-table-empty-state">No users found.</div></td>
                     </tr>
                 @endforelse
             </tbody>
@@ -200,41 +358,17 @@
     </div>
 </div>
 
-<!-- Role Matrix -->
-@php
-    $roleTablePrefs = is_array(auth()->user()->table_preferences['role-permissions'] ?? null)
-        ? auth()->user()->table_preferences['role-permissions']
-        : [];
-    $savedRoleTableWidth = is_numeric($roleTablePrefs['table_width'] ?? null) ? max(360, min(3000, (int) $roleTablePrefs['table_width'])) : null;
-    $savedRoleTableHeight = is_numeric($roleTablePrefs['table_height'] ?? null) ? max(180, min(2000, (int) $roleTablePrefs['table_height'])) : null;
-@endphp
-<div class="table-card {{ $savedRoleTableWidth !== null ? 'unified-table-resizable-card is-table-width-resized' : '' }}" style="margin-top:20px;@if($savedRoleTableWidth !== null) --lto-table-width: {{ $savedRoleTableWidth }}px;@endif">
-    <div class="lto-table-heading"><h2>Operational role permissions</h2></div>
-    <div class="table-responsive {{ $savedRoleTableHeight !== null ? 'is-table-height-resized' : '' }}" @if($savedRoleTableHeight !== null) style="--lto-table-height: {{ $savedRoleTableHeight }}px;" @endif>
-        <table class="gls-table lto-style-table" data-table-key="role-permissions" data-table-label="Role permissions" data-table-fill-width="true" data-resizable-columns data-resizable-table>
-            <thead><tr><th>Role</th><th>Vehicle records</th><th>Payment requests &amp; attachments</th><th>Administrative functions</th></tr></thead>
-            <tbody>
-                <tr><td><strong>LTO Staff</strong></td><td>View, export, encode, edit and import within assigned area</td><td>Create and import requests; upload OR and CR attachments within assigned area</td><td>Area transfers</td></tr>
-                <tr><td><strong>LTO Admin</strong></td><td>View and export across all areas</td><td>View and export requests; view and download OR/CR across all areas</td><td>Edit LTO / PNP / MISC fee rates across all regions</td></tr>
-                <tr><td><strong>Dealers</strong></td><td>View and export their assigned branch</td><td>View and export their branch's requests and documents</td><td>View fee rates within the assigned area</td></tr>
-                <tr><td><strong>GM</strong></td><td>View assigned branch records and requests</td><td>View documents for the assigned branch</td><td>Read-only; uploads disabled</td></tr>
-                <tr><td><strong>Central Admin</strong></td><td>View and filter dealers within their assigned brand</td><td>View requests, uploaded documents, and dealer receipt status</td><td>View and export only; no record changes or uploads</td></tr>
-                <tr><td><strong>CNC (Credit and Collection)</strong></td><td>View vehicles within assigned Luzon or VisMin region</td><td>View requests and documents for vehicles in the assigned region</td><td>Confirm Bank Transmittal in the assigned region</td></tr>
-                <tr><td><strong>ITAdmin</strong></td><td>View and export across all areas; delete with password</td><td>View and export across all areas; undo or delete with password</td><td>Manage accounts, undo transfer steps, and reset LTO data</td></tr>
-                <tr><td><strong>LTO Supervisor</strong></td><td>View and export within assigned area</td><td>View, export, approve, verify attachments, return corrections and complete/finish requests in assigned area</td><td>Area transfers</td></tr>
-            </tbody>
-        </table>
-    </div>
-</div>
 @can('manage-user-accounts')
+<!-- Create User Modal -->
 <div class="gls-modal" id="addUserModal">
-    <div class="modal-card">
+    <div class="modal-card" style="max-width: 620px; width: 95vw;">
         <div class="modal-header">
             <h3 class="modal-title">Create User Account</h3>
             <button type="button" class="modal-close" onclick="closeModal('addUserModal')">&times;</button>
         </div>
-        <form method="POST" action="{{ route('users.store') }}" data-account-form>
+        <form method="POST" action="{{ route('users.store') }}" data-account-form data-form-mode="create">
             @csrf
+            <input type="hidden" name="accessible_areas_submitted" value="1" data-areas-submitted-flag>
             <div class="modal-body">
                 <div style="margin-bottom: 14px;">
                     <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Full Name <span style="color: red;">*</span></label>
@@ -242,70 +376,86 @@
                 </div>
 
                 <p data-staff-code-hint hidden style="font-size: 12px; color: #475569; margin: 0 0 14px;">Staff Code: <strong data-staff-code-preview></strong><br><small>Assigned automatically when saved.</small></p>
-                <p data-cnc-assignment-hint hidden style="font-size: 12px; color: #475569; margin: 0 0 14px;">Choose the Luzon or VisMin region this account will handle.</p>
 
                 <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
                     <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Username</label>
-                        <input type="text" name="username" class="form-control" placeholder="e.g. staff.negros">
+                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Username <span style="color: red;">*</span></label>
+                        <input type="text" name="username" class="form-control" placeholder="e.g. staff.negros" required>
                     </div>
-                    <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Email Address <span style="color: red;">*</span></label>
-                        <input type="email" name="email" class="form-control" placeholder="e.g. staff.negros@glps.gateway.com" required>
-                    </div>
-                </div>
-
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">System Role <span style="color: red;">*</span></label>
                         <select name="role" class="form-control" required>
                             @foreach($roles as $r)
-                                <option value="{{ $r }}">{{ $r }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Area / Region <span style="color: red;">*</span></label>
-                        <select name="region" id="addUserRegion" class="form-control" data-add-assignment-region required>
-                            <option value="">Select Area / Region</option>
-                            @foreach($regions as $r)
-                                <option value="{{ $r }}">{{ $r }}</option>
+                                <option value="{{ $r }}" @selected($r === \App\Models\User::ROLE_LTO_STAFF)>{{ $r }}</option>
                             @endforeach
                         </select>
                     </div>
                 </div>
 
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
-                    <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Brand (for Dealers and Central Admin)</label>
-                        <select name="brand" id="addUserBrand" class="form-control" data-add-assignment-brand>
-                            <option value="">None / Corporate</option>
-                            @foreach($brands as $b)
-                                <option value="{{ $b }}">{{ $b }}</option>
-                            @endforeach
-                        </select>
+                <!-- Area Checkboxes Section (for LTO Staff, LTO Admin, LTO Supervisor, Central Admin, CNC, CNC Staff, ITAdmin) -->
+                <div class="user-area-checkbox-box" data-area-checkbox-section>
+                    <div class="user-area-checkbox-header">
+                        <span class="user-area-checkbox-title">
+                            Area Access <span style="color: red;">*</span>
+                            <span class="user-area-count-badge" data-area-count-badge>0 / {{ count($regions) }}</span>
+                        </span>
+                        <label class="user-area-select-all">
+                            <input type="checkbox" data-area-select-all>
+                            <span>All Areas</span>
+                        </label>
                     </div>
-                    <div>
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                            <label for="addUserBranch" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 0;">Branch / Office</label>
-                            <button type="button" class="btn btn-link" style="font-size: 11px; padding: 0; color: #0284c7; text-decoration: underline; background: none; border: none; cursor: pointer;" onclick="openModal('addBranchModal')">
-                                + Add Branch
-                            </button>
+                    <p class="user-area-hint" data-area-role-hint>Select the area(s) this user can access.</p>
+                    <div class="user-area-checkbox-grid">
+                        @foreach($regions as $r)
+                            <label class="user-area-checkbox-item">
+                                <input type="checkbox" name="accessible_areas[]" value="{{ $r }}" data-area-checkbox>
+                                <span>{{ $r }}</span>
+                            </label>
+                        @endforeach
+                    </div>
+                    <p data-area-validation-error hidden style="color: #dc2626; font-size: 11.5px; font-weight: 600; margin: 8px 0 0;">Please check at least one area.</p>
+                </div>
+
+                <!-- Specific Area / Brand / Branch Section (for Dealer Admin and GM) -->
+                <div data-branch-assignment-section hidden>
+                    <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
+                        <div>
+                            <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Specific Area / Region <span style="color: red;">*</span></label>
+                            <select name="region" id="addUserRegion" class="form-control" data-branch-region>
+                                <option value="">Select Area / Region</option>
+                                @foreach($regions as $r)
+                                    <option value="{{ $r }}">{{ $r }}</option>
+                                @endforeach
+                            </select>
                         </div>
-                        <select name="branch" id="addUserBranch" class="form-control" data-add-assignment-branch>
+                        <div>
+                            <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Brand <span style="color: red;">*</span></label>
+                            <select name="brand" id="addUserBrand" class="form-control" data-branch-brand>
+                                <option value="">Select Brand</option>
+                                @foreach($brands as $b)
+                                    <option value="{{ $b }}">{{ $b }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+
+                    <div style="margin-bottom: 14px;">
+                        <label for="addUserBranch" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Branch / Office <span style="color: red;">*</span></label>
+                        <select name="branch" id="addUserBranch" class="form-control" data-branch-select>
                             <option value="">Select Branch / Office</option>
                             @foreach($dealerBranches as $branch)
                                 <option value="{{ $branch['branch'] }}" data-region="{{ $branch['region'] }}" data-brand="{{ $branch['brand'] }}">{{ $branch['label'] ?? $branch['branch'] }}</option>
                             @endforeach
                         </select>
-                        <small style="color: #64748b; font-size: 11px; display: block; margin-top: 3px;">Branches and brands adjust automatically with the selected area region.</small>
+                        <small style="color: #64748b; font-size: 11px; display: block; margin-top: 3px;">Area, brand, and branch stay synchronized automatically.</small>
                     </div>
                 </div>
 
-                <div>
-                    <label for="createUserPassword" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Temporary Password <span style="color: red;">*</span></label>
-                    <input id="createUserPassword" type="password" name="password" class="form-control" placeholder="Minimum 8 characters" minlength="8" autocomplete="new-password" required>
-                    <p style="font-size: 12px; color: #64748b; margin: 8px 0 0;">The user must choose a different password when they first sign in.</p>
+                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px;">
+                    <div style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px;">Default Password</div>
+                    <div style="font-size: 13px; color: #0f172a;">
+                        Preset automatically for this role: <code data-default-password-preview style="font-weight: 700; color: #1d4ed8; overflow-wrap: anywhere;">GatewayLTOStaff2026</code>
+                    </div>
                 </div>
             </div>
             <div class="modal-footer">
@@ -316,79 +466,97 @@
     </div>
 </div>
 
-<!-- Edit Modal -->
+<!-- Edit User Modal -->
 <div class="gls-modal" id="editUserModal">
-    <div class="modal-card">
+    <div class="modal-card" style="max-width: 620px; width: 95vw;">
         <div class="modal-header">
             <h3 class="modal-title">Edit Account: <span id="editUserTitle"></span></h3>
             <button type="button" class="modal-close" onclick="closeModal('editUserModal')">&times;</button>
         </div>
-        <form method="POST" id="editUserForm" action="" data-account-form>
+        <form method="POST" id="editUserForm" action="" data-account-form data-form-mode="edit">
             @csrf
             @method('PUT')
+            <input type="hidden" name="accessible_areas_submitted" value="1" data-areas-submitted-flag>
             <div class="modal-body">
-                <p data-staff-code-hint hidden style="font-size: 12px; color: #475569; margin: 0 0 14px;">Staff Code: <strong data-staff-code-preview></strong><br><small>Moving to another area assigns the next code in that area.</small></p>
-                <p data-cnc-assignment-hint hidden style="font-size: 12px; color: #475569; margin: 0 0 14px;">Choose the Luzon or VisMin region this account will handle.</p>
+                <p data-staff-code-hint hidden style="font-size: 12px; color: #475569; margin: 0 0 14px;">Staff Code: <strong data-staff-code-preview></strong><br><small>Changing the primary area assigns the next code for that area.</small></p>
+
                 <div style="margin-bottom: 14px;">
-                    <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Full Name</label>
+                    <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Full Name <span style="color: red;">*</span></label>
                     <input type="text" name="name" id="editName" class="form-control" required>
                 </div>
 
                 <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
                     <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Username</label>
-                        <input type="text" name="username" id="editUsername" class="form-control">
+                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Username <span style="color: red;">*</span></label>
+                        <input type="text" name="username" id="editUsername" class="form-control" required>
                     </div>
                     <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Email Address</label>
-                        <input type="email" name="email" id="editEmail" class="form-control" required>
-                    </div>
-                </div>
-
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
-                    <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">System Role</label>
+                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">System Role <span style="color: red;">*</span></label>
                         <select name="role" id="editRole" class="form-control" required>
                             @foreach($roles as $r)
                                 <option value="{{ $r }}">{{ $r }}</option>
                             @endforeach
                         </select>
                     </div>
-                    <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Area / Region</label>
-                        <select name="region" id="editRegion" class="form-control">
-                            <option value="">Select Area / Region</option>
-                            <optgroup label="Areas" data-standard-region-options>
+                </div>
+
+                <!-- Area Checkboxes Section -->
+                <div class="user-area-checkbox-box" data-area-checkbox-section>
+                    <div class="user-area-checkbox-header">
+                        <span class="user-area-checkbox-title">
+                            Area Access
+                            <span class="user-area-count-badge" data-area-count-badge>0 / {{ count($regions) }}</span>
+                        </span>
+                        <label class="user-area-select-all">
+                            <input type="checkbox" data-area-select-all>
+                            <span>All Areas</span>
+                        </label>
+                    </div>
+                    <p class="user-area-hint" data-area-role-hint>Check or uncheck areas to update what this user can access.</p>
+                    <div class="user-area-checkbox-grid">
+                        @foreach($regions as $r)
+                            <label class="user-area-checkbox-item">
+                                <input type="checkbox" name="accessible_areas[]" value="{{ $r }}" data-area-checkbox>
+                                <span>{{ $r }}</span>
+                            </label>
+                        @endforeach
+                    </div>
+                </div>
+
+                <!-- Specific Area / Brand / Branch Section (for Dealer Admin and GM) -->
+                <div data-branch-assignment-section hidden>
+                    <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
+                        <div>
+                            <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Specific Area / Region <span style="color: red;">*</span></label>
+                            <select name="region" id="editRegion" class="form-control" data-branch-region>
+                                <option value="">Select Area / Region</option>
                                 @foreach($regions as $r)
                                     <option value="{{ $r }}">{{ $r }}</option>
                                 @endforeach
-                            </optgroup>
-                            <optgroup label="CNC regions" data-cnc-region-options hidden disabled>
-                                @foreach($cncRegions as $key => $label)
-                                    <option value="{{ $key }}">{{ $label }}</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Brand <span style="color: red;">*</span></label>
+                            <select name="brand" id="editBrand" class="form-control" data-branch-brand>
+                                <option value="">Select Brand</option>
+                                @foreach($brands as $b)
+                                    <option value="{{ $b }}">{{ $b }}</option>
                                 @endforeach
-                            </optgroup>
-                        </select>
+                            </select>
+                        </div>
                     </div>
-                </div>
 
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
-                    <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Brand</label>
-                        <select name="brand" id="editBrand" class="form-control">
-                            <option value="">None / Corporate</option>
-                            @foreach($brands as $b)
-                                <option value="{{ $b }}">{{ $b }}</option>
+                    <div style="margin-bottom: 14px;">
+                        <label for="editBranch" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Branch / Office <span style="color: red;">*</span></label>
+                        <select name="branch" id="editBranch" class="form-control" data-branch-select>
+                            <option value="">Select Branch / Office</option>
+                            @foreach($dealerBranches as $branch)
+                                <option value="{{ $branch['branch'] }}" data-region="{{ $branch['region'] }}" data-brand="{{ $branch['brand'] }}">{{ $branch['label'] ?? $branch['branch'] }}</option>
                             @endforeach
                         </select>
-                    </div>
-                    <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Branch / Office</label>
-                        <input type="text" name="branch" id="editBranch" class="form-control" list="dealerBranchOptions">
-                        <small>Dealers must use a listed dealership; its area and brand are assigned automatically.</small>
+                        <small style="color: #64748b; font-size: 11px; display: block; margin-top: 3px;">Dealer Admin and GM accounts are scoped to a specific Area, Branch, and Brand.</small>
                     </div>
                 </div>
-
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" onclick="closeModal('editUserModal')">Cancel</button>
@@ -398,98 +566,27 @@
     </div>
 </div>
 
-<datalist id="dealerBranchOptions">
-    @foreach($dealerBranches as $branch)
-        <option value="{{ $branch['branch'] }}">{{ $branch['region'] }}</option>
-    @endforeach
-</datalist>
-<datalist id="addDealerBranchOptions">
-    @foreach($dealerBranches as $branch)
-        <option value="{{ $branch['branch'] }}" label="{{ $branch['region'] }} - {{ $branch['brand'] }}"></option>
-    @endforeach
-</datalist>
-
-<div class="gls-modal" id="addBranchModal" role="dialog" aria-modal="true" aria-labelledby="addBranchTitle">
-    <div class="modal-card">
-        <div class="modal-header">
-            <h3 class="modal-title" id="addBranchTitle">Add New Branch</h3>
-            <button type="button" class="modal-close" onclick="closeModal('addBranchModal')">&times;</button>
-        </div>
-        <form method="POST" id="addBranchForm" action="{{ route('branches.store') }}">
-            @csrf
-            <div class="modal-body">
-                <div id="addBranchAlert" style="display: none; padding: 10px 14px; margin-bottom: 14px; border-radius: 6px; font-size: 13px;"></div>
-
-                <div style="margin-bottom: 14px;">
-                    <label for="newBranchName" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Branch / Dealership Name <span style="color: red;">*</span></label>
-                    <input type="text" id="newBranchName" name="branch" class="form-control" placeholder="e.g. Toyota Pasig or Honda Taguig" required>
-                </div>
-
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 14px;">
-                    <div>
-                        <label for="newBranchRegion" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Area / Region <span style="color: red;">*</span></label>
-                        <select id="newBranchRegion" name="region" class="form-control" required>
-                            <option value="">Select Region</option>
-                            @foreach($regions as $r)
-                                <option value="{{ $r }}">{{ $r }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div>
-                        <label for="newBranchBrand" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Brand <span style="color: red;">*</span></label>
-                        <input type="text" id="newBranchBrand" name="brand" list="newBranchBrandSuggestions" class="form-control" placeholder="Select or type brand" required>
-                        <datalist id="newBranchBrandSuggestions">
-                            @foreach($brands as $b)
-                                <option value="{{ $b }}">
-                            @endforeach
-                        </datalist>
-                    </div>
-                </div>
-
-                <div>
-                    <label for="newBranchLabel" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">Display Label (optional)</label>
-                    <input type="text" id="newBranchLabel" name="label" class="form-control" placeholder="Defaults to branch name if left empty">
-                </div>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" onclick="closeModal('addBranchModal')">Cancel</button>
-                <button type="submit" id="saveBranchSubmitBtn" class="btn btn-primary">Save Branch</button>
-            </div>
-        </form>
-    </div>
-</div>
-
+<!-- Reset to Default Password Modal (IT Admin only) -->
 <div class="gls-modal" id="resetPasswordModal" role="dialog" aria-modal="true" aria-labelledby="resetPasswordTitle" aria-describedby="resetPasswordDescription">
     <div class="modal-card">
         <div class="modal-header">
-            <h3 class="modal-title" id="resetPasswordTitle">Reset Password: <span id="resetPasswordUserName"></span></h3>
+            <h3 class="modal-title" id="resetPasswordTitle">Reset Password to Default: <span id="resetPasswordUserName"></span></h3>
             <button type="button" class="modal-close" onclick="closeModal('resetPasswordModal')" aria-label="Close password reset">&times;</button>
         </div>
         <form method="POST" id="resetPasswordForm" action="">
             @csrf
             @method('PUT')
             <input type="hidden" name="reset_user_id" id="resetPasswordUserId">
+            <input type="hidden" name="reset_to_default" value="1">
             <div class="modal-body">
-                <p id="resetPasswordDescription" style="font-size: 13px; color: #475569; margin: 0 0 18px;">Set a temporary password without the user's old password. Share it with the user; they must change it when they sign in again.</p>
-                @if($errors->resetPassword->any())
-                    <div role="alert" style="color: #b91c1c; font-size: 13px; margin-bottom: 14px;">
-                        @foreach($errors->resetPassword->all() as $message)
-                            <p>{{ $message }}</p>
-                        @endforeach
-                    </div>
-                @endif
-                <div style="margin-bottom: 14px;">
-                    <label for="resetTemporaryPassword" style="display: block; font-size: 12px; font-weight: 700; margin-bottom: 6px;">Temporary Password</label>
-                    <input id="resetTemporaryPassword" name="password" type="password" class="form-control" minlength="8" autocomplete="new-password" required>
-                </div>
-                <div>
-                    <label for="resetPasswordConfirmation" style="display: block; font-size: 12px; font-weight: 700; margin-bottom: 6px;">Confirm Temporary Password</label>
-                    <input id="resetPasswordConfirmation" name="password_confirmation" type="password" class="form-control" minlength="8" autocomplete="new-password" required>
-                </div>
+                <p id="resetPasswordDescription" style="font-size: 13px; color: #475569; margin: 0 0 14px;">This will reset the account's password to its preset role default password.</p>
+                <p style="font-size: 13px; margin: 0; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px;">
+                    Role default password: <code id="resetDefaultPassword" style="font-weight: 700; color: #1d4ed8; overflow-wrap: anywhere;"></code>
+                </p>
             </div>
-            <div class="modal-footer">
+            <div class="modal-footer" style="flex-wrap: wrap;">
                 <button type="button" class="btn btn-secondary" onclick="closeModal('resetPasswordModal')">Cancel</button>
-                <button type="submit" class="btn btn-primary">Reset Password</button>
+                <button type="submit" class="btn btn-primary" name="reset_to_default" value="1">Reset to Default</button>
             </div>
         </form>
     </div>
@@ -502,19 +599,32 @@
 <script>
     const dealerBranches = {{ Illuminate\Support\Js::from($dealerBranches) }};
     const allRegions = {{ Illuminate\Support\Js::from($regions) }};
-    const cncRegions = {{ Illuminate\Support\Js::from($cncRegions) }};
     const nextStaffCodes = {{ Illuminate\Support\Js::from($nextStaffCodes) }};
-    function syncStaffCodePreview(form) {
-        const hint = form.querySelector('[data-staff-code-hint]');
-        hint.hidden = form.elements.role.value !== 'LTO Staff';
-        const region = form.elements.region.value;
-        const code = form.dataset.staffRegion === region && form.dataset.staffCode
-            ? form.dataset.staffCode
-            : (nextStaffCodes[region] || 'S1');
-        form.querySelector('[data-staff-code-preview]').textContent = region
-            ? `${code} - ${region}`
-            : 'Select an area / region';
+    const BRANCH_SCOPED_ROLES = [
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_DEALERS) }},
+        'Dealers',
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_GM) }},
+    ];
+    const DEFAULT_ALL_AREAS_ROLES = [
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_LTO_ADMIN) }},
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_CENTRAL_ADMIN) }},
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_IT_ADMIN) }},
+    ];
+    const ROLE_HINTS = {
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_LTO_STAFF) }}: 'Check the area(s) this LTO Staff user can access.',
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_LTO_ADMIN) }}: 'All areas are checked by default and editable per user.',
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_CENTRAL_ADMIN) }}: 'All areas are checked by default and editable per user.',
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_IT_ADMIN) }}: 'All areas are checked by default and editable per user.',
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_LTO_SUPERVISOR) }}: 'Check the area(s) this LTO Supervisor manages.',
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_CNC) }}: 'Check the specific region(s) (NCR, South Luzon, North Luzon, Palawan, etc.) this CNC user can access.',
+        {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_CNC_STAFF) }}: 'Check the specific region(s) this CNC Staff user can access (same functions as CNC).',
+    };
+
+    function defaultPasswordForRole(role) {
+        const compact = String(role || '').replace(/\s+/g, '');
+        return `Gateway${compact}2026`;
     }
+
     let allBrands = {{ Illuminate\Support\Js::from($brands) }};
     dealerBranches.forEach(entry => {
         if (entry.brand && !allBrands.includes(entry.brand)) {
@@ -523,92 +633,88 @@
     });
     allBrands.sort((a, b) => a.localeCompare(b));
 
-    document.querySelectorAll('[data-account-form]').forEach(form => {
-        const syncAccountAssignment = () => {
-            const isCnc = form.elements.role.value === {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_CNC) }};
-            const isBranchRole = ['Dealers', {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_GM) }}].includes(form.elements.role.value);
-            const isBrandRole = form.elements.role.value === {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_CENTRAL_ADMIN) }};
-            const { region, brand, branch } = form.elements;
-            const standardRegionOptions = region.querySelector('[data-standard-region-options]');
-            const cncRegionOptions = region.querySelector('[data-cnc-region-options]');
-            if (standardRegionOptions && cncRegionOptions) {
-                standardRegionOptions.hidden = standardRegionOptions.disabled = isCnc;
-                cncRegionOptions.hidden = cncRegionOptions.disabled = !isCnc;
-            }
-            region.disabled = isBrandRole;
-            region.required = isCnc || isBranchRole || ['LTO Staff', 'LTO Supervisor'].includes(form.elements.role.value);
-            branch.disabled = isBrandRole || isCnc;
-            branch.required = isBranchRole;
-            brand.disabled = isCnc || isBranchRole;
-            brand.required = isBrandRole;
-            const regionChoices = isCnc ? Object.keys(cncRegions) : allRegions;
-            if (isBrandRole || (region.value && !regionChoices.includes(region.value))) {
-                region.value = '';
-            }
-            if (isBrandRole || isCnc) {
-                branch.value = '';
-                if (isCnc) brand.value = '';
-            }
-            const hint = form.querySelector('[data-cnc-assignment-hint]');
-            if (hint) {
-                hint.hidden = !isCnc;
-            }
-            if (!isBranchRole) return;
-            const dealerBranch = dealerBranches.find(entry => entry.branch.toUpperCase() === branch.value.trim().toUpperCase());
-            if (dealerBranch) {
-                region.value = dealerBranch.region;
-                brand.value = dealerBranch.brand;
-            }
-        };
-        form.elements.branch.addEventListener('change', syncAccountAssignment);
-        form.elements.role.addEventListener('change', syncAccountAssignment);
-        form.addEventListener('account-assignment-changed', syncAccountAssignment);
-        form.addEventListener('account-assignment-changed', () => syncStaffCodePreview(form));
-        form.addEventListener('change', () => syncStaffCodePreview(form));
-        syncAccountAssignment();
+    function getCheckedAreas(form) {
+        return Array.from(form.querySelectorAll('[data-area-checkbox]:checked')).map(cb => cb.value);
+    }
+
+    function setCheckedAreas(form, areas) {
+        const selected = new Set(Array.isArray(areas) ? areas : []);
+        form.querySelectorAll('[data-area-checkbox]').forEach(cb => {
+            cb.checked = selected.has(cb.value);
+        });
+        syncSelectAllState(form);
+    }
+
+    function syncSelectAllState(form) {
+        const checkboxes = Array.from(form.querySelectorAll('[data-area-checkbox]'));
+        const checkedCount = checkboxes.filter(cb => cb.checked).length;
+        const selectAll = form.querySelector('[data-area-select-all]');
+        const badge = form.querySelector('[data-area-count-badge]');
+        const err = form.querySelector('[data-area-validation-error]');
+
+        if (selectAll) {
+            selectAll.checked = checkedCount === checkboxes.length && checkboxes.length > 0;
+            selectAll.indeterminate = checkedCount > 0 && checkedCount < checkboxes.length;
+        }
+        if (badge) {
+            badge.textContent = checkedCount === checkboxes.length
+                ? `All (${checkedCount}/${checkboxes.length})`
+                : `${checkedCount} / ${checkboxes.length}`;
+        }
+        if (err && checkedCount > 0) {
+            err.hidden = true;
+        }
         syncStaffCodePreview(form);
-    });
+    }
 
-    const addUserForm = document.querySelector('#addUserModal [data-account-form]');
-    const addUserRegion = addUserForm.elements.region;
-    const addUserBrand = addUserForm.elements.brand;
-    const addUserBranch = addUserForm.elements.branch;
-    const addUserBranchDatalist = document.getElementById('addDealerBranchOptions');
+    function syncStaffCodePreview(form) {
+        const hint = form.querySelector('[data-staff-code-hint]');
+        if (!hint) return;
+        const isLtoStaff = form.elements.role.value === {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_LTO_STAFF) }};
+        hint.hidden = !isLtoStaff;
+        if (!isLtoStaff) return;
 
-    function syncAddUserAssignment(changedField = null) {
-        const isCnc = addUserForm.elements.role.value === {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_CNC) }};
-        const isBranchRole = ['Dealers', {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_GM) }}].includes(addUserForm.elements.role.value);
-        const isBrandRole = addUserForm.elements.role.value === {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_CENTRAL_ADMIN) }};
-        addUserRegion.disabled = isBrandRole;
-        addUserBranch.disabled = isBrandRole || isCnc;
-        addUserBrand.disabled = isCnc || isBranchRole;
-        addUserRegion.required = !isBrandRole;
-        addUserBranch.required = isBranchRole;
-        addUserBrand.required = isBrandRole;
-        if (isCnc) {
-            const selectedRegion = addUserRegion.value;
-            addUserRegion.replaceChildren(new Option('Select Area / Region', ''));
-            for (const [region, label] of Object.entries(cncRegions)) {
-                addUserRegion.appendChild(new Option(label, region));
-            }
-            addUserRegion.value = Object.keys(cncRegions).includes(selectedRegion) ? selectedRegion : '';
-            return;
-        }
-        if (isBrandRole) {
+        const checkedAreas = getCheckedAreas(form);
+        const previewEl = form.querySelector('[data-staff-code-preview]');
+        if (!previewEl) return;
+
+        if (checkedAreas.length === 0) {
+            previewEl.textContent = 'Select at least one area';
             return;
         }
 
-        if (changedField === 'branch' && addUserBranch.value) {
-            const foundBranch = dealerBranches.find(b => b.branch.toUpperCase() === addUserBranch.value.trim().toUpperCase());
+        const isAll = checkedAreas.length === allRegions.length;
+        const seqKey = isAll ? 'ALL' : checkedAreas[0];
+        const code = form.dataset.staffRegion === seqKey && form.dataset.staffCode
+            ? form.dataset.staffCode
+            : (nextStaffCodes[seqKey] || 'S1');
+
+        if (isAll) {
+            previewEl.textContent = `${code} - All Areas`;
+        } else if (checkedAreas.length === 1) {
+            previewEl.textContent = `${code} - ${checkedAreas[0]}`;
+        } else {
+            previewEl.textContent = `${code} - ${checkedAreas[0]} (+${checkedAreas.length - 1} more)`;
+        }
+    }
+
+    function syncBranchCascading(form, changedField = null) {
+        const regionEl = form.querySelector('[data-branch-region]');
+        const brandEl = form.querySelector('[data-branch-brand]');
+        const branchEl = form.querySelector('[data-branch-select]');
+        if (!regionEl || !brandEl || !branchEl) return;
+
+        if (changedField === 'branch' && branchEl.value) {
+            const foundBranch = dealerBranches.find(b => b.branch.toUpperCase() === branchEl.value.trim().toUpperCase());
             if (foundBranch) {
-                addUserRegion.value = foundBranch.region;
-                addUserBrand.value = foundBranch.brand;
+                regionEl.value = foundBranch.region;
+                brandEl.value = foundBranch.brand;
             }
         }
 
-        let selectedRegion = addUserRegion.value;
-        let selectedBrand = addUserBrand.value;
-        let selectedBranch = addUserBranch.value;
+        let selectedRegion = regionEl.value;
+        let selectedBrand = brandEl.value;
+        let selectedBranch = branchEl.value;
 
         if (changedField === 'brand') {
             const branchesForBrand = selectedBrand
@@ -618,29 +724,28 @@
 
             if (selectedRegion && !compatibleRegions.has(selectedRegion)) {
                 selectedRegion = '';
-                addUserRegion.value = '';
             }
 
-            addUserRegion.innerHTML = '<option value="">Select Area / Region</option>';
+            regionEl.replaceChildren(new Option('Select Area / Region', ''));
             allRegions.forEach(r => {
                 if (!selectedBrand || compatibleRegions.has(r)) {
-                    addUserRegion.appendChild(new Option(r, r));
+                    regionEl.appendChild(new Option(r, r));
                 }
             });
-            addUserRegion.value = selectedRegion;
+            regionEl.value = selectedRegion;
 
             const branchesInRegion = selectedRegion
                 ? dealerBranches.filter(b => b.region === selectedRegion)
                 : dealerBranches;
             const compatibleBrands = new Set(branchesInRegion.map(b => b.brand));
 
-            addUserBrand.innerHTML = '<option value="">None / Corporate</option>';
+            brandEl.replaceChildren(new Option('Select Brand', ''));
             allBrands.forEach(b => {
                 if (!selectedRegion || compatibleBrands.has(b)) {
-                    addUserBrand.appendChild(new Option(b, b));
+                    brandEl.appendChild(new Option(b, b));
                 }
             });
-            addUserBrand.value = selectedBrand;
+            brandEl.value = selectedBrand;
         } else {
             const branchesInRegion = selectedRegion
                 ? dealerBranches.filter(b => b.region === selectedRegion)
@@ -649,34 +754,33 @@
 
             if (selectedBrand && !compatibleBrands.has(selectedBrand)) {
                 selectedBrand = '';
-                addUserBrand.value = '';
             }
 
-            addUserBrand.innerHTML = '<option value="">None / Corporate</option>';
+            brandEl.replaceChildren(new Option('Select Brand', ''));
             allBrands.forEach(b => {
                 if (!selectedRegion || compatibleBrands.has(b)) {
-                    addUserBrand.appendChild(new Option(b, b));
+                    brandEl.appendChild(new Option(b, b));
                 }
             });
-            addUserBrand.value = selectedBrand;
+            brandEl.value = selectedBrand;
 
-            const activeBrand = addUserBrand.value;
+            const activeBrand = brandEl.value;
             const branchesForBrand = activeBrand
                 ? dealerBranches.filter(b => b.brand === activeBrand)
                 : dealerBranches;
             const compatibleRegions = new Set(branchesForBrand.map(b => b.region));
 
-            addUserRegion.innerHTML = '<option value="">Select Area / Region</option>';
+            regionEl.replaceChildren(new Option('Select Area / Region', ''));
             allRegions.forEach(r => {
                 if (!activeBrand || compatibleRegions.has(r)) {
-                    addUserRegion.appendChild(new Option(r, r));
+                    regionEl.appendChild(new Option(r, r));
                 }
             });
-            addUserRegion.value = selectedRegion;
+            regionEl.value = selectedRegion;
         }
 
-        const finalRegion = addUserRegion.value;
-        const finalBrand = addUserBrand.value;
+        const finalRegion = regionEl.value;
+        const finalBrand = brandEl.value;
 
         const compatibleBranches = dealerBranches.filter(b => {
             const matchRegion = !finalRegion || b.region === finalRegion;
@@ -684,137 +788,122 @@
             return matchRegion && matchBrand;
         });
 
-        addUserBranch.innerHTML = '<option value="">Select Branch / Office</option>';
+        branchEl.replaceChildren(new Option('Select Branch / Office', ''));
         compatibleBranches.forEach(b => {
             const opt = new Option(b.label || b.branch, b.branch);
             opt.dataset.region = b.region;
             opt.dataset.brand = b.brand;
-            addUserBranch.appendChild(opt);
+            branchEl.appendChild(opt);
         });
 
-        if (selectedBranch && compatibleBranches.some(b => b.branch.toUpperCase() === selectedBranch.toUpperCase())) {
-            addUserBranch.value = selectedBranch;
-        } else {
-            addUserBranch.value = '';
-        }
+        const matchingBranch = selectedBranch
+            ? compatibleBranches.find(b => b.branch.toUpperCase() === selectedBranch.trim().toUpperCase())
+            : null;
+        branchEl.value = matchingBranch ? matchingBranch.branch : '';
+    }
 
-        if (addUserBranchDatalist) {
-            addUserBranchDatalist.innerHTML = '';
-            compatibleBranches.forEach(b => {
-                const opt = document.createElement('option');
-                opt.value = b.branch;
-                opt.label = `${b.region} - ${b.brand}`;
-                addUserBranchDatalist.appendChild(opt);
+    function syncAccountFormMode(form, { applyRoleDefaults = false } = {}) {
+        const role = form.elements.role.value;
+        const isBranchRole = BRANCH_SCOPED_ROLES.includes(role);
+        const areaSection = form.querySelector('[data-area-checkbox-section]');
+        const branchSection = form.querySelector('[data-branch-assignment-section]');
+        const submittedFlag = form.querySelector('[data-areas-submitted-flag]');
+        const regionEl = form.querySelector('[data-branch-region]');
+        const brandEl = form.querySelector('[data-branch-brand]');
+        const branchEl = form.querySelector('[data-branch-select]');
+        const hintEl = form.querySelector('[data-area-role-hint]');
+
+        if (areaSection) {
+            areaSection.hidden = isBranchRole;
+            areaSection.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+                cb.disabled = isBranchRole;
             });
         }
+        if (submittedFlag) {
+            submittedFlag.disabled = isBranchRole;
+        }
+        if (branchSection) {
+            branchSection.hidden = !isBranchRole;
+        }
+        if (regionEl) {
+            regionEl.disabled = !isBranchRole;
+            regionEl.required = isBranchRole;
+        }
+        if (brandEl) {
+            brandEl.disabled = !isBranchRole;
+            brandEl.required = isBranchRole;
+        }
+        if (branchEl) {
+            branchEl.disabled = !isBranchRole;
+            branchEl.required = isBranchRole;
+        }
+        if (hintEl && !isBranchRole) {
+            hintEl.textContent = ROLE_HINTS[role] || 'Select the area(s) this user can access.';
+        }
+
+        if (isBranchRole) {
+            syncBranchCascading(form, 'branch');
+        } else if (applyRoleDefaults) {
+            if (DEFAULT_ALL_AREAS_ROLES.includes(role)) {
+                setCheckedAreas(form, allRegions);
+            } else {
+                setCheckedAreas(form, []);
+            }
+        } else {
+            syncSelectAllState(form);
+        }
+
+        const passwordPreviewEl = form.querySelector('[data-default-password-preview]');
+        if (passwordPreviewEl) {
+            passwordPreviewEl.textContent = defaultPasswordForRole(role);
+        }
+
+        syncStaffCodePreview(form);
     }
 
-    addUserRegion.addEventListener('change', () => syncAddUserAssignment('region'));
-    addUserBrand.addEventListener('change', () => syncAddUserAssignment('brand'));
-    addUserBranch.addEventListener('change', () => syncAddUserAssignment('branch'));
-    addUserForm.elements.role.addEventListener('change', () => syncAddUserAssignment('role'));
-    syncAddUserAssignment();
+    document.querySelectorAll('[data-account-form]').forEach(form => {
+        const isCreate = form.dataset.formMode === 'create';
+        const selectAll = form.querySelector('[data-area-select-all]');
+        const regionEl = form.querySelector('[data-branch-region]');
+        const brandEl = form.querySelector('[data-branch-brand]');
+        const branchEl = form.querySelector('[data-branch-select]');
 
-    function handleNewBranchAdded(newBranch) {
-        dealerBranches.push(newBranch);
-        if (newBranch.brand && !allBrands.includes(newBranch.brand)) {
-            allBrands.push(newBranch.brand);
-            allBrands.sort((a, b) => a.localeCompare(b));
+        form.elements.role.addEventListener('change', () => {
+            const prevRole = form.dataset.previousRole || '';
+            const nextRole = form.elements.role.value;
+            const applyDefaults = isCreate
+                || (BRANCH_SCOPED_ROLES.includes(prevRole) && !BRANCH_SCOPED_ROLES.includes(nextRole))
+                || (nextRole === {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_LTO_ADMIN) }} && prevRole !== nextRole);
+            form.dataset.previousRole = nextRole;
+            syncAccountFormMode(form, { applyRoleDefaults: applyDefaults });
+        });
+
+        if (selectAll) {
+            selectAll.addEventListener('change', () => {
+                setCheckedAreas(form, selectAll.checked ? allRegions : []);
+            });
         }
 
-        const datalist = document.getElementById('dealerBranchOptions');
-        if (datalist) {
-            const opt = document.createElement('option');
-            opt.value = newBranch.branch;
-            opt.textContent = newBranch.region;
-            datalist.appendChild(opt);
-        }
+        form.querySelectorAll('[data-area-checkbox]').forEach(cb => {
+            cb.addEventListener('change', () => syncSelectAllState(form));
+        });
 
-        const datalistSuggestions = document.getElementById('newBranchBrandSuggestions');
-        if (datalistSuggestions && !Array.from(datalistSuggestions.options).some(o => o.value === newBranch.brand)) {
-            const opt = document.createElement('option');
-            opt.value = newBranch.brand;
-            datalistSuggestions.appendChild(opt);
-        }
+        if (regionEl) regionEl.addEventListener('change', () => syncBranchCascading(form, 'region'));
+        if (brandEl) brandEl.addEventListener('change', () => syncBranchCascading(form, 'brand'));
+        if (branchEl) branchEl.addEventListener('change', () => syncBranchCascading(form, 'branch'));
 
-        addUserRegion.value = newBranch.region;
-        addUserBrand.value = newBranch.brand;
-        syncAddUserAssignment('branch');
-        addUserBranch.value = newBranch.branch;
-        syncStaffCodePreview(addUserForm);
-    }
-
-    const addBranchForm = document.getElementById('addBranchForm');
-    if (addBranchForm) {
-        addBranchForm.addEventListener('submit', async function(e) {
-            e.preventDefault();
-            const alertBox = document.getElementById('addBranchAlert');
-            const submitBtn = document.getElementById('saveBranchSubmitBtn');
-            alertBox.style.display = 'none';
-            alertBox.style.background = '#fee2e2';
-            alertBox.style.color = '#991b1b';
-            alertBox.innerHTML = '';
-            submitBtn.disabled = true;
-            submitBtn.textContent = 'Saving...';
-
-            try {
-                const formData = new FormData(addBranchForm);
-                const response = await fetch(addBranchForm.action, {
-                    method: 'POST',
-                    headers: {
-                        'X-Requested-With': 'XMLHttpRequest',
-                        'Accept': 'application/json'
-                    },
-                    body: formData
-                });
-
-                const data = await response.json();
-
-                if (!response.ok) {
-                    let errorMessage = data.message || 'Failed to add branch.';
-                    if (data.errors) {
-                        errorMessage = Object.values(data.errors).flat().join('<br>');
-                    }
-                    alertBox.innerHTML = errorMessage;
-                    alertBox.style.display = 'block';
-                    submitBtn.disabled = false;
-                    submitBtn.textContent = 'Save Branch';
-                    return;
-                }
-
-                handleNewBranchAdded(data.branch);
-
-                addBranchForm.reset();
-                submitBtn.disabled = false;
-                submitBtn.textContent = 'Save Branch';
-
-                closeModal('addBranchModal');
-                showBranchNotification(`Branch "${data.branch.branch}" added successfully!`);
-            } catch (err) {
-                alertBox.textContent = 'An unexpected network error occurred.';
-                alertBox.style.display = 'block';
-                submitBtn.disabled = false;
-                submitBtn.textContent = 'Save Branch';
+        form.addEventListener('submit', event => {
+            if (!isCreate) return;
+            const role = form.elements.role.value;
+            if (!BRANCH_SCOPED_ROLES.includes(role) && getCheckedAreas(form).length === 0) {
+                event.preventDefault();
+                const err = form.querySelector('[data-area-validation-error]');
+                if (err) err.hidden = false;
             }
         });
-    }
 
-    function showBranchNotification(message) {
-        let toast = document.getElementById('glsBranchToast');
-        if (!toast) {
-            toast = document.createElement('div');
-            toast.id = 'glsBranchToast';
-            toast.style.cssText = 'position: fixed; bottom: 24px; right: 24px; z-index: 10000; background: #0f172a; color: #ffffff; padding: 12px 20px; border-radius: 8px; font-size: 13px; font-weight: 600; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1), 0 4px 6px -2px rgba(0,0,0,0.05); display: flex; align-items: center; gap: 8px; transition: opacity 0.3s ease, transform 0.3s ease; opacity: 0; transform: translateY(10px); pointer-events: none;';
-            document.body.appendChild(toast);
-        }
-        toast.innerHTML = `<svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="#22c55e"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg> ${message}`;
-        toast.style.opacity = '1';
-        toast.style.transform = 'translateY(0)';
-        setTimeout(() => {
-            toast.style.opacity = '0';
-            toast.style.transform = 'translateY(10px)';
-        }, 4000);
-    }
+        syncAccountFormMode(form, { applyRoleDefaults: isCreate });
+    });
 
     function openModal(id) {
         document.getElementById(id).classList.add('open');
@@ -823,18 +912,55 @@
         document.getElementById(id).classList.remove('open');
     }
 
+    function openAddUserModal() {
+        const addForm = document.querySelector('#addUserModal [data-account-form]');
+        if (addForm) {
+            addForm.reset();
+            addForm.elements.role.value = {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_LTO_STAFF) }};
+            const err = addForm.querySelector('[data-area-validation-error]');
+            if (err) err.hidden = true;
+            syncAccountFormMode(addForm, { applyRoleDefaults: true });
+        }
+        openModal('addUserModal');
+    }
+
     function editUserModal(button) {
         const user = JSON.parse(button.dataset.user);
         const editForm = document.getElementById('editUserForm');
         editForm.dataset.staffCode = user.staff_code || '';
-        editForm.dataset.staffRegion = user.region || '';
+        editForm.dataset.staffRegion = (Array.isArray(user.accessible_areas) && user.accessible_areas.length === allRegions.length)
+            ? 'ALL'
+            : ((Array.isArray(user.accessible_areas) && user.accessible_areas[0]) || user.region || '');
+        editForm.dataset.previousRole = user.role === 'Dealers'
+            ? {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_DEALERS) }}
+            : (user.role ?? '');
         editForm.dataset.snapOnSubmit = `tr[data-table-row-key="${user.id}"]`;
         document.getElementById('editUserTitle').textContent = user.name;
-        for (const field of ['name', 'username', 'email', 'role', 'brand', 'branch', 'region']) {
-            document.getElementById('edit' + field[0].toUpperCase() + field.slice(1)).value = user[field] ?? '';
-        }
+
+        document.getElementById('editName').value = user.name ?? '';
+        document.getElementById('editUsername').value = user.username ?? '';
+        document.getElementById('editRole').value = user.role === 'Dealers'
+            ? {{ Illuminate\Support\Js::from(\App\Models\User::ROLE_DEALERS) }}
+            : (user.role ?? '');
+
+        // Reset branch dropdown options to full list before populating
+        const regionEl = document.getElementById('editRegion');
+        const brandEl = document.getElementById('editBrand');
+        const branchEl = document.getElementById('editBranch');
+        regionEl.value = '';
+        brandEl.value = '';
+        branchEl.value = '';
+        syncBranchCascading(editForm);
+        regionEl.value = user.region ?? '';
+        brandEl.value = user.brand ?? '';
+        syncBranchCascading(editForm);
+        branchEl.value = user.branch ?? '';
+        syncBranchCascading(editForm, 'branch');
+
+        setCheckedAreas(editForm, Array.isArray(user.accessible_areas) ? user.accessible_areas : []);
+
         editForm.action = button.dataset.updateUrl;
-        editForm.dispatchEvent(new Event('account-assignment-changed'));
+        syncAccountFormMode(editForm, { applyRoleDefaults: false });
         openModal('editUserModal');
     }
 
@@ -845,8 +971,8 @@
         form.dataset.snapOnSubmit = `tr[data-table-row-key="${button.dataset.resetUserId}"]`;
         document.getElementById('resetPasswordUserName').textContent = button.dataset.userName;
         document.getElementById('resetPasswordUserId').value = button.dataset.resetUserId;
+        document.getElementById('resetDefaultPassword').textContent = button.dataset.defaultPassword;
         openModal('resetPasswordModal');
-        document.getElementById('resetTemporaryPassword').focus();
     }
 
     @if($errors->resetPassword->any())

@@ -14,7 +14,7 @@ class TransferStatusNavigationTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_incoming_badges_are_informational_and_review_links_open_transfer_details(): void
+    public function test_incoming_badges_are_informational(): void
     {
         $source = $this->user(User::ROLE_LTO_STAFF, 'NCR');
         $record = $this->vehicle($source);
@@ -25,7 +25,6 @@ class TransferStatusNavigationTest extends TestCase
             $this->actingAs($this->user($role, 'SOUTH LUZON'));
             $table = $this->get(route('lto.index'))->assertOk();
             $this->assertStaticStatusBadge($table->getContent(), 'For Transfer');
-            $this->assertStatusLink($table->getContent(), 'Review Transfer', $url);
             $this->assertStaticStatusBadge($this->get(route('lto.show', $record))->assertOk()->getContent(), 'For Transfer');
             $this->assertStaticStatusBadge($this->get(route('transfers.index'))->assertOk()->getContent(), 'For Transfer');
             $dashboard = $this->get(route('dashboard'))->assertOk();

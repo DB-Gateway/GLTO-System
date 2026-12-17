@@ -27,7 +27,7 @@ class AdminRegistrationUndo
             $records = LtoRecord::whereKey($items->pluck('lto_record_id')->filter()->all())->orderBy('id')->lockForUpdate()->get();
             $record = $records->firstWhere('id', $item->lto_record_id);
             if ($request->request_type !== LtoRequestWorkflow::REGISTRATION || ! $record
-                || ! in_array($request->status, ['For Approval', 'Approved', 'Paid', 'Released', 'Processing', 'To be verified', 'Closed', 'Finished'], true)
+                || ! in_array($request->status, ['For Approval', 'Approved', 'Paid', 'Accomplished', 'Released', 'Processing', 'To be verified', 'Closed', 'Completed', 'Registered', 'Finished'], true)
                 || $records->contains(fn ($unit) => $unit->isAwaitingTransfer())
                 || $record->paymentRequests()->where('payment_requests.id', '<>', $request->id)->whereNotIn('payment_requests.status', ['Cancelled', 'Rejected'])->exists()
                 || $request->shortPaymentRfps()->whereNotIn('status', ['Cancelled', 'Rejected'])->exists()) {
@@ -54,6 +54,17 @@ class AdminRegistrationUndo
                     throw ValidationException::withMessages(['maintenance' => 'This vehicle has no verification to undo.']);
                 }
                 $item->update(['registration_verified_by' => null, 'registration_verified_at' => null]);
+            } elseif ($action === 'original_cr') {
+                if (! $record->has_original_cr && ! $item->has_original_cr) {
+                    throw ValidationException::withMessages(['maintenance' => 'Original CR confirmation is already not set.']);
+                }
+                $record->update([
+                    'has_original_cr' => false,
+                    'original_cr_confirmed_at' => null,
+                    'original_cr_confirmed_by' => null,
+                    'updated_by' => $actor->id,
+                ]);
+                $item->update(['has_original_cr' => false]);
             } else {
                 abort(404);
             }

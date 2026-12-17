@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Services\DatabaseBackup;
+use App\Services\RecoveryBackup;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -32,6 +33,8 @@ class DatabaseBackupTest extends TestCase
         $this->get(route('admin.database-backup.index'))->assertRedirect(route('login'));
         $this->post(route('admin.database-backup.download'), ['scope' => 'full'])
             ->assertRedirect(route('login'));
+        $this->post(route('admin.database-backup.pending-uploads'))->assertRedirect(route('login'));
+        $this->post(route('admin.database-backup.snapshot', 'missing'))->assertRedirect(route('login'));
     }
 
     #[DataProvider('unauthorizedRoles')]
@@ -41,6 +44,8 @@ class DatabaseBackupTest extends TestCase
 
         $this->actingAs($user)->get(route('admin.database-backup.index'))->assertForbidden();
         $this->post(route('admin.database-backup.download'), ['scope' => 'full'])->assertForbidden();
+        $this->post(route('admin.database-backup.pending-uploads'))->assertForbidden();
+        $this->post(route('admin.database-backup.snapshot', 'missing'))->assertForbidden();
         $this->get(route('dashboard'))->assertOk()->assertDontSee(route('admin.database-backup.index'));
     }
 
@@ -93,6 +98,70 @@ class DatabaseBackupTest extends TestCase
         $this->assertDatabaseCount('users', 1);
     }
 
+    public function test_recovery_screen_lists_downloads_in_manila_time(): void
+    {
+        $snapshotId = 'snapshot-1';
+        $this->mock(RecoveryBackup::class, function ($mock) use ($snapshotId): void {
+            $mock->shouldReceive('snapshots')->once()->andReturn([[
+                'id' => $snapshotId,
+                'created_at' => '2026-12-03T04:00:00+00:00',
+                'file_count' => 10,
+                'missing_file_count' => 1,
+                'upload_count' => 2,
+                'new_object_count' => 3,
+            ]]);
+            $mock->shouldReceive('pendingUploadCount')->once()->andReturn(1);
+        });
+
+        $this->actingAs($this->administrator())->get(route('admin.database-backup.index'))->assertOk()
+            ->assertSeeText('Database and upload recovery')
+            ->assertSeeText('1 copy waiting for the next snapshot.')
+            ->assertSeeText('1 missing')
+            ->assertSeeText('Dec 3, 2026 12:00 PM')
+            ->assertSee(route('admin.database-backup.pending-uploads'))
+            ->assertSee(route('admin.database-backup.snapshot', $snapshotId));
+    }
+
+    public function test_administrator_can_download_private_recovery_archives(): void
+    {
+        Storage::disk('local')->put('scheduled-recovery.zip', 'scheduled archive');
+        Storage::disk('local')->put('pending-uploads.zip', 'pending archive');
+        $scheduledPath = Storage::disk('local')->path('scheduled-recovery.zip');
+        $pendingPath = Storage::disk('local')->path('pending-uploads.zip');
+        $this->mock(RecoveryBackup::class, function ($mock) use ($scheduledPath, $pendingPath): void {
+            $mock->shouldReceive('download')->once()->with('snapshot-1')
+                ->andReturn(['path' => $scheduledPath, 'filename' => 'scheduled-recovery.zip']);
+            $mock->shouldReceive('downloadPendingUploads')->once()
+                ->andReturn(['path' => $pendingPath, 'filename' => 'pending-uploads.zip']);
+        });
+
+        try {
+            $this->actingAs($this->administrator());
+            $snapshot = $this->post(route('admin.database-backup.snapshot', 'snapshot-1'))
+                ->assertOk()->assertDownload('scheduled-recovery.zip');
+            $pending = $this->post(route('admin.database-backup.pending-uploads'))
+                ->assertOk()->assertDownload('pending-uploads.zip');
+
+            foreach ([$snapshot, $pending] as $response) {
+                $response->assertHeader('Content-Type', 'application/zip');
+                $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+                $this->assertStringContainsString('private', $response->headers->get('Cache-Control'));
+            }
+        } finally {
+            Storage::disk('local')->delete(['scheduled-recovery.zip', 'pending-uploads.zip']);
+        }
+    }
+
+    public function test_missing_recovery_snapshot_returns_not_found(): void
+    {
+        $this->mock(RecoveryBackup::class, function ($mock): void {
+            $mock->shouldReceive('download')->once()->with('missing')->andReturnNull();
+        });
+
+        $this->actingAs($this->administrator())->post(route('admin.database-backup.snapshot', 'missing'))
+            ->assertNotFound();
+    }
+
     #[DataProvider('invalidBackupRequests')]
     public function test_invalid_scopes_and_table_names_are_rejected(array $payload, string $field): void
     {
@@ -117,6 +186,16 @@ class DatabaseBackupTest extends TestCase
             'SQL injection' => [['scope' => 'tables', 'tables' => ['users; DROP TABLE users; --']], 'tables.0'],
             'command option injection' => [['scope' => 'tables', 'tables' => ['--all-databases']], 'tables.0'],
         ];
+    }
+
+    public function test_invalid_nested_table_selection_can_be_redisplayed(): void
+    {
+        $index = route('admin.database-backup.index');
+        $this->actingAs($this->administrator())->from($index)->post(route('admin.database-backup.download'), [
+            'scope' => 'tables', 'tables' => [['users']],
+        ])->assertRedirect($index)->assertSessionHasErrors('tables.0');
+
+        $this->get($index)->assertOk();
     }
 
     public function test_full_backup_restores_all_tables_and_data_without_changing_the_source(): void

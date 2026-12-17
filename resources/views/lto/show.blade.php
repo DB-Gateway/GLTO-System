@@ -1,19 +1,30 @@
 @extends('layouts.app')
 
 @php
-    $isModalEmbed = request()->boolean('modal');
-    $activeSection = $isModalEmbed ? 'vehicle' : ($activeSection ?? 'vehicle');
-    $requestedSection = $isModalEmbed ? 'vehicle' : ($requestedSection ?? 'vehicle');
+    $record = $record ?? null;
+    $hasRecord = $record !== null;
+    $isRecordVisible = $isRecordVisible ?? $hasRecord;
     $linkedRfps = $linkedRfps ?? collect();
     $rfpSection = $rfpSection ?? null;
+    $rfpSections = $rfpSections ?? ($rfpSection !== null ? [$rfpSection] : []);
     $linkedTransfers = $linkedTransfers ?? collect();
     $transferSection = $transferSection ?? null;
     $linkedTransmittals = $linkedTransmittals ?? collect();
     $transmittalSection = $transmittalSection ?? null;
 
-    $hasRequestSection = !$isModalEmbed && $rfpSection !== null;
-    $hasTransferSection = !$isModalEmbed && ($transferSection !== null || ($requestedSection === 'transfer' && auth()->user()->can('view-area-transfers')));
-    $hasTransmittalSection = !$isModalEmbed && ($transmittalSection !== null || ($requestedSection === 'transmittal' && auth()->user()->can('view-customer-transmittals')));
+    $canViewTransferSection = auth()->user()->can('view-area-transfers');
+    $isModalEmbed = request()->boolean('modal');
+    $isTransferModalEmbed = $isModalEmbed && $canViewTransferSection && (request()->query('section') === 'transfer' || (!$hasRecord && $transferSection !== null));
+    $isVehicleModalEmbed = $isModalEmbed && $hasRecord && !$isTransferModalEmbed;
+    $activeSection = $isTransferModalEmbed
+        ? 'transfer'
+        : ($isVehicleModalEmbed ? 'vehicle' : ($activeSection ?? ($hasRecord ? 'vehicle' : 'request')));
+    $requestedSection = $isTransferModalEmbed
+        ? 'transfer'
+        : ($isVehicleModalEmbed ? 'vehicle' : ($requestedSection ?? $activeSection));
+    $hasRequestSection = !$isModalEmbed && count($rfpSections) > 0;
+    $hasTransferSection = ($isTransferModalEmbed || !$isModalEmbed) && $canViewTransferSection && ($transferSection !== null || ($hasRecord && $requestedSection === 'transfer'));
+    $hasTransmittalSection = !$isModalEmbed && ($transmittalSection !== null || ($hasRecord && $requestedSection === 'transmittal' && auth()->user()->can('view-customer-transmittals')));
 @endphp
 
 @push('styles')
@@ -26,20 +37,62 @@
         <link rel="stylesheet" href="{{ asset('css/transfers.css') }}?v={{ filemtime(public_path('css/transfers.css')) }}">
         <link rel="stylesheet" href="{{ asset('css/transfer-show.css') }}?v={{ filemtime(public_path('css/transfer-show.css')) }}">
     @endif
-    @if($hasTransmittalSection)
-        <link rel="stylesheet" href="{{ asset('css/customer-transmittal.css') }}?v={{ filemtime(public_path('css/customer-transmittal.css')) }}">
-    @endif
 @endpush
 
+@if($hasTransmittalSection)
+    @pushOnce('styles', 'customer-transmittal-css')
+        <link rel="stylesheet" href="{{ asset('css/customer-transmittal.css') }}?v={{ filemtime(public_path('css/customer-transmittal.css')) }}">
+    @endPushOnce
+@endif
+
 @if($transmittalSection !== null)
-    @push('scripts')
+    @pushOnce('scripts', 'customer-transmittal-upload-js')
         <script src="{{ asset('js/customer-transmittal-upload.js') }}?v={{ filemtime(public_path('js/customer-transmittal-upload.js')) }}" defer></script>
-    @endpush
+    @endPushOnce
 @endif
 
 @section('content')
+@if(!$hasRecord)
+    <div class="unified-show-page" data-unified-show-page data-active-section="{{ $activeSection }}">
+        @if($hasRequestSection)
+            <section id="section-request" class="unified-show-section unified-show-section--focused" data-show-section="request" tabindex="-1">
+                @include('rfp._show-content', [...$rfpSection, 'embedded' => false])
+            </section>
+        @elseif($hasTransferSection && $transferSection)
+            <section id="section-transfer" class="unified-show-section unified-show-section--focused" data-show-section="transfer" tabindex="-1">
+                @include('transfers._show-content', [...$transferSection, 'embedded' => $isTransferModalEmbed])
+            </section>
+        @elseif($hasTransmittalSection && $transmittalSection)
+            <section id="section-transmittal" class="unified-show-section unified-show-section--focused" data-show-section="transmittal" tabindex="-1">
+                @include('customer-transmittals._show-content', [...$transmittalSection, 'embedded' => false])
+            </section>
+        @endif
+    </div>
+    @if($hasRequestSection || $hasTransmittalSection)
+        <x-document-viewer context="rfp" />
+    @endif
+    @if($hasTransferSection)
+        <x-document-viewer context="transfer" />
+    @endif
+    @if($isTransferModalEmbed && session('success'))
+        @push('scripts')
+            <script>
+                if (window.parent && window.parent !== window) {
+                    window.parent.postMessage({
+                        type: 'gls:transfer-updated',
+                        transferId: @json($transferSection['transfer']?->id ?? (int) request()->query('transfer_id')),
+                        transferIds: @json(session('transfer_decision_completed.transfer_ids') ?? array_values(array_filter([$transferSection['transfer']?->id ?? (int) request()->query('transfer_id')]))),
+                        recordId: null,
+                        decision: @json(session('transfer_decision_completed')),
+                    }, window.location.origin);
+                }
+            </script>
+        @endpush
+    @endif
+@else
 @php
     $timelineSteps = $timelineSteps ?? app(\App\Services\RequestTimelineService::class)->getVehicleTimelineSteps($record, auth()->user());
+    $transferredLifecycle = collect($timelineSteps)->contains('transferred_registration', true);
     $completedStepsCount = $completedStepsCount ?? collect($timelineSteps)->filter(fn($s) => $s['status'] === 'completed')->count();
     $totalStepsCount = $totalStepsCount ?? count($timelineSteps);
     $vehicleDisplayStatus = $vehicleDisplayStatus ?? app(\App\Services\LtoRequestWorkflow::class)->vehicleDisplayStatus($record, auth()->user());
@@ -60,7 +113,8 @@
         ? (in_array(request('transmittal_stage'), ['or_cr', 'plate', 'original_cr'], true)
             ? request('transmittal_stage') : (($record->canConfirmFollowUpPhysicalPlateReceipt() || $record->dealerReceiptComplete()) ? 'plate' : 'or_cr'))
         : 'combined');
-    $dealerTransmittalSteps = (auth()->user()->isDealers() || auth()->user()->isCNC())
+    $isDealerReceivingViewer = auth()->user()->isDealers();
+    $dealerTransmittalSteps = ($isDealerReceivingViewer || auth()->user()->isCNC() || auth()->user()->can('administer-processing-records'))
         ? app(\App\Services\DealerReceivingStage::class)->plannedSteps($record)
         : collect();
     $selectedDealerStep = null;
@@ -84,201 +138,127 @@
     $navFromParams = $navFrom !== null ? ['from' => $navFrom] : [];
     $backFallbackUrl = \App\Support\NavigationContext::fallbackIndexRoute(request(), auth()->user());
     $hasMultipleSections = $hasRequestSection || $hasTransferSection || $hasTransmittalSection;
+    $isCncVehicleViewer = auth()->user()->isCNC();
+    $isDealerOrCncViewer = auth()->user()->isDealerPortalViewer() || $isCncVehicleViewer;
+    $embedRegistrationInDealerCard = $isDealerOrCncViewer
+        && $hasRequestSection
+        && !empty($rfpSections[0]['rfp'])
+        && $rfpSections[0]['rfp']->request_type === 'LTO Registration Fees';
 @endphp
-<div class="unified-show-page vehicle-show-grid-container" data-unified-show-page data-active-section="{{ $activeSection }}">
+<div class="unified-show-page vehicle-show-grid-container {{ ($isModalEmbed || $isDealerOrCncViewer) ? 'vehicle-show-grid-container--no-lifecycle' : '' }}" data-unified-show-page data-active-section="{{ $activeSection }}" @if($transferredLifecycle) data-transferred-lifecycle @endif>
     <div class="vehicle-main-column">
         {{-- SECTION 1: VEHICLE DETAILS --}}
-        <section id="section-vehicle" class="unified-show-section {{ $activeSection === 'vehicle' ? 'unified-show-section--focused' : '' }}" data-show-section="vehicle" tabindex="-1" @if($hasMultipleSections) data-no-snap @endif>
-            <div style="margin-bottom: 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;">
-                <div>
-                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                        @php
-                            $isCncVehicleViewer = auth()->user()->isCNC();
-                            $cncVehicleSignedForm = $isCncVehicleViewer ? $record->cncSignedTransmittal() : null;
-                            if ($cncVehicleSignedForm && !$linkedTransmittals->contains('id', $cncVehicleSignedForm->id)) {
-                                $cncVehicleSignedForm = null;
-                            }
-                        @endphp
-                        <span class="badge" style="background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 600; padding: 3px 8px;">{{ $record->region ?: $record->branch }}</span>
-                        @if(auth()->user()->isLTOSupervisor() || auth()->user()->isITAdmin() || auth()->user()->isLTOAdmin())
-                            @php
-                                $responsible = $record->responsibleStaff();
-                            @endphp
-                            <span class="rfp-responsible-lowkey" title="Staff responsible for this vehicle" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#64748b;font-weight:500;">
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.75;" aria-hidden="true"><path d="M19 21v-2a4 4 0 00-4-4H9a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                                Responsible: <strong style="color:#475569;font-weight:600;">{{ $responsible?->staffLabel() ?: 'Unassigned' }}</strong>
-                            </span>
-                        @endif
-                    </div>
-                </div>
-
-                @unless($isModalEmbed)
+        @unless($isTransferModalEmbed)
+        <section id="section-vehicle" class="unified-show-section {{ $activeSection === 'vehicle' ? 'unified-show-section--focused' : '' }} {{ request()->query('from') === 'transmittals' && request()->filled('transmittal_id') ? 'unified-show-section--transmittal-origin' : '' }}" data-show-section="vehicle" tabindex="-1" @if($hasMultipleSections) data-no-snap @endif>
+            @unless($isModalEmbed)
+            <div class="vehicle-show-header-bar">
                 <div class="vehicle-show-actions rfp-actions">
                     <x-back-link :fallback="$backFallbackUrl" />
-                    @if($cncVehicleSignedForm)
-                        <a href="{{ route('customer-transmittals.preview', $cncVehicleSignedForm) }}"
-                           class="btn btn-primary lto-doc-preview-trigger"
-                           data-preview-url="{{ route('customer-transmittals.preview', $cncVehicleSignedForm) }}"
-                           data-download-url="{{ route('customer-transmittals.preview', [$cncVehicleSignedForm, 'download' => 1]) }}"
-                           data-doc-title="Signed Transmittal Form ({{ $cncVehicleSignedForm->reference() }})"
-                           data-doc-vehicle="CS {{ $displayCsNo }}"
-                           data-filename="{{ $cncVehicleSignedForm->original_name ?: 'signed-transmittal.pdf' }}"
-                           data-audit="Uploaded by {{ $cncVehicleSignedForm->uploadedBy?->name ?: 'LTO team' }}"
-                           data-loading-skip
-                           aria-haspopup="dialog">View Signed Transmittal Form</a>
+                    @if($isRecordVisible)
+                        @can('edit-vehicle-records')
+                            @unless($record->isAwaitingTransfer())
+                                <a href="{{ route('lto.edit', ['record' => $record, ...$navFromParams]) }}" class="btn {{ $isClosedBadge ? 'btn-primary' : 'btn-secondary' }}">Edit Vehicle</a>
+                            @endunless
+                        @endcan
                     @endif
                     @php
-                        $canPrepareThisTransmittal = ($transmittalSelectable ?? (!$record->customer_transmittal_id && (\App\Services\LtoRequestWorkflow::isPendingTransmittalStatus($vehicleDisplayStatus) || in_array($vehicleDisplayStatus, ['Registered', 'REGISTERED', 'Partially Registered'], true))))
-                            && (auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor());
-                        $hasPendingStep1Scan = $record->customerTransmittal && ! $record->customerTransmittal->isTransmitted()
-                            && (auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor());
-                        $hasPendingOrCrScan = $record->orCrTransmittal && ! $record->orCrTransmittal->isTransmitted()
-                            && (auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor());
-                        $hasPendingStep2Scan = $record->physicalPlateTransmittal && ! $record->physicalPlateTransmittal->isTransmitted()
-                            && (auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor());
-                        $hasPendingOriginalCrScan = $record->originalCrTransmittal && ! $record->originalCrTransmittal->isTransmitted()
-                            && (auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor());
+                        $uploadedLtoTransmittals = !$isDealerOrCncViewer
+                            ? collect($transmittalSection['printableTransmittals'] ?? [])
+                                ->filter(fn ($entry) => ($entry['form'] ?? null)?->isTransmitted() && filled($entry['form']->path))
+                                ->values()
+                                ->all()
+                            : [];
                     @endphp
-                    @if($hasPendingStep1Scan)
-                        <a href="{{ route('customer-transmittals.show', $record->customerTransmittal) }}#signedTransmittal" class="btn btn-primary">Upload Signed Transmittal ({{ $record->customerTransmittal->reference() }})</a>
-                    @elseif($hasPendingOrCrScan)
-                        <a href="{{ route('customer-transmittals.show', $record->orCrTransmittal) }}#signedTransmittal" class="btn btn-primary">Upload OR/CR Scan ({{ $record->orCrTransmittal->reference() }})</a>
-                    @elseif($hasPendingStep2Scan)
-                        <a href="{{ route('customer-transmittals.show', $record->physicalPlateTransmittal) }}#signedTransmittal" class="btn btn-primary">Upload Physical Plate Scan ({{ $record->physicalPlateTransmittal->reference() }})</a>
-                    @elseif($hasPendingOriginalCrScan)
-                        <a href="{{ route('customer-transmittals.show', $record->originalCrTransmittal) }}#signedTransmittal" class="btn btn-primary">Upload Original CR Scan ({{ $record->originalCrTransmittal->reference() }})</a>
-                    @elseif($canPrepareThisTransmittal && $record->usesDocumentScopedTransmittal())
-                        <a href="#section-transmittal" class="btn btn-primary">Open Transmittal</a>
-                    @elseif($canPrepareThisTransmittal)
-                        <a id="customer-transmittal" href="{{ route('customer-transmittals.create', ['record_ids' => [$record->id]]) }}" class="btn btn-primary">{{ $record->isReadyForPhysicalPlateTransmittal() ? 'Prepare Physical Plate Transmittal' : 'Prepare '.$transmittalLabel }}</a>
-                    @endif
-                    @if($primaryRfp)
-                        @include('admin._request-controls', ['rfp' => $primaryRfp, 'showRemoval' => false])
-                    @endif
-                    @can('manage-vehicle-records')
-                        @unless($record->isAwaitingTransfer())
-                            <a href="{{ route('lto.edit', ['record' => $record, ...$navFromParams]) }}" class="btn {{ $isClosedBadge ? 'btn-primary' : 'btn-secondary' }}">Edit Vehicle</a>
-                        @endunless
-                    @endcan
-                    @can('delete-vehicle-records')
-                        @unless($record->isAwaitingTransfer())
-                            <form method="POST" action="{{ route('lto.destroy', $record) }}" data-confirm-password data-confirm="Are you sure you want to delete this vehicle record?" data-confirm-title="Delete vehicle record?" data-confirm-accept="Delete record" data-confirm-tone="danger" style="margin: 0;">
-                                @csrf
-                                @method('DELETE')
-                                <button type="submit" class="btn btn-secondary" style="color: #dc2626;">Delete Vehicle</button>
-                            </form>
-                        @endunless
-                    @endcan
-                    @include('transfers._transfer-modal', ['record' => $record, 'showTransferredBadge' => false, 'showPendingBadge' => false])
-                    @if($canSubmitRegistrationRfp && !$record->isAwaitingTransfer())
-                        <a href="{{ route('lto.index', ['compose_record' => $record->id, 'compose_type' => 'registration']) }}" class="btn {{ $isClosedBadge ? 'btn-secondary' : 'btn-primary' }}">Submit Registration RFP</a>
+                    @if($hasRequestSection && !empty($rfpSections[0]))
+                        @include('rfp._header-actions', [
+                            ...$rfpSections[0],
+                            'companionRfpSections' => array_slice($rfpSections, 1),
+                            'transmittalPrintableEntries' => $uploadedLtoTransmittals,
+                        ])
+                    @elseif(!$isDealerOrCncViewer && $hasTransmittalSection && !empty($uploadedLtoTransmittals))
+                        @foreach($uploadedLtoTransmittals as $printableEntry)
+                            <button type="button"
+                                    class="btn btn-primary"
+                                    data-transmittal-document-open="{{ $printableEntry['modalId'] }}"
+                                    aria-haspopup="dialog"
+                                    aria-controls="{{ $printableEntry['modalId'] }}"
+                                    aria-expanded="{{ !empty($printableEntry['isPrintOpen']) ? 'true' : 'false' }}">
+                                {{ $printableEntry['buttonLabel'] }}
+                            </button>
+                        @endforeach
                     @endif
                 </div>
-                @endunless
             </div>
-
-            @unless($isCncVehicleViewer)
-                <x-transfer-ongoing-notice :target="$record" />
             @endunless
 
-            @if(auth()->user()->isDealers() || (auth()->user()->isCNC() && $dealerTransmittalSteps->isNotEmpty()))
-                @include('lto._transmittal-stages')
+            @if($canViewTransferSection)
+                <x-transfer-ongoing-notice :target="$record" />
+            @endif
+
+            @if($isDealerOrCncViewer && !($isGroupView ?? false))
+                @include('lto._vehicle-info-card')
             @endif
             @include('lto._manual-source-document')
-            @include('lto._dealer-receipt-documents')
-            @unless($record->wasImportedClosed())
-            <div class="table-card" style="padding: 24px;">
-                <div class="vehicle-form-layout vehicle-form-single-col" style="margin-bottom: 0;">
-                    <div class="vehicle-details-container">
-                        <h3 class="vehicle-section-title" style="margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
-                            <span>Vehicle Information</span>
-                            @unless($isCncVehicleViewer)
-                                @include('transfers._pending-badge', ['target' => $record])
-                                @include('transfers._transferred-badge', ['target' => $record])
-                            @endunless
-                        </h3>
-                        <dl class="vehicle-details-grid">
-                            <div class="vehicle-detail-card">
-                                <dt style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">BRAND</dt>
-                                <dd style="margin: 0; font-size: 14px; font-weight: 600; color: #0f172a; overflow-wrap: anywhere;">{{ filled($record->brand) ? $record->brand : '-' }}</dd>
-                            </div>
-                            @foreach(\App\Support\VehicleFields::definitions() as $field => $definition)
-                                @php
-                                    $value = $record->{$field};
-                                    if ($value instanceof \DateTimeInterface) {
-                                        $value = $value->format('Y-m-d');
-                                    } elseif ($field === 'cs_no' && filled($value)) {
-                                        $value = mb_strtoupper((string) $value, 'UTF-8');
-                                    }
-                                @endphp
-                                <div class="vehicle-detail-card">
-                                    <dt style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">{{ $definition['label'] }}</dt>
-                                    <dd data-registration-field="{{ $field }}" style="margin: 0; font-size: 14px; font-weight: 600; color: #0f172a; overflow-wrap: anywhere; @if(in_array($field, ['cs_no', 'engine_no', 'chassis_no'], true)) font-family: monospace; @endif">{{ filled($value) ? $value : '-' }}<x-accepted-document-mismatch :field="$field" :accepted-fields="$acceptedMismatchFields ?? []" :mismatch-details="$acceptedMismatchDetails[$field] ?? []" /></dd>
-                                </div>
-                                @if(!$isCncVehicleViewer && $field === 'plate_assignment' && $record->shouldShowPhysicalPlate())
-                                    <div class="vehicle-detail-card">
-                                        <dt style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">Physical Plate</dt>
-                                        <dd style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: #0f172a;">
-                                            @include('components.physical-plate-confirmation', ['plateRecord' => $record])
-                                        </dd>
-                                    </div>
-                                    <div class="vehicle-detail-card">
-                                        <dt style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">Original CR Copy</dt>
-                                        <dd style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: #0f172a;">
-                                            @include('components.original-cr-confirmation', ['crRecord' => $record])
-                                        </dd>
-                                    </div>
-                                @endif
-                            @endforeach
-                            @foreach($vehiclePlateRequests as $plateRequest)
-                                @php
-                                    $requestedPlate = trim((string) ($plateRequest['plate_number'] ?? ''));
-                                @endphp
-                                <div class="vehicle-detail-card">
-                                    <dt style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">{{ $plateRequest['item_name'] }}</dt>
-                                    <dd style="margin: 0; font-size: 14px; font-weight: 600; color: #0f172a; overflow-wrap: anywhere;">
-                                        {{ $requestedPlate ?: '-' }}
-                                        @if(($plateRequest['item_name'] ?? '') === 'Regular Plate Request' && $requestedPlate !== '')
-                                            <div style="font-size:11px;color:#64748b;font-weight:500;">Plate Ending Number is: {{ substr(preg_replace('/\s+/', '', $requestedPlate), -1) }}</div>
-                                        @endif
-                                        @if($canViewRequestFees)
-                                            <div style="font-size:11px;color:#64748b;font-weight:500;">Amount: ₱{{ number_format((float) ($plateRequest['amount'] ?? 0), 2) }}</div>
-                                        @endif
-                                    </dd>
-                                </div>
-                            @endforeach
-                        </dl>
-                    </div>
-                </div>
-            </div>
+            @if($isCncVehicleViewer)
+                @include('lto._cnc-bank-transmittal-card')
+            @else
+                @include('admin._vehicle-uploaded-undo-controls', ['record' => $record])
+                @include('lto._dealer-receipt-documents')
+            @endif
+            @unless($isDealerOrCncViewer || ($isGroupView ?? false))
+                @include('lto._vehicle-info-card')
             @endunless
             @include('lto._imported-registration')
         </section>
+        @endunless
 
-        {{-- SECTION 2: PAYMENT REQUEST / REGISTRATION DOCUMENTS (rfp/show.blade.php) --}}
+        @section('unified-vehicle-registration')
         @if($hasRequestSection)
+            @php
+                $registrationRfpSections = collect($rfpSections)
+                    ->filter(fn (array $section) => ($section['rfp']?->request_type ?? null) === 'LTO Registration Fees')
+                    ->values();
+                $shortPaymentRfpSections = collect($rfpSections)
+                    ->reject(fn (array $section) => ($section['rfp']?->request_type ?? null) === 'LTO Registration Fees')
+                    ->values();
+                $renderMultiRegistrationSections = $registrationRfpSections->count() > 1;
+            @endphp
             <section id="section-request" class="unified-show-section {{ $activeSection === 'request' ? 'unified-show-section--focused' : '' }}" data-show-section="request" tabindex="-1" @if($hasMultipleSections) data-no-snap @endif>
-                @if($linkedRfps->count() > 1)
-                    <div class="unified-show-section-switcher no-print">
-                        @foreach($linkedRfps as $rfpOption)
-                            <a href="{{ route('lto.show', ['record' => $record, 'section' => 'request', 'rfp_id' => $rfpOption->id, ...$navFromParams]) }}#section-request"
-                               class="btn btn-sm {{ (int) $rfpOption->id === (int) $rfpSection['rfp']->id ? 'btn-primary' : 'btn-secondary' }}">
-                                {{ $rfpOption->request_series_code ?: $rfpOption->rfp_number }}
-                            </a>
-                        @endforeach
-                    </div>
+                @if($renderMultiRegistrationSections)
+                    @foreach($registrationRfpSections as $regSectionIndex => $regSection)
+                        @include('rfp._show-content', [
+                            ...$regSection,
+                            'embedded' => true,
+                            'hideHeaderActions' => true,
+                            'skipRegistrationDocuments' => $embedRegistrationInDealerCard,
+                            'registrationSectionIndex' => $regSectionIndex,
+                            'showRegistrationSeriesHeading' => true,
+                            'rfpModalId' => $regSectionIndex === 0 ? 'rfp-document-modal' : 'rfp-document-modal-'.$regSection['rfp']->id,
+                            'companionRfpSections' => $regSectionIndex === 0 ? $shortPaymentRfpSections->all() : [],
+                            'transmittalPrintableEntries' => $transmittalSection['printableTransmittals'] ?? [],
+                        ])
+                    @endforeach
+                @else
+                    @include('rfp._show-content', [
+                        ...$rfpSections[0],
+                        'embedded' => true,
+                        'hideHeaderActions' => true,
+                        'skipRegistrationDocuments' => $embedRegistrationInDealerCard,
+                        'companionRfpSections' => array_slice($rfpSections, 1),
+                        'transmittalPrintableEntries' => $transmittalSection['printableTransmittals'] ?? [],
+                    ])
                 @endif
-                @include('rfp._show-content', [...$rfpSection, 'embedded' => true])
             </section>
         @endif
+        @endsection
 
-        {{-- SECTION 3: AREA TRANSFER (transfers/show.blade.php) --}}
+        @section('unified-vehicle-transfer')
         @if($hasTransferSection)
             <section id="section-transfer" class="unified-show-section {{ $activeSection === 'transfer' ? 'unified-show-section--focused' : '' }}" data-show-section="transfer" tabindex="-1" @if($hasMultipleSections) data-no-snap @endif>
                 @if($linkedTransfers->count() > 1)
                     <div class="unified-show-section-switcher no-print">
                         @foreach($linkedTransfers as $transferOption)
-                            <a href="{{ route('lto.show', ['record' => $record, 'section' => 'transfer', 'transfer_id' => $transferOption->id, ...$navFromParams]) }}#section-transfer"
+                            <a href="{{ route('lto.show', ['record' => $record, 'section' => 'transfer', 'transfer_id' => $transferOption->id, ...$navFromParams, ...($isTransferModalEmbed ? ['modal' => 1] : [])]) }}#section-transfer"
                                class="btn btn-sm {{ $transferSection && (int) $transferOption->id === (int) $transferSection['transfer']->id ? 'btn-primary' : 'btn-secondary' }}">
                                 {{ $transferOption->from_area }} &rarr; {{ $transferOption->to_area }} ({{ $transferOption->status }})
                             </a>
@@ -295,22 +275,28 @@
                 @endif
             </section>
         @endif
+        @endsection
+
+        @if($transferredLifecycle)
+            @yield('unified-vehicle-transfer')
+            @yield('unified-vehicle-registration')
+        @else
+            @yield('unified-vehicle-registration')
+            @yield('unified-vehicle-transfer')
+        @endif
 
         {{-- SECTION 4: TRANSMITTALS (customer-transmittals/show.blade.php) --}}
         @if($hasTransmittalSection)
             <section id="section-transmittal" class="unified-show-section {{ $activeSection === 'transmittal' ? 'unified-show-section--focused' : '' }}" data-show-section="transmittal" tabindex="-1" @if($hasMultipleSections) data-no-snap @endif>
-                @if($linkedTransmittals->count() > 1)
-                    <div class="unified-show-section-switcher no-print">
-                        @foreach($linkedTransmittals as $transmittalOption)
-                            <a href="{{ route('lto.show', ['record' => $record, 'section' => 'transmittal', 'transmittal_id' => $transmittalOption->id, ...$navFromParams]) }}#section-transmittal"
-                               class="btn btn-sm {{ $transmittalSection && (int) $transmittalOption->id === (int) $transmittalSection['transmittal']->id ? 'btn-primary' : 'btn-secondary' }}">
-                                {{ $transmittalOption->reference() }}
-                            </a>
-                        @endforeach
-                    </div>
-                @endif
                 @if($transmittalSection)
-                    @include('customer-transmittals._show-content', [...$transmittalSection, 'embedded' => true, 'returnRecordId' => $record->id, 'returnFrom' => $navFrom])
+                    @include('customer-transmittals._show-content', [
+                        ...$transmittalSection,
+                        'embedded' => true,
+                        'hidePrintableButtons' => !auth()->user()->can('administer-processing-records'),
+                        'hideSignedSection' => $isDealerOrCncViewer,
+                        'returnRecordId' => $record->id,
+                        'returnFrom' => $navFrom,
+                    ])
                 @else
                     <div class="table-card" style="padding: 20px;">
                         <h3 class="vehicle-section-title" style="margin-top:0;">Transmittals</h3>
@@ -324,11 +310,25 @@
         @endif
     </div>
 
-    @unless($isModalEmbed)
+    @unless($isModalEmbed || $isDealerOrCncViewer)
         @include('lto._processing-lifecycle')
     @endunless
 </div>
-@if($isModalEmbed && session('success'))
+@if($isTransferModalEmbed && session('success'))
+    @push('scripts')
+        <script>
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({
+                    type: 'gls:transfer-updated',
+                    transferId: @json($transferSection['transfer']?->id ?? (int) request()->query('transfer_id')),
+                    transferIds: @json(session('transfer_decision_completed.transfer_ids') ?? array_values(array_filter([$transferSection['transfer']?->id ?? (int) request()->query('transfer_id')]))),
+                    recordId: @json($record->id),
+                    decision: @json(session('transfer_decision_completed')),
+                }, window.location.origin);
+            }
+        </script>
+    @endpush
+@elseif($isVehicleModalEmbed && session('success'))
     @push('scripts')
         <script>
             if (window.parent && window.parent !== window) {
@@ -336,6 +336,8 @@
                     type: 'gls:dealer-receipt-updated',
                     recordId: @json($record->id),
                     receiptComplete: @json($dealerReceiptCompleted),
+                    receiptSaved: @json((bool) session('dealer_receipt_saved', false) && (bool) ($dealerReceiptAllStagesSaved ?? false)),
+                    allStagesSaved: @json((bool) ($dealerReceiptAllStagesSaved ?? false)),
                 }, window.location.origin);
             }
         </script>
@@ -343,6 +345,7 @@
 @endif
 @include('lto._receipt-modal')
 @include('components.accepted-document-mismatch-modal')
+@include('components.vehicle-field-edit-history-modal')
 <x-document-viewer context="lto" />
 @if($hasRequestSection || $hasTransmittalSection)
     <x-document-viewer context="rfp" />
@@ -362,6 +365,7 @@
     if (sections.length < 2) return;
 
     const lifecycle = page.querySelector('[data-processing-lifecycle]');
+    const followPageScroll = !page.hasAttribute('data-transferred-lifecycle');
     const prefersReducedMotion = () => {
         try {
             return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -503,11 +507,12 @@
                     return;
                 }
             }
-            if (page.dataset.activeSection !== section.dataset.showSection) setActive(section, true, true);
+            if (page.dataset.activeSection !== section.dataset.showSection) setActive(section, true, followPageScroll);
         });
     }, { passive: true });
 })();
 </script>
 @endpush
+@endif
 @endif
 @endsection

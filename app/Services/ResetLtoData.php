@@ -17,6 +17,7 @@ use App\Models\VehicleImportDraft;
 use App\Models\VehicleRegistrationDocument;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 class ResetLtoData
@@ -35,6 +36,8 @@ class ResetLtoData
 
     public const TARGET_NOTIFICATIONS = 'notifications';
 
+    public const TARGET_CANCELLED_UPLOADS = 'cancelled_uploads';
+
     public const TARGET_RFP_SEQUENCES = 'rfp_sequences';
 
     private const NUMBERED_TABLES = [
@@ -42,7 +45,8 @@ class ResetLtoData
         'customer_transmittals', 'vehicle_import_drafts', 'vehicle_registration_documents',
         'imported_registration_documents', 'manual_vehicle_documents', 'dealer_receipt_documents',
         'area_transfer_documents', 'admin_timeline_undo_audits', 'imported_timeline_undo_audits',
-        'cancelled_registration_upload_records',
+        'cancelled_registration_upload_records', 'short_payment_drafts', 'short_payment_draft_records',
+        'lto_record_edit_histories',
     ];
 
     /** @return array<string, array{title: string, description: string}> */
@@ -51,15 +55,15 @@ class ResetLtoData
         return [
             self::TARGET_ALL => [
                 'title' => 'All operational LTO data',
-                'description' => 'Clear records, RFPs, drafts, documents, upload and transfer history, and notifications for all users. Restart request numbers, series, and operational database IDs at 1.',
+                'description' => 'Clear records, RFPs, drafts, documents, upload and transfer history, and notifications for all users. Restart request numbers, transaction series numbers, and operational database IDs at 1.',
             ],
             self::TARGET_RECORDS => [
                 'title' => 'Vehicle and customer processing records',
-                'description' => 'Clear LTO records plus their customer transmittals, imported registrations, dealer receipts, and record-linked transfer history.',
+                'description' => 'Clear LTO records plus their customer transmittals, imported registrations, dealer receipts, and record-linked transfer history. Also resets unused transaction series numbers and restarts empty table IDs at 1.',
             ],
             self::TARGET_PAYMENT_REQUESTS => [
                 'title' => 'Payment requests (RFPs)',
-                'description' => 'Clear payment requests, their items, attached registration documents, and payment timeline undo history.',
+                'description' => 'Clear payment requests, their items, attached registration documents, and payment timeline undo history. Also resets transaction series numbers and restarts empty table IDs at 1.',
             ],
             self::TARGET_IMPORT_DRAFTS => [
                 'title' => 'Saved import drafts',
@@ -71,15 +75,19 @@ class ResetLtoData
             ],
             self::TARGET_TRANSFER_HISTORY => [
                 'title' => 'Transfer history',
-                'description' => 'Clear transfer requests, assignments, and transfer attachments while keeping vehicles and RFPs.',
+                'description' => 'Clear transfer requests, assignments, and transfer attachments while keeping vehicles and RFPs. Also resets unused transaction series numbers and restarts empty transfer IDs at 1.',
             ],
             self::TARGET_NOTIFICATIONS => [
                 'title' => 'LTO notifications',
                 'description' => 'Clear read and unread LTO notifications for all users. Users keep their browser notification subscriptions.',
             ],
+            self::TARGET_CANCELLED_UPLOADS => [
+                'title' => 'Cancelled registration upload history',
+                'description' => 'Clear all saved cancelled OR/CR upload history entries across payment requests and vehicle records.',
+            ],
             self::TARGET_RFP_SEQUENCES => [
                 'title' => 'Request numbering and database IDs',
-                'description' => 'Restart IDs at 1 on empty LTO tables. Vehicle and payment item IDs with retained upload history stay reserved. RFP and series numbers start at 1 or follow the highest number still in use.',
+                'description' => 'Restart transaction series numbers, RFP numbers, and database IDs at 1 on empty LTO tables. Vehicle and payment item IDs with retained upload history stay reserved. RFP and series numbers start at 1 or follow the highest number still in use.',
             ],
         ];
     }
@@ -119,6 +127,11 @@ class ResetLtoData
 
                 return $counts;
             }
+            if ($targets === [self::TARGET_CANCELLED_UPLOADS]) {
+                $counts['cancelled_registration_upload_records'] = DB::table('cancelled_registration_upload_records')->delete();
+
+                return $counts;
+            }
 
             // Match document writes: lock parent requests before their vehicle lines.
             PaymentRequest::query()->orderBy('id')->lockForUpdate()->get(['id']);
@@ -130,7 +143,11 @@ class ResetLtoData
             $resetDrafts = $all || in_array(self::TARGET_IMPORT_DRAFTS, $targets, true);
             $resetDocuments = $all || in_array(self::TARGET_DOCUMENTS, $targets, true);
             $resetTransfers = $all || in_array(self::TARGET_TRANSFER_HISTORY, $targets, true);
-            $resetSequences = $all || in_array(self::TARGET_RFP_SEQUENCES, $targets, true);
+            $resetSequences = $all
+                || in_array(self::TARGET_RFP_SEQUENCES, $targets, true)
+                || $resetPayments
+                || $resetRecords
+                || $resetTransfers;
 
             if ($resetRecords) {
                 // Preserve dropdown values entered only on old vehicle records.
@@ -144,7 +161,7 @@ class ResetLtoData
                 // Count the notifications before deleting subjects cascades to their inbox entries.
                 $counts['lto_notifications'] = LtoNotification::query()->delete();
             }
-            if ($all) {
+            if ($all || in_array(self::TARGET_CANCELLED_UPLOADS, $targets, true)) {
                 $counts['cancelled_registration_upload_records'] = DB::table('cancelled_registration_upload_records')->delete();
             }
 
@@ -183,6 +200,39 @@ class ResetLtoData
                         ->whereIn('payment_request_item_id', PaymentRequestItem::query()->select('id'))
                         ->delete();
                 }
+                if (! $resetRecords) {
+                    $deletedSeriesCodes = PaymentRequest::query()
+                        ->whereNotNull('request_series_code')
+                        ->pluck('request_series_code')
+                        ->filter()
+                        ->unique()
+                        ->values()
+                        ->all();
+                    $linkedRecordIds = PaymentRequestItem::query()
+                        ->whereNotNull('lto_record_id')
+                        ->pluck('lto_record_id')
+                        ->unique()
+                        ->values()
+                        ->all();
+                    if ($linkedRecordIds !== [] || $deletedSeriesCodes !== []) {
+                        LtoRecord::query()
+                            ->where(function ($query) use ($linkedRecordIds, $deletedSeriesCodes): void {
+                                if ($linkedRecordIds !== []) {
+                                    $query->whereIn('id', $linkedRecordIds);
+                                }
+                                if ($deletedSeriesCodes !== []) {
+                                    $query->orWhereIn('request_series_code', $deletedSeriesCodes);
+                                }
+                            })
+                            ->update(['request_series_code' => null]);
+                    }
+                }
+                if (Schema::hasTable('short_payment_draft_records')) {
+                    $counts['short_payment_draft_records'] = DB::table('short_payment_draft_records')->delete();
+                }
+                if (Schema::hasTable('short_payment_drafts')) {
+                    $counts['short_payment_drafts'] = DB::table('short_payment_drafts')->delete();
+                }
                 $counts['admin_timeline_undo_audits'] = DB::table('admin_timeline_undo_audits')->delete();
                 $counts['payment_request_items'] = PaymentRequestItem::query()->delete();
                 $counts['payment_requests'] = PaymentRequest::query()->delete();
@@ -204,6 +254,15 @@ class ResetLtoData
                     $counts['area_transfer_requests'] += AreaTransferRequest::query()
                         ->whereNotNull('lto_record_id')
                         ->delete();
+                }
+                if (Schema::hasTable('lto_record_edit_histories')) {
+                    $counts['lto_record_edit_histories'] = DB::table('lto_record_edit_histories')->delete();
+                }
+                if (Schema::hasTable('short_payment_draft_records')) {
+                    $counts['short_payment_draft_records'] += DB::table('short_payment_draft_records')->delete();
+                }
+                if (Schema::hasTable('short_payment_drafts')) {
+                    $counts['short_payment_drafts'] += DB::table('short_payment_drafts')->delete();
                 }
                 $counts['imported_timeline_undo_audits'] = DB::table('imported_timeline_undo_audits')->delete();
                 $counts['lto_records'] = LtoRecord::query()->delete();
@@ -240,7 +299,10 @@ class ResetLtoData
     private function restartEmptyTableIds(int &$failures): void
     {
         $connection = DB::connection();
-        $tables = array_filter(self::NUMBERED_TABLES, fn (string $table) => $connection->table($table)->doesntExist());
+        $tables = array_filter(
+            self::NUMBERED_TABLES,
+            fn (string $table) => Schema::hasTable($table) && $connection->table($table)->doesntExist(),
+        );
         // Cancelled uploads store a vehicle or payment item ID without a foreign key or subject type.
         if (! in_array('cancelled_registration_upload_records', $tables, true)) {
             $tables = array_diff($tables, ['lto_records', 'payment_request_items']);
@@ -284,6 +346,16 @@ class ResetLtoData
         if ($all || $documents || $records) {
             $files = $append($files, ManualVehicleDocument::query());
             $files = $append($files, CustomerTransmittal::query()->whereNotNull('disk')->whereNotNull('path'));
+            $files = $files->concat(
+                CustomerTransmittal::query()
+                    ->whereNotNull('bank_receipt_disk')
+                    ->whereNotNull('bank_receipt_path')
+                    ->get(['bank_receipt_disk', 'bank_receipt_path'])
+                    ->map(fn ($transmittal) => [
+                        'disk' => $transmittal->bank_receipt_disk,
+                        'path' => $transmittal->bank_receipt_path,
+                    ])
+            );
         }
 
         if ($all || $documents) {

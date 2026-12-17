@@ -15,9 +15,12 @@
     $availableColors = $selectedModelEntry['colors'] ?? [];
     $manualColor = $selectedBrand !== '' && $availableColors === [] && ($manualModel || $selectedModel !== '');
     $locationRegions = $locationRegions ?? \App\Support\VehicleFields::areaBranches();
-    if (auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor()) {
-        $locationRegions = array_values(array_filter([auth()->user()->assignedArea()]));
-        $selectedRegion = auth()->user()->assignedArea() ?? '';
+    if (auth()->user()->usesAreaCheckboxes()) {
+        $accessibleAreas = auth()->user()->accessibleAreas();
+        $locationRegions = array_values(array_unique(array_filter([...$accessibleAreas, isset($record) ? $record->region : null])));
+        if ($selectedRegion === '' || ! in_array($selectedRegion, $locationRegions, true)) {
+            $selectedRegion = $accessibleAreas[0] ?? '';
+        }
     }
     $branchCatalog = array_values(array_filter($branchCatalog ?? \App\Support\VehicleBranches::entries(), fn ($entry) => in_array($entry['region'], $locationRegions, true)));
 @endphp
@@ -114,7 +117,9 @@
                         $userBranch = \App\Support\VehicleFields::normalizeBranch(auth()->user()->branch ?? '');
                         $value = collect($branchCatalog)->first(fn ($entry) => strcasecmp($entry['branch'], (string) $userBranch) === 0)['branch'] ?? null;
                     } elseif ($field === 'region') {
-                        $value = \App\Support\VehicleFields::normalizeRegion(auth()->user()->region ?? '');
+                        $value = $selectedRegion !== ''
+                            ? $selectedRegion
+                            : (\App\Support\VehicleFields::normalizeRegion(auth()->user()->assignedArea() ?? (auth()->user()->accessibleAreas()[0] ?? '')) ?? '');
                     } else {
                         $value = null;
                     }
@@ -126,13 +131,14 @@
                     }
                     $required = in_array($field, $requiredFields, true);
                     $currentValue = old($field, $value);
-                    if ($field === 'region' && (auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor())) {
+                    if ($field === 'region' && (auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor()) && auth()->user()->assignedArea() !== null) {
                         $currentValue = auth()->user()->assignedArea();
                     }
                 @endphp
                 <div @class(['vehicle-field-span-2' => in_array($field, ['customer', 'address'], true)])>
                     <label for="vehicle_{{ $field }}" style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; display: block;">
                         {{ $definition['label'] }} @if($required)<span style="color: #dc2626;" aria-hidden="true">*</span>@endif
+                        <x-vehicle-field-edit-history :field="$field" :history-details="$fieldEditHistories[$field] ?? []" />
                     </label>
                     @if($field === 'yana_status' && !isset($record))
                         <input type="text" id="vehicle_yana_status" name="yana_status" class="form-control vehicle-fixed-status"
@@ -195,10 +201,10 @@
                         >
                     @endif
                     @if($field === 'cs_no')
-                        <p id="vehicle_cs_no_help" class="vehicle-field-help">Alphanumeric only in ALL CAPS (letters and numbers, no spaces or symbols).</p>
+                        <p id="vehicle_cs_no_help" class="vehicle-field-help">ALL CAPS alphanumeric only</p>
                     @endif
                     @if($field === 'customer')
-                        <p id="vehicle_customer_help" class="vehicle-field-help">Enter the name in ALL CAPS, exactly as shown on the OR/CR.</p>
+                        <p id="vehicle_customer_help" class="vehicle-field-help">ALL CAPS, as shown on OR/CR</p>
                     @endif
                     @error($field)
                         <p id="vehicle_{{ $field }}_error" style="margin: 5px 0 0; font-size: 12px; color: #dc2626;">{{ $message }}</p>

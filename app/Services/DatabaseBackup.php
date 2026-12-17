@@ -124,7 +124,7 @@ class DatabaseBackup
             $command = [
                 $this->dumpBinary(),
                 '--defaults-extra-file='.$credentials,
-                '--single-transaction', '--quick', '--hex-blob', '--skip-lock-tables',
+                '--single-transaction', '--quick', '--hex-blob', '--skip-lock-tables', '--skip-dump-date',
                 '--no-tablespaces', '--default-character-set=utf8mb4', '--triggers',
                 '--result-file='.$path,
             ];

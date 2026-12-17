@@ -3,6 +3,17 @@
         $linked->request_type === \App\Services\LtoRequestWorkflow::REGISTRATION
         && !in_array(strtoupper(trim((string) $linked->status)), ['CANCELLED', 'REJECTED'], true));
     $registrationItem = $registrationRequest?->items->first(fn ($item) => (int) $item->lto_record_id === (int) $rec->id);
+    if (!$registrationItem && $rec->relationLoaded('paymentRequestItems')) {
+        $fallbackItem = $rec->paymentRequestItems
+            ->sortByDesc('id')
+            ->first(fn ($item) => $item->paymentRequest
+                && $item->paymentRequest->request_type === \App\Services\LtoRequestWorkflow::REGISTRATION
+                && !in_array(strtoupper(trim((string) $item->paymentRequest->status)), ['CANCELLED', 'REJECTED'], true));
+        if ($fallbackItem) {
+            $registrationItem = $fallbackItem;
+            $registrationRequest = $fallbackItem->paymentRequest;
+        }
+    }
     $importedRegistration = $rec->wasImportedClosed();
     $importedDocuments = $rec->importedRegistrationDocuments;
     $rfpDocuments = $registrationItem?->registrationDocuments ?? collect();
@@ -17,8 +28,12 @@
         ? 'The physical plate is confirmed for '.$vehicleLabel.'.'
         : 'The physical plate has not been confirmed for '.$vehicleLabel.'.';
     if ($showDealerReceivingProgress) {
-        $originalCrStatus .= $rec->dealer_received_cr_at ? ' The dealer has received the original CR.' : ' Dealer receipt is pending.';
-        $physicalPlateStatus .= $rec->dealer_received_plate_at ? ' The dealer has received the physical plate.' : ' Dealer receipt is pending.';
+        $originalCrStatus .= $rec->dealer_received_cr_at
+            ? ' The dealer has received the original CR.'
+            : ' Dealer receipt is pending.';
+        $physicalPlateStatus .= $rec->dealer_received_plate_at
+            ? ' The dealer has received the physical plate.'
+            : ' Dealer receipt is pending.';
     }
     $canConfirmStatusDocument = $canManageDocuments && !$isForTransferRow && $rec->shouldShowPhysicalPlate($rowBadgeStatus);
     $statusDocuments = [
@@ -71,22 +86,26 @@
                     $visibleFileDocuments['certificate_of_registration'] = 'CR Copy';
                     $transmittedFileStates['certificate_of_registration'] = $formSigned;
                 }
-                if ($activeTransmittal->includesDocument('original_cr')) {
+                $formDestinationName = $activeTransmittal->isTransferred() ? $activeTransmittal->destinationLabel() : 'Dealer';
+                $includesFormOrigCr = $activeTransmittal->includesDocumentFor('original_cr', $rec)
+                    || ($activeTransmittal->isTransferred() && ! empty($activeTransmittal->vehicleSnapshot((int) $rec->id)['original_cr_for_cnc']));
+                $includesFormPlate = $activeTransmittal->includesDocumentFor('physical_plate', $rec);
+                if ($includesFormOrigCr) {
                     $transmittedStatusDocs['CR Original'] = [
                         'original-cr',
                         $formSigned,
                         $formSigned
-                            ? 'CR Original has been transmitted to Dealer with a signed transmittal form.'
-                            : 'CR Original has not yet been transmitted to Dealer with a signed transmittal form.',
+                            ? 'CR Original has been transmitted to '.$formDestinationName.' with a signed transmittal form.'
+                            : 'CR Original has not yet been transmitted to '.$formDestinationName.' with a signed transmittal form.',
                     ];
                 }
-                if ($activeTransmittal->includesDocument('physical_plate')) {
+                if ($includesFormPlate) {
                     $transmittedStatusDocs['Physical Plate'] = [
                         'physical-plate',
                         $formSigned,
                         $formSigned
-                            ? 'Physical Plate has been transmitted to Dealer with a signed transmittal form.'
-                            : 'Physical Plate has not yet been transmitted to Dealer with a signed transmittal form.',
+                            ? 'Physical Plate has been transmitted to '.$formDestinationName.' with a signed transmittal form.'
+                            : 'Physical Plate has not yet been transmitted to '.$formDestinationName.' with a signed transmittal form.',
                     ];
                 }
             }

@@ -6,6 +6,7 @@ use App\Services\RfpRates;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\DB;
 
@@ -24,6 +25,7 @@ class AreaTransferRequest extends Model
     protected $fillable = [
         'lto_record_id',
         'payment_request_id',
+        'return_transmittal_id',
         'from_area',
         'to_area',
         'request_series_code',
@@ -33,6 +35,9 @@ class AreaTransferRequest extends Model
         'transfer_notes',
         'response_notes',
         'responded_at',
+        'return_accepted_at',
+        'return_accepted_by',
+        'return_accepted_destination',
         'assigned_to',
         'assigned_by',
         'assigned_at',
@@ -46,10 +51,13 @@ class AreaTransferRequest extends Model
     {
         return [
             'responded_at' => 'datetime',
+            'return_accepted_at' => 'datetime',
             'assigned_at' => 'datetime',
             'assignment_history' => 'array',
             'assignment_version' => 'integer',
             'assigned_to' => 'integer',
+            'return_transmittal_id' => 'integer',
+            'return_accepted_by' => 'integer',
             'undo_snapshot' => 'array',
             'undo_history' => 'array',
         ];
@@ -75,6 +83,103 @@ class AreaTransferRequest extends Model
         return $this->belongsTo(PaymentRequest::class, 'payment_request_id');
     }
 
+    public function returnTransmittal(): BelongsTo
+    {
+        return $this->belongsTo(CustomerTransmittal::class, 'return_transmittal_id');
+    }
+
+    public function returnTransmittals(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            CustomerTransmittal::class,
+            'transferred_transmittal_records',
+            'area_transfer_request_id',
+            'customer_transmittal_id'
+        )->withPivot('lto_record_id')
+            ->orderBy('customer_transmittals.id');
+    }
+
+    /**
+     * All Other LTO Dept. return transmittals belonging to this transfer, ordered oldest to newest.
+     *
+     * @return \Illuminate\Support\Collection<int, CustomerTransmittal>
+     */
+    public function resolvedReturnTransmittals(): \Illuminate\Support\Collection
+    {
+        $forms = collect();
+
+        $pivotForms = $this->relationLoaded('returnTransmittals')
+            ? $this->returnTransmittals
+            : $this->returnTransmittals()->get();
+        $forms = $forms->merge($pivotForms);
+
+        if ($this->return_transmittal_id !== null && $this->returnTransmittal) {
+            $forms->push($this->returnTransmittal);
+        }
+
+        if ($forms->isEmpty() && $this->vehicle) {
+            $vehicleForms = $this->vehicle->activeTransferReturnForms(null, $this);
+            $forms = $forms->merge($vehicleForms);
+
+            if ($forms->isEmpty() && $this->vehicle->customerTransmittal?->isTransferred()) {
+                $forms->push($this->vehicle->customerTransmittal);
+            }
+        }
+
+        return $forms
+            ->filter(fn ($form) => $form instanceof CustomerTransmittal && $form->isTransferred())
+            ->unique('id')
+            ->sortBy('id')
+            ->values();
+    }
+
+    public function returnAcceptedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'return_accepted_by');
+    }
+
+    public function isReturnAccepted(): bool
+    {
+        return $this->return_accepted_at !== null;
+    }
+
+    public function resolvedReturnTransmittal(): ?CustomerTransmittal
+    {
+        $forms = $this->resolvedReturnTransmittals();
+        $latestSigned = $forms->last(fn (CustomerTransmittal $form) => $form->isTransmitted());
+
+        return $latestSigned ?? $forms->last();
+    }
+
+    public function hasSignedReturnTransmittal(): bool
+    {
+        return $this->resolvedReturnTransmittals()
+            ->contains(fn (CustomerTransmittal $form) => $form->isTransferred() && $form->isTransmitted());
+    }
+
+    public function isAwaitingReturnAcceptance(): bool
+    {
+        return $this->isAccepted() && ! $this->isReturnAccepted() && $this->hasSignedReturnTransmittal();
+    }
+
+    public function canAcceptReturnBy(?User $user): bool
+    {
+        if (! $user || strtolower(trim((string) $user->status)) !== 'active') {
+            return false;
+        }
+        if (! ($user->isLTOStaff() || $user->isLTOSupervisor())) {
+            return false;
+        }
+        if (! $this->isAwaitingReturnAcceptance() || $this->vehicle === null) {
+            return false;
+        }
+        $fromArea = RfpRates::canonicalArea((string) $this->from_area);
+
+        return $fromArea !== ''
+            && $user->canAccessArea($fromArea)
+            && (int) $this->vehicle->latestAcceptedTransferRequest?->id === (int) $this->id;
+    }
+
     public function requestedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'requested_by');
@@ -97,14 +202,17 @@ class AreaTransferRequest extends Model
 
     public function canBeAssignedBy(?User $user): bool
     {
+        $toArea = RfpRates::canonicalArea($this->to_area);
+
         return $user !== null
             && $user->can('transfer-area-requests')
             && $this->isAccepted()
+            && ! $this->isReturnAccepted()
             && $this->payment_request_id === null
-            && $user->assignedArea() !== null
-            && $user->assignedArea() === RfpRates::canonicalArea($this->to_area)
+            && $toArea !== ''
+            && $user->canAccessArea($toArea)
             && $this->vehicle !== null
-            && RfpRates::canonicalArea((string) $this->vehicle->region) === $user->assignedArea()
+            && RfpRates::canonicalArea((string) $this->vehicle->region) === $toArea
             && (int) $this->vehicle->latestAcceptedTransferRequest?->id === (int) $this->id
             && $this->vehicle->newQuery()->whereKey($this->lto_record_id)->withoutPendingTransfer()->exists();
     }
@@ -154,11 +262,13 @@ class AreaTransferRequest extends Model
 
     public function canBeDecidedBy(?User $user): bool
     {
+        $toArea = RfpRates::canonicalArea((string) $this->to_area);
+
         return $user !== null
             && $this->isAwaitingApproval()
             && $user->can('transfer-area-requests')
-            && $user->assignedArea() !== null
-            && $user->assignedArea() === RfpRates::canonicalArea((string) $this->to_area)
+            && $toArea !== ''
+            && $user->canAccessArea($toArea)
             && (int) $user->id !== (int) $this->requested_by;
     }
 
@@ -181,7 +291,8 @@ class AreaTransferRequest extends Model
 
         $fromArea = RfpRates::canonicalArea((string) $this->from_area);
 
-        return $user->assignedArea() === $fromArea
+        return $fromArea !== ''
+            && $user->canAccessArea($fromArea)
             && ($user->isLTOSupervisor() || (int) $user->id === (int) $this->requested_by)
             && RfpRates::canonicalArea((string) $this->vehicle->region) === $fromArea
             && $this->vehicle->transfer_status === self::STATUS_REJECTED
@@ -196,8 +307,8 @@ class AreaTransferRequest extends Model
             return false;
         }
         $fromArea = RfpRates::canonicalArea((string) $this->from_area);
-        if ($user->assignedArea() !== $fromArea
-            || (! $user->isLTOSupervisor() && (int) $user->id !== (int) $this->requested_by)) {
+        if (! $user->isITAdmin() && (! $user->canAccessArea($fromArea)
+            || (! $user->isLTOSupervisor() && (int) $user->id !== (int) $this->requested_by))) {
             return false;
         }
         $target = $this->vehicle ?? $this->paymentRequest;
@@ -227,9 +338,8 @@ class AreaTransferRequest extends Model
 
         $authorized = $user->isITAdmin() || (int) $user->id === (int) $this->requested_by;
         if (! $authorized && $user->isLTOSupervisor()) {
-            $userArea = RfpRates::canonicalArea((string) $user->region);
-            $authorized = $userArea === RfpRates::canonicalArea((string) $this->from_area)
-                || $userArea === RfpRates::canonicalArea((string) $this->to_area);
+            $authorized = $user->canAccessArea($this->from_area)
+                || $user->canAccessArea($this->to_area);
         }
         if (! $authorized) {
             return false;
@@ -270,9 +380,8 @@ class AreaTransferRequest extends Model
             return true;
         }
 
-        $userArea = RfpRates::canonicalArea((string) $user->region);
         $fromArea = RfpRates::canonicalArea((string) $this->from_area);
 
-        return $user->isLTOSupervisor() && $userArea === $fromArea;
+        return $user->isLTOSupervisor() && $fromArea !== '' && $user->canAccessArea($fromArea);
     }
 }

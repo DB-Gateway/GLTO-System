@@ -32,7 +32,7 @@ class VehicleStatusFilters
         }
 
         $options = self::TRANSFER_LABELS;
-        if ($user->isITAdmin() || $user->isLTOAdmin()) {
+        if (($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess()) {
             unset($options['incoming_transfer']);
         }
 

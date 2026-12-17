@@ -46,6 +46,7 @@ class RegionalLtoAccountsSeeder extends Seeder
                 'brand' => null,
                 'branch' => $branch,
                 'region' => $area,
+                'accessible_areas' => [$area],
                 'must_change_password' => false,
             ])->save();
 
@@ -60,6 +61,7 @@ class RegionalLtoAccountsSeeder extends Seeder
                 'brand' => null,
                 'branch' => $branch,
                 'region' => $area,
+                'accessible_areas' => [$area],
                 'must_change_password' => false,
             ])->save();
         }
@@ -76,7 +78,8 @@ class RegionalLtoAccountsSeeder extends Seeder
             'role' => User::ROLE_LTO_ADMIN,
             'brand' => null,
             'branch' => 'Head Office',
-            'region' => 'NCR',
+            'region' => 'ALL',
+            'accessible_areas' => User::REGIONS,
             'status' => 'active',
             'must_change_password' => false,
         ])->save();

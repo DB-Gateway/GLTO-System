@@ -33,6 +33,20 @@ class VehicleFeeCatalog
                 'all_slim_refs' => null,
                 'all_slim_aliases' => null,
                 'all_payee_rows' => null,
+                'ref_index' => [],
+                'alias_index' => [],
+                'excluded_keys' => [],
+                'active_candidates' => [],
+                'available_models' => [],
+                'match_cache' => [],
+                'closest_cache' => [],
+                'analyze_cache' => [],
+                'similarity_profiles' => [],
+                'variant_keys' => [],
+                'without_brand_patterns' => [],
+                'other_brand_ref_keys' => null,
+                'other_brand_alias_keys' => null,
+                'other_brand_default_models' => null,
             ]);
         }
 
@@ -155,9 +169,16 @@ class VehicleFeeCatalog
             return [];
         }
 
+        $areaKey = $this->regionCacheKey($region);
+        $cacheKey = $brand."\0".$areaKey;
+        $store = self::store();
+        if (array_key_exists($cacheKey, $store['available_models'])) {
+            return $store['available_models'][$cacheKey];
+        }
+
         $candidates = $this->activeCandidates($brand, $this->references($brand), $region);
 
-        return $candidates->sort(SORT_NATURAL | SORT_FLAG_CASE)->values()->all();
+        return $store['available_models'][$cacheKey] = $candidates->sort(SORT_NATURAL | SORT_FLAG_CASE)->values()->all();
     }
 
     /** @return list<string> */
@@ -176,6 +197,13 @@ class VehicleFeeCatalog
     {
         $brand = VehicleBrands::normalize($brand);
         $description = trim((string) $description);
+        $areaKey = $this->regionCacheKey($region);
+        $cacheKey = $brand."\0".$description."\0".$areaKey;
+        $store = self::store();
+        if (array_key_exists($cacheKey, $store['analyze_cache'])) {
+            return $store['analyze_cache'][$cacheKey];
+        }
+
         $match = $this->match($brand, $description, $region);
         $brandModels = $this->availableModelsForRow($brand, $region, $bu);
         $closest = ($match['reason'] === 'wrong_brand' || $brandModels === [])
@@ -184,7 +212,7 @@ class VehicleFeeCatalog
                 ? [$match['reference']->model]
                 : $this->closestModels($brand, $description, $region));
 
-        return [
+        return $store['analyze_cache'][$cacheKey] = [
             'reference' => $match['reference'],
             'reason' => $match['reason'],
             'other_brand' => $match['other_brand'],
@@ -307,6 +335,80 @@ class VehicleFeeCatalog
             ->get();
     }
 
+    private function regionCacheKey(?string $region): string
+    {
+        if ($region === null || trim($region) === '') {
+            return '';
+        }
+
+        return RfpRates::canonicalArea($region);
+    }
+
+    /** @return array{by_model_key: array<string, list<ModelFeeReference>>, by_letter_key: array<string, list<array{ref: ModelFeeReference, nums: list<string>}>>} */
+    private function refIndex(string $brand): array
+    {
+        $store = self::store();
+        if (isset($store['ref_index'][$brand])) {
+            return $store['ref_index'][$brand];
+        }
+
+        $byModelKey = [];
+        $byLetterKey = [];
+        foreach ($this->references($brand) as $ref) {
+            $mKey = $this->modelKey($brand, (string) $ref->model);
+            $byModelKey[$mKey][] = $ref;
+
+            $lKey = $this->letterKey($brand, (string) $ref->model);
+            if ($lKey !== '') {
+                $byLetterKey[$lKey][] = [
+                    'ref' => $ref,
+                    'nums' => $this->numericTokens($brand, (string) $ref->model),
+                ];
+            }
+        }
+
+        return $store['ref_index'][$brand] = [
+            'by_model_key' => $byModelKey,
+            'by_letter_key' => $byLetterKey,
+        ];
+    }
+
+    /** @return array<string, list<FeeModelAlias>> */
+    private function aliasIndex(string $brand): array
+    {
+        $store = self::store();
+        if (isset($store['alias_index'][$brand])) {
+            return $store['alias_index'][$brand];
+        }
+
+        $byKey = [];
+        foreach ($this->aliasesForBrand($brand) as $alias) {
+            $aKey = $this->modelKey($brand, (string) $alias->description);
+            $byKey[$aKey][] = $alias;
+        }
+
+        return $store['alias_index'][$brand] = $byKey;
+    }
+
+    /** @return array<string, true> */
+    private function excludedKeysForBrandArea(string $brand, string $area): array
+    {
+        $cacheKey = $brand."\0".$area;
+        $store = self::store();
+        if (isset($store['excluded_keys'][$cacheKey])) {
+            return $store['excluded_keys'][$cacheKey];
+        }
+
+        $keys = [];
+        foreach ($this->excludedForBrand($brand) as $excluded) {
+            if (RfpRates::canonicalArea($excluded->region) === $area) {
+                $keys[$this->modelKey($brand, (string) $excluded->model)] = true;
+            }
+        }
+
+        return $store['excluded_keys'][$cacheKey] = $keys;
+    }
+
     private function match(?string $brand, ?string $description, ?string $region): array
     {
         $brand = VehicleBrands::normalize($brand);
@@ -315,52 +417,70 @@ class VehicleFeeCatalog
         if ($brand === '' || $description === '') {
             return $empty;
         }
+
+        $areaKey = $this->regionCacheKey($region);
+        $cacheKey = $brand."\0".$description."\0".$areaKey;
+        $store = self::store();
+        if (array_key_exists($cacheKey, $store['match_cache'])) {
+            return $store['match_cache'][$cacheKey];
+        }
+
         $explicitBrand = $this->explicitBrand($description);
         if ($explicitBrand !== null && $explicitBrand !== $brand) {
-            return [...$empty, 'reason' => 'wrong_brand', 'other_brand' => $explicitBrand];
+            return $store['match_cache'][$cacheKey] = [...$empty, 'reason' => 'wrong_brand', 'other_brand' => $explicitBrand];
         }
         $references = $this->references($brand);
         if ($references->isNotEmpty()) {
+            $refIndex = $this->refIndex($brand);
             $key = $this->modelKey($brand, $description);
-            $matches = $references->filter(fn ($ref) => $this->modelKey($brand, $ref->model) === $key);
-            if ($matches->isNotEmpty()) {
-                return $this->select($matches, $brand, $description, $region);
+            if (! empty($refIndex['by_model_key'][$key])) {
+                return $store['match_cache'][$cacheKey] = $this->select(collect($refIndex['by_model_key'][$key]), $brand, $description, $region);
             }
 
-            $brandAliases = $this->aliasesForBrand($brand);
-            if ($brandAliases->isNotEmpty()) {
-                $aliases = $brandAliases->filter(fn ($alias) => $this->modelKey($brand, $alias->description) === $key);
-                if ($aliases->isNotEmpty()) {
-                    $targets = $aliases->pluck('model')->unique(fn ($model) => mb_strtoupper(trim($model)))->values();
-                    if ($targets->count() > 1) {
-                        return [...$empty, 'reason' => 'ambiguous', 'models' => $targets->all()];
-                    }
-                    $target = $targets->first();
-                    $targetKey = $this->modelKey($brand, $target);
-                    $matches = $references->filter(fn ($ref) => $this->modelKey($brand, $ref->model) === $targetKey);
-
+            $aliasIndex = $this->aliasIndex($brand);
+            if (! empty($aliasIndex[$key])) {
+                $aliases = collect($aliasIndex[$key]);
+                $targets = $aliases->pluck('model')->unique(fn ($model) => mb_strtoupper(trim($model)))->values();
+                if ($targets->count() > 1) {
+                    return $store['match_cache'][$cacheKey] = [...$empty, 'reason' => 'ambiguous', 'models' => $targets->all()];
+                }
+                $target = $targets->first();
+                $targetKey = $this->modelKey($brand, $target);
+                if (! empty($refIndex['by_model_key'][$targetKey])) {
                     // An alias whose model was removed must never restore the removed model,
                     // though the description may still match an active variant in Fees.
-                    if ($matches->isNotEmpty()) {
-                        return $this->select($matches, $brand, $target, $region);
-                    }
+                    return $store['match_cache'][$cacheKey] = $this->select(collect($refIndex['by_model_key'][$targetKey]), $brand, $target, $region);
                 }
             }
 
             // Optional numbers with exact letters (e.g. "BR-V VX CVT" matches "BR-V 1.5 VX CVT")
             $optionalNumericMatches = $this->matchOptionalNumbersExactLetters($references, $brand, $description);
             if ($optionalNumericMatches->isNotEmpty()) {
-                return $this->selectOptionalNumeric($optionalNumericMatches, $brand, $description, $region);
+                return $store['match_cache'][$cacheKey] = $this->selectOptionalNumeric($optionalNumericMatches, $brand, $description, $region);
+            }
+
+            // YANA Product Description values may append an operational stock code
+            // and/or a model year to the approved Fees variant. Prefer the exact
+            // year first, then treat a trailing year as non-model text only when
+            // that is the only way to resolve the variant.
+            $importModelMatches = $this->matchImportedModelSuffix($references, $brand, $description, ignoreYear: false);
+            if ($importModelMatches->isNotEmpty()) {
+                return $store['match_cache'][$cacheKey] = $this->select($importModelMatches, $brand, $description, $region);
+            }
+
+            $importModelMatches = $this->matchImportedModelSuffix($references, $brand, $description, ignoreYear: true);
+            if ($importModelMatches->isNotEmpty()) {
+                return $store['match_cache'][$cacheKey] = $this->select($importModelMatches, $brand, $description, $region);
             }
         }
 
         $suggestion = $this->findClosestFeeModel($brand, $description, $references, $region);
         $otherBrand = $explicitBrand === null ? $this->otherBrandFor($brand, $description, $references) : null;
         if ($otherBrand !== null && $suggestion === null) {
-            return [...$empty, 'reason' => 'wrong_brand', 'other_brand' => $otherBrand];
+            return $store['match_cache'][$cacheKey] = [...$empty, 'reason' => 'wrong_brand', 'other_brand' => $otherBrand];
         }
 
-        return [...$empty, 'suggestion' => $suggestion];
+        return $store['match_cache'][$cacheKey] = [...$empty, 'suggestion' => $suggestion];
     }
 
     private function select(Collection $matches, string $brand, string $description, ?string $region): array
@@ -371,9 +491,8 @@ class VehicleFeeCatalog
             return [...$result, 'reason' => 'ambiguous', 'models' => $matches->pluck('model')->unique()->values()->all()];
         }
         $area = RfpRates::canonicalArea($region ?: 'NCR');
-        $modelKey = $groups->keys()->first();
-        if ($this->excludedForBrand($brand)
-            ->contains(fn ($excluded) => RfpRates::canonicalArea($excluded->region) === $area && $this->modelKey($brand, $excluded->model) === $modelKey)) {
+        $modelKey = (string) $groups->keys()->first();
+        if (isset($this->excludedKeysForBrandArea($brand, $area)[$modelKey])) {
             return [...$result, 'reason' => 'excluded'];
         }
         $rank = fn ($ref) => RfpRates::canonicalArea($ref->region) === $area ? 0 : (RfpRates::canonicalArea($ref->region) === 'NCR' ? 1 : 2);
@@ -462,15 +581,46 @@ class VehicleFeeCatalog
         if (mb_strlen($descLetters) < 3) {
             return collect();
         }
+        $bucket = $this->refIndex($brand)['by_letter_key'][$descLetters] ?? [];
+        if ($bucket === []) {
+            return collect();
+        }
         $descNums = $this->numericTokens($brand, $description);
 
-        return $references->filter(function (ModelFeeReference $ref) use ($brand, $descLetters, $descNums): bool {
-            if ($this->letterKey($brand, (string) $ref->model) !== $descLetters) {
-                return false;
+        $matched = [];
+        foreach ($bucket as $entry) {
+            if ($this->numbersCompatible($descNums, $entry['nums'])) {
+                $matched[] = $entry['ref'];
             }
+        }
 
-            return $this->numbersCompatible($descNums, $this->numericTokens($brand, (string) $ref->model));
-        })->values();
+        return collect($matched);
+    }
+
+    private function matchImportedModelSuffix(Collection $references, string $brand, string $description, bool $ignoreYear): Collection
+    {
+        $descriptionKey = $this->importModelKey($brand, $description, $ignoreYear);
+        if ($descriptionKey === '') {
+            return collect();
+        }
+
+        return $references->filter(
+            fn (ModelFeeReference $reference): bool => $this->importModelKey($brand, (string) $reference->model, $ignoreYear) === $descriptionKey
+        )->values();
+    }
+
+    private function importModelKey(string $brand, string $description, bool $ignoreYear): string
+    {
+        $value = $this->withoutBrand($brand, trim($description));
+
+        // YANA appends stock identifiers such as "(L65NYT-000)" to the
+        // approved variant. They identify the unit, not the fee model.
+        $value = preg_replace('/\s*\((?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*\d)[A-Z0-9]+-[A-Z0-9]+\)\s*$/iu', '', $value) ?? $value;
+        if ($ignoreYear) {
+            $value = preg_replace('/(?:\s+|^)(?:19|20)\d{2}\s*$/u', '', $value) ?? $value;
+        }
+
+        return self::canonicalKey($value);
     }
 
     private function selectOptionalNumeric(Collection $matches, string $brand, string $description, ?string $region): array
@@ -531,13 +681,23 @@ class VehicleFeeCatalog
         if ($canonicalBrand === '') {
             return trim($description);
         }
-        $pattern = implode('[^\p{L}\p{N}]*', array_map(fn ($char) => preg_quote($char, '/'), mb_str_split($canonicalBrand)));
+        $store = self::store();
+        if (! isset($store['without_brand_patterns'][$canonicalBrand])) {
+            $pattern = implode('[^\p{L}\p{N}]*', array_map(fn ($char) => preg_quote($char, '/'), mb_str_split($canonicalBrand)));
+            $store['without_brand_patterns'][$canonicalBrand] = '/^'.$pattern.'[\s-]*(?=[\p{L}\p{N}])/iu';
+        }
 
-        return trim(preg_replace('/^'.$pattern.'[\s-]*(?=[\p{L}\p{N}])/iu', '', trim($description)) ?? $description);
+        return trim(preg_replace($store['without_brand_patterns'][$canonicalBrand], '', trim($description)) ?? $description);
     }
 
     private function variantKey(string $brand, string $description): string
     {
+        $cacheKey = $brand."\0".$description;
+        $store = self::store();
+        if (isset($store['variant_keys'][$cacheKey])) {
+            return $store['variant_keys'][$cacheKey];
+        }
+
         $value = mb_strtoupper($this->withoutBrand($brand, $description));
         // Stock codes, a final model year and transmission do not change the fee model.
         $value = preg_replace('/\s*\((?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*\d)[A-Z0-9]+-[A-Z0-9]+\)\s*$/u', '', $value);
@@ -547,17 +707,22 @@ class VehicleFeeCatalog
             $value = preg_replace('/(?:\s+|^)(?:(?:19|20)\d{2}|\d{0,2}(?:E[- :]?)?(?:CVT|DCT|AT|MT|AGS)|AUTOMATIC|MANUAL)\s*$/u', '', $value);
         } while ($value !== $previous);
 
-        return self::canonicalKey($value);
+        return $store['variant_keys'][$cacheKey] = self::canonicalKey($value);
     }
 
     private function explicitBrand(string $description): ?string
     {
-        $brands = array_unique([...VehicleBrands::OPTIONS, ...VehicleBrands::EXCLUDED, 'OMODA', 'JAECOO']);
-        usort($brands, fn ($a, $b) => strlen($b) <=> strlen($a));
-        foreach ($brands as $brand) {
-            if (preg_match('/^'.preg_quote($brand, '/').'(?:\b|(?=\d))/iu', trim($description))) {
-                return in_array($brand, ['OMODA', 'JAECOO'], true) ? 'OMODA & JAECOO' : VehicleBrands::normalize($brand);
-            }
+        static $pattern = null;
+        if ($pattern === null) {
+            $brands = array_unique([...VehicleBrands::OPTIONS, ...VehicleBrands::EXCLUDED, 'OMODA', 'JAECOO']);
+            usort($brands, fn ($a, $b) => strlen($b) <=> strlen($a));
+            $pattern = '/^('.implode('|', array_map(fn ($b) => preg_quote($b, '/'), $brands)).')(?:\b|(?=\d))/iu';
+        }
+
+        if (preg_match($pattern, trim($description), $matches)) {
+            $matched = mb_strtoupper($matches[1]);
+
+            return in_array($matched, ['OMODA', 'JAECOO'], true) ? 'OMODA & JAECOO' : VehicleBrands::normalize($matched);
         }
 
         return null;
@@ -621,26 +786,41 @@ class VehicleFeeCatalog
             return collect();
         }
 
-        $candidates = $references->pluck('model')->filter()->unique(fn ($m) => $this->modelKey($brand, (string) $m))->values();
-        if ($region === null || trim($region) === '') {
-            return $candidates;
+        $areaKey = $this->regionCacheKey($region);
+        $cacheKey = $brand."\0".$areaKey;
+        $store = self::store();
+        if (isset($store['active_candidates'][$cacheKey])) {
+            return $store['active_candidates'][$cacheKey];
         }
 
-        $area = RfpRates::canonicalArea($region ?: 'NCR');
-        $excludedKeys = $this->excludedForBrand($brand)
-            ->filter(fn ($excluded) => RfpRates::canonicalArea($excluded->region) === $area)
-            ->map(fn ($excluded) => $this->modelKey($brand, $excluded->model))
-            ->all();
+        $candidates = $references->pluck('model')->filter()->unique(fn ($m) => $this->modelKey($brand, (string) $m))->values();
+        if ($areaKey === '') {
+            return $store['active_candidates'][$cacheKey] = $candidates;
+        }
 
-        return $candidates->reject(fn ($m) => in_array($this->modelKey($brand, $m), $excludedKeys, true))->values();
+        $excludedKeys = $this->excludedKeysForBrandArea($brand, $areaKey);
+        if ($excludedKeys === []) {
+            return $store['active_candidates'][$cacheKey] = $candidates;
+        }
+
+        return $store['active_candidates'][$cacheKey] = $candidates
+            ->reject(fn ($m) => isset($excludedKeys[$this->modelKey($brand, (string) $m)]))
+            ->values();
     }
 
     /** @return list<string> */
     private function closestFeeModels(string $brand, string $description, Collection $references, ?string $region): array
     {
+        $areaKey = $this->regionCacheKey($region);
+        $cacheKey = $brand."\0".$description."\0".$areaKey;
+        $store = self::store();
+        if (array_key_exists($cacheKey, $store['closest_cache'])) {
+            return $store['closest_cache'][$cacheKey];
+        }
+
         $candidates = $this->activeCandidates($brand, $references, $region);
         if ($candidates->isEmpty()) {
-            return [];
+            return $store['closest_cache'][$cacheKey] = [];
         }
 
         $ordered = [];
@@ -687,7 +867,7 @@ class VehicleFeeCatalog
             }
         }
 
-        return array_values(array_unique($ordered));
+        return $store['closest_cache'][$cacheKey] = array_values(array_unique($ordered));
     }
 
     private function findClosestFeeModel(string $brand, string $description, Collection $references, ?string $region): ?string
@@ -711,6 +891,12 @@ class VehicleFeeCatalog
      */
     private function similarityProfile(string $brand, string $value): array
     {
+        $cacheKey = $brand."\0".$value;
+        $store = self::store();
+        if (isset($store['similarity_profiles'][$cacheKey])) {
+            return $store['similarity_profiles'][$cacheKey];
+        }
+
         $clean = mb_strtoupper($this->withoutBrand($brand, $value));
         // Strip trailing stock codes like (L65NYT-000) and stray numeric fee artifacts like 7887.18
         $clean = preg_replace('/\s*\((?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*\d)[A-Z0-9]+-[A-Z0-9]+\)\s*$/u', ' ', $clean) ?? $clean;
@@ -836,7 +1022,7 @@ class VehicleFeeCatalog
             }
         }
 
-        return [
+        return $store['similarity_profiles'][$cacheKey] = [
             'root' => $root,
             'tokens' => $tokens,
             'expanded_tokens' => array_values(array_unique($expanded)),
@@ -974,34 +1160,77 @@ class VehicleFeeCatalog
     private function otherBrandFor(string $brand, string $description, Collection $currentBrandRefs): ?string
     {
         $store = self::store();
-        if ($store['all_slim_refs'] === null) {
-            $store['all_slim_refs'] = RfpRates::tableExists('model_fee_references')
-                ? ModelFeeReference::query()->get(['brand', 'model'])
-                : collect();
+        if ($store['other_brand_ref_keys'] === null) {
+            if ($store['all_slim_refs'] === null) {
+                $store['all_slim_refs'] = RfpRates::tableExists('model_fee_references')
+                    ? ModelFeeReference::query()->get(['brand', 'model'])
+                    : collect();
+            }
+            $indexed = [];
+            foreach ($store['all_slim_refs'] as $ref) {
+                $otherBrand = VehicleBrands::normalize($ref->brand);
+                if ($otherBrand !== '') {
+                    $indexed[$otherBrand][$this->modelKey($otherBrand, (string) $ref->model)] = true;
+                }
+            }
+            $store['other_brand_ref_keys'] = $indexed;
         }
-        foreach ($store['all_slim_refs'] as $ref) {
-            $otherBrand = VehicleBrands::normalize($ref->brand);
-            if ($otherBrand !== $brand && $this->modelKey($otherBrand, $description) === $this->modelKey($otherBrand, $ref->model)) {
+        foreach ($store['other_brand_ref_keys'] as $otherBrand => $refKeys) {
+            if ($otherBrand !== $brand && isset($refKeys[$this->modelKey($otherBrand, $description)])) {
                 return $otherBrand;
             }
         }
 
-        if ($store['all_slim_aliases'] === null) {
-            $store['all_slim_aliases'] = RfpRates::tableExists('fee_model_aliases')
-                ? FeeModelAlias::query()->get(['brand', 'description'])
-                : collect();
+        if ($store['other_brand_alias_keys'] === null) {
+            if ($store['all_slim_aliases'] === null) {
+                $store['all_slim_aliases'] = RfpRates::tableExists('fee_model_aliases')
+                    ? FeeModelAlias::query()->get(['brand', 'description'])
+                    : collect();
+            }
+            $indexed = [];
+            foreach ($store['all_slim_aliases'] as $alias) {
+                $otherBrand = VehicleBrands::normalize($alias->brand);
+                if ($otherBrand !== '') {
+                    $indexed[$otherBrand][$this->modelKey($otherBrand, (string) $alias->description)] = true;
+                }
+            }
+            $store['other_brand_alias_keys'] = $indexed;
         }
-        foreach ($store['all_slim_aliases'] as $alias) {
-            $otherBrand = VehicleBrands::normalize($alias->brand);
-            if ($otherBrand !== $brand && $this->modelKey($otherBrand, $description) === $this->modelKey($otherBrand, $alias->description)) {
+        foreach ($store['other_brand_alias_keys'] as $otherBrand => $aliasKeys) {
+            if ($otherBrand !== $brand && isset($aliasKeys[$this->modelKey($otherBrand, $description)])) {
                 return $otherBrand;
             }
+        }
+
+        if ($store['other_brand_default_models'] === null) {
+            $defaultsIndex = [];
+            foreach (VehicleBrands::OPTIONS as $candidateBrand) {
+                $normalizedOther = VehicleBrands::normalize($candidateBrand);
+                $variantKeys = [];
+                $familyPrefixes = [];
+                foreach (VehicleBrands::DEFAULT_MODELS[$candidateBrand] ?? [] as $defaultModel) {
+                    $vk = $this->variantKey($normalizedOther, $defaultModel);
+                    if ($vk !== '') {
+                        $variantKeys[$vk] = true;
+                    }
+                    $modelFirst = self::canonicalKey(preg_split('/\s+/u', $this->withoutBrand($normalizedOther, $defaultModel))[0] ?? '');
+                    if (strlen($modelFirst) >= 3) {
+                        $familyPrefixes[$modelFirst] = true;
+                    }
+                }
+                $defaultsIndex[] = [
+                    'brand' => $normalizedOther,
+                    'variant_keys' => $variantKeys,
+                    'family_prefixes' => $familyPrefixes,
+                ];
+            }
+            $store['other_brand_default_models'] = $defaultsIndex;
         }
 
         // Check costing/catalog families across other brands (e.g. HONDA | XPANDER GLS -> MITSUBISHI)
         $matchedOtherBrands = [];
-        foreach (VehicleBrands::OPTIONS as $candidateBrand) {
-            $normalizedOther = VehicleBrands::normalize($candidateBrand);
+        foreach ($store['other_brand_default_models'] as $entry) {
+            $normalizedOther = $entry['brand'];
             if ($normalizedOther === $brand) {
                 continue;
             }
@@ -1012,24 +1241,20 @@ class VehicleFeeCatalog
                 continue;
             }
             $variant = $this->variantKey($normalizedOther, $description);
-            $otherDefaults = VehicleBrands::DEFAULT_MODELS[$candidateBrand] ?? [];
-            foreach ($otherDefaults as $defaultModel) {
-                if ($variant !== '' && ($variant === $this->variantKey($normalizedOther, $defaultModel)
-                    || $this->hasFamilyPrefix($normalizedOther, $description, $defaultModel))) {
-                    $matchedOtherBrands[$normalizedOther] = true;
-                    break;
-                }
+            if ($variant === '') {
+                continue;
+            }
+            if (isset($entry['variant_keys'][$variant])) {
+                $matchedOtherBrands[$normalizedOther] = true;
+
+                continue;
+            }
+            $descFirst = self::canonicalKey(preg_split('/\s+/u', $this->withoutBrand($normalizedOther, $description))[0] ?? '');
+            if ($descFirst !== '' && isset($entry['family_prefixes'][$descFirst])) {
+                $matchedOtherBrands[$normalizedOther] = true;
             }
         }
 
         return count($matchedOtherBrands) === 1 ? array_key_first($matchedOtherBrands) : null;
-    }
-
-    private function hasFamilyPrefix(string $brand, string $description, string $model): bool
-    {
-        $descFirst = self::canonicalKey(preg_split('/\s+/u', $this->withoutBrand($brand, $description))[0] ?? '');
-        $modelFirst = self::canonicalKey(preg_split('/\s+/u', $this->withoutBrand($brand, $model))[0] ?? '');
-
-        return strlen($modelFirst) >= 3 && $descFirst === $modelFirst;
     }
 }

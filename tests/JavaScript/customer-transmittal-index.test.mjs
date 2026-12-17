@@ -713,15 +713,16 @@ test('group controls support 1-step, 2-step, and 3-step follow-up grouping and e
     toggle(boxes[3], true);
     assert.equal(dest.disabled, true);
     assert.equal(dest.value, 'financing');
-    assert.equal(prepareLabel.textContent, 'Prepare Step 2: Original CR');
+    assert.equal(prepareLabel.textContent, 'Create Original CR');
     assert.equal(countLabel.textContent, '(2)');
     assert.deepEqual(new URL(prepare.href).searchParams.getAll('record_ids[]'), ['3', '4']);
     assert.equal(new URL(prepare.href).searchParams.get('type'), 'original_cr');
 
-    // 4. Mixing Step 2 Original CR (CNC, outstanding) with Step 2 Original CR (Dealer, zero balance) is rejected.
+    // 4. Mixing Step 2 Original CR (CNC, outstanding) with Step 2 Original CR (Dealer, zero balance) is rejected with CNC/Dealer restriction (not mixedFollowUpWarning).
     toggle(boxes[4], true);
     assert.equal(boxes[4].checked, false);
-    assert.match(alerts.at(-1).msg, /different follow-up destinations/i);
+    assert.match(alerts.at(-1).msg, /Dealer-only vehicles.*CNC-only vehicles/i);
+    assert.doesNotMatch(alerts.at(-1).msg, /different follow-up destinations/i);
 
     // 5. Grouping dual-choice Step 2 vehicle with Step 2 Original CR (CNC) works and targets CNC original_cr.
     toggle(boxes[5], true);
@@ -735,16 +736,21 @@ test('group controls support 1-step, 2-step, and 3-step follow-up grouping and e
     toggle(boxes[3], false);
     assert.equal(dest.disabled, false);
     chooseDestination('cash');
-    assert.equal(prepareLabel.textContent, 'Prepare Step 2: Physical Plate');
+    assert.equal(prepareLabel.textContent, 'Create Physical Plate');
     assert.equal(new URL(prepare.href).searchParams.get('type'), 'physical_plate');
     chooseDestination('financing');
-    assert.equal(prepareLabel.textContent, 'Prepare Step 2: Original CR');
+    assert.equal(prepareLabel.textContent, 'Create Original CR');
     assert.equal(new URL(prepare.href).searchParams.get('type'), 'original_cr');
 
-    // 7. Mixing Step 2 follow-up with Step 3 follow-up is rejected.
+    // 7. Mixing Step 2 Dealer Physical Plate with Step 3 Dealer Physical Plate or Dealer Original CR works as one Dealer group.
+    chooseDestination('cash');
     toggle(boxes[6], true);
-    assert.equal(boxes[6].checked, false);
-    assert.match(alerts.at(-1).msg, /different follow-up destinations/i);
+    assert.equal(boxes[6].checked, true);
+    toggle(boxes[4], true);
+    assert.equal(boxes[4].checked, true);
+    assert.equal(countLabel.textContent, '(3)');
+    assert.deepEqual(new URL(prepare.href).searchParams.getAll('record_ids[]'), ['5', '6', '7']);
+    assert.equal(new URL(prepare.href).searchParams.get('type'), 'cash');
 });
 
 test('auto-filter destination adjusts to checked transmittal type and persists checked rows across filters', () => {
@@ -876,7 +882,7 @@ test('auto-filter destination adjusts to checked transmittal type and persists c
     assert.equal(pageCnc.alerts.length, 0);
     assert.equal(pageCnc.countLabel.textContent, '');
     pageCnc.toggle(pageCnc.boxes[0], true);
-    assert.equal(pageCnc.prepareLabel.textContent, 'Prepare Step 2: Original CR');
+    assert.equal(pageCnc.prepareLabel.textContent, 'Create Original CR');
     assert.equal(pageCnc.countLabel.textContent, '(1)');
     assert.deepEqual(new URL(pageCnc.prepare.href).searchParams.getAll('record_ids[]'), ['201']);
     assert.equal(new URL(pageCnc.prepare.href).searchParams.get('type'), 'original_cr');
@@ -935,4 +941,195 @@ test('View Signed Scan uses generic document viewer modal in grouped forms and c
     assert.equal(groupScanBtn.getAttribute('aria-controls'), 'lto-document-viewer-modal');
     assert.equal(groupScanBtn.getAttribute('aria-haspopup'), 'dialog');
     assert.equal(groupScanBtn.getAttribute('target'), null);
+});
+
+test('mixed Dealer follow-ups (Physical Plate + CR Original) group together while Outstanding Balance CNC-only remains restricted to CNC', () => {
+    const alerts = [];
+    const esc = obj => JSON.stringify(obj).replaceAll('"', '&quot;');
+    const dealerPlate = esc({
+        physical_plate: { type: 'physical_plate', step: 2, destination: 'dealer', documents: ['physical_plate'], label: 'Physical Plate' },
+    });
+    const dealerOrigCr = esc({
+        original_cr: { type: 'original_cr', step: 2, destination: 'dealer', documents: ['original_cr'], label: 'Original CR' },
+    });
+    const cncOrigCr = esc({
+        original_cr: { type: 'original_cr', step: 2, destination: 'cnc', documents: ['original_cr'], label: 'Original CR' },
+    });
+
+    const { document, Event } = parseHTML(`<html><body>
+        <div data-customer-transmittal-index data-transmittal-mode="units">
+            <div data-transmittal-group-controls data-preview-base-url="http://localhost/customer-transmittals/create?configure=1">
+                <select id="transmittalGroupDestination" data-transmittal-group-destination>
+                    <option value="cash" selected>Dealer</option>
+                    <option value="financing">CNC</option>
+                </select>
+                <a role="link" data-transmittal-group-prepare aria-disabled="true">
+                    <span data-transmittal-group-prepare-label>Proceed Transmittal</span>
+                    <span data-transmittal-selected-count></span>
+                </a>
+            </div>
+            <input type="checkbox" data-transmittal-select-all>
+            <table id="unifiedProcessingTable"><tbody>
+                <tr><td><input type="checkbox" data-transmittal-unit-box value="10" data-transmittal-type="physical_plate" data-has-outstanding="false" data-ready-follow-ups="${dealerPlate}" data-cs-no="CS-10"></td></tr>
+                <tr><td><input type="checkbox" data-transmittal-unit-box value="11" data-transmittal-type="original_cr" data-has-outstanding="false" data-ready-follow-ups="${dealerOrigCr}" data-cs-no="CS-11"></td></tr>
+                <tr><td><input type="checkbox" data-transmittal-unit-box value="12" data-transmittal-type="original_cr" data-has-outstanding="true" data-ready-follow-ups="${cncOrigCr}" data-cs-no="CS-12"></td></tr>
+            </tbody></table>
+        </div>
+    </body></html>`);
+
+    const window = {
+        location: { origin: 'http://localhost', href: 'http://localhost/customer-transmittals?transmittal_status=for_transmittal' },
+        GLSDialog: { alert: async (msg, opts) => { alerts.push({ msg, opts }); } },
+    };
+    vm.runInNewContext(source, { document, window, URL, Event });
+
+    const boxes = [...document.querySelectorAll('[data-transmittal-unit-box]')];
+    const prepare = document.querySelector('[data-transmittal-group-prepare]');
+    const countLabel = document.querySelector('[data-transmittal-selected-count]');
+
+    const toggle = (box, checked) => {
+        box.checked = checked;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    // Mixed Dealer Physical Plate + Dealer CR Original works in one group.
+    toggle(boxes[0], true);
+    toggle(boxes[1], true);
+    assert.equal(boxes[0].checked, true);
+    assert.equal(boxes[1].checked, true);
+    assert.equal(alerts.length, 0);
+    assert.equal(countLabel.textContent, '(2)');
+    assert.equal(prepare.getAttribute('aria-disabled'), 'false');
+    assert.deepEqual(new URL(prepare.href).searchParams.getAll('record_ids[]'), ['10', '11']);
+    assert.equal(new URL(prepare.href).searchParams.get('type'), 'cash');
+
+    // Adding an Outstanding Balance CNC-only vehicle is rejected and never shows mixedFollowUpWarning.
+    toggle(boxes[2], true);
+    assert.equal(boxes[2].checked, false);
+    assert.equal(alerts.length, 1);
+    assert.doesNotMatch(alerts[0].msg, /different follow-up destinations/i);
+    assert.match(alerts[0].msg, /Dealer-only vehicles.*CNC-only vehicles/i);
+});
+
+test('follow-up transmittal button omits Step 2 prefix and uses Create label', () => {
+    const esc = value => JSON.stringify(value).replace(/"/g, '&quot;');
+    const dealerPlate = esc({
+        physical_plate: { type: 'physical_plate', step: 2, destination: 'dealer', documents: ['physical_plate'], label: 'Physical Plate' },
+    });
+    const cncOrigCr = esc({
+        original_cr: { type: 'original_cr', step: 2, destination: 'cnc', documents: ['original_cr'], label: 'Original CR' },
+    });
+
+    const { document, Event } = parseHTML(`<html><body>
+        <div data-customer-transmittal-index data-transmittal-mode="units">
+            <div data-transmittal-group-controls data-preview-base-url="http://localhost/customer-transmittals/create?configure=1">
+                <select id="transmittalGroupDestination" data-transmittal-group-destination>
+                    <option value="cash" selected>Dealer</option>
+                    <option value="financing">CNC</option>
+                </select>
+                <a role="link" data-transmittal-group-prepare aria-disabled="true">
+                    <span data-transmittal-group-prepare-label>Proceed Transmittal</span>
+                    <span data-transmittal-selected-count></span>
+                </a>
+            </div>
+            <input type="checkbox" data-transmittal-select-all>
+            <table id="unifiedProcessingTable"><tbody>
+                <tr><td><input type="checkbox" data-transmittal-unit-box value="10" data-transmittal-type="physical_plate" data-has-outstanding="false" data-ready-follow-ups="${dealerPlate}" data-cs-no="CS-10"></td></tr>
+                <tr><td><input type="checkbox" data-transmittal-unit-box value="12" data-transmittal-type="original_cr" data-has-outstanding="true" data-ready-follow-ups="${cncOrigCr}" data-cs-no="CS-12"></td></tr>
+            </tbody></table>
+        </div>
+    </body></html>`);
+
+    const window = {
+        location: { origin: 'http://localhost', href: 'http://localhost/customer-transmittals?transmittal_status=for_transmittal' },
+        GLSDialog: { alert: async () => {} },
+    };
+    vm.runInNewContext(source, { document, window, URL, Event });
+
+    const boxes = [...document.querySelectorAll('[data-transmittal-unit-box]')];
+    const prepareLabel = document.querySelector('[data-transmittal-group-prepare-label]');
+    const toggle = (box, checked) => {
+        box.checked = checked;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    toggle(boxes[0], true);
+    assert.equal(prepareLabel.textContent, 'Create Physical Plate');
+    toggle(boxes[0], false);
+
+    toggle(boxes[1], true);
+    assert.equal(prepareLabel.textContent, 'Create Original CR');
+});
+
+test('does not restore persisted selections when transmittalGroupDestination is All', () => {
+    const storageMap = new Map();
+    const sessionStorage = {
+        getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+        setItem: (key, val) => { storageMap.set(key, String(val)); },
+        removeItem: key => { storageMap.delete(key); },
+    };
+
+    sessionStorage.setItem('gls:customer-transmittal-selection:42', JSON.stringify({
+        buckets: {
+            cash: {},
+            financing: {},
+            transferred: {
+                '301': {
+                    value: '301',
+                    dataset: {
+                        transmittalStage: 'initial',
+                        transmittalType: 'transferred',
+                        transmittalDestination: 'transferred',
+                        transferOriginArea: 'NCR',
+                        csNo: 'CS-TR1',
+                    },
+                },
+            },
+        },
+        lastDestination: 'transferred',
+    }));
+
+    const { document, Event } = parseHTML(`<html><body>
+        <div data-customer-transmittal-index data-transmittal-mode="units" data-user-id="42">
+            <div data-transmittal-group-controls data-preview-base-url="http://localhost/customer-transmittals/create?configure=1">
+                <select id="transmittalGroupDestination" data-transmittal-group-destination data-auto-filter="true">
+                    <option value="" selected>All</option>
+                    <option value="cash">Dealer</option>
+                    <option value="financing">CNC</option>
+                    <option value="transferred">Other LTO Dept.</option>
+                </select>
+                <a role="link" data-transmittal-group-prepare aria-disabled="true">
+                    <span data-transmittal-group-prepare-label>Proceed Transmittal</span>
+                    <span data-transmittal-selected-count></span>
+                </a>
+            </div>
+            <input type="checkbox" data-transmittal-select-all>
+            <table id="unifiedProcessingTable"><tbody>
+                <tr data-row-kind="unit" data-record-id="301">
+                    <td><input type="checkbox" value="301" data-transmittal-unit-box data-transmittal-stage="initial" data-transmittal-type="transferred" data-transmittal-destination="transferred" data-transfer-origin-area="NCR" data-cs-no="CS-TR1"></td>
+                </tr>
+            </tbody></table>
+        </div>
+    </body></html>`);
+    [...document.querySelectorAll('input')].forEach(i => { i.checked = false; });
+
+    vm.runInNewContext(source, {
+        document,
+        Event,
+        URL,
+        window: {
+            location: { origin: 'http://localhost', href: 'http://localhost/customer-transmittals?transmittal_status=lto_pending' },
+            sessionStorage,
+            addEventListener() {},
+            GLSDialog: { alert: async () => {} },
+        },
+    });
+
+    const box = document.querySelector('[data-transmittal-unit-box]');
+    const prepare = document.querySelector('[data-transmittal-group-prepare]');
+    const countLabel = document.querySelector('[data-transmittal-selected-count]');
+
+    assert.equal(box.checked, false);
+    assert.equal(countLabel.textContent, '');
+    assert.equal(prepare.getAttribute('aria-disabled'), 'true');
 });

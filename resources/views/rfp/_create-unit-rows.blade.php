@@ -3,10 +3,20 @@
     $selectedIds = array_map('strval', $selectedRecordIds ?? []);
     $processingChannel = $processingChannel ?? (old('processing_channel', request('processing_channel')) === 'Rehistro PH' ? 'Rehistro PH' : 'Gateway Liason');
     $shortPaymentDraft = !$isRegistration && (bool) ($hasUnitDraft ?? false);
+    $draftValuedShortPaymentIds = !$isRegistration
+        ? collect((array) old('short_payments', $requestDraft['short_payments'] ?? []))
+            ->filter(fn ($row) => is_array($row) && is_numeric($row['amount'] ?? null) && (float) $row['amount'] > 0)
+            ->pluck('lto_record_id')
+            ->filter()
+            ->map(fn ($id) => (string) $id)
+            ->unique()
+            ->values()
+            ->all()
+        : [];
     $rowIds = $shortPaymentDraft
-        ? array_map('strval', (array) ($requestDraft['record_ids'] ?? $selectedIds))
-        : $selectedIds;
-    $rowsToDisplay = (!$isRegistration && (!empty($selectedIds) || $shortPaymentDraft))
+        ? ($draftValuedShortPaymentIds !== [] ? $draftValuedShortPaymentIds : array_map('strval', (array) ($requestDraft['record_ids'] ?? $selectedIds)))
+        : ($draftValuedShortPaymentIds !== [] ? $draftValuedShortPaymentIds : $selectedIds);
+    $rowsToDisplay = (!$isRegistration && (!empty($rowIds) || $shortPaymentDraft))
         ? $availableRecords->filter(fn($u) => in_array((string)$u->id, $rowIds, true))
         : $availableRecords;
 @endphp
@@ -92,7 +102,7 @@
                 @if($hasConfirmedDocs)
                     <span class="badge" style="background:#dcfce7;color:#166534;border:1px solid #bbf7d0;font-weight:600;padding:3px 8px;border-radius:9999px;font-size:11px;">✓ Confirmed</span>
                 @else
-                    <span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-weight:600;padding:3px 8px;border-radius:9999px;font-size:11px;">Awaiting OR/CR</span>
+                    <span class="badge" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;font-weight:600;padding:3px 8px;border-radius:9999px;font-size:11px;">Pending (Optional)</span>
                 @endif
             </td>
             <td style="text-align:right;" data-unit-fee-amount>₱{{ number_format($unitAmount, 2) }}</td>

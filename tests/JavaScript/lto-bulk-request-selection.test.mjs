@@ -57,19 +57,22 @@ test('registration and short payment checkboxes are available without a global r
     assert.equal(state.boxes[0].checked, true);
 });
 
-test('bulk selection permits matching units and rejects a different type, brand, branch or area', () => {
+test('bulk selection permits matching brand and area across branches and rejects a different type, brand or area', () => {
     const state = setup();
     state.change(state.boxes[0], true);
     state.change(state.boxes[1], true);
-    for (const box of state.boxes.slice(2, 6)) {
+    state.change(state.boxes[2], true);
+    assert.equal(state.boxes[2].checked, true);
+    assert.equal(state.message.hidden, true);
+    for (const box of state.boxes.slice(3, 6)) {
         state.change(box, true);
         assert.equal(box.checked, false);
         assert.match(state.message.textContent, box.dataset.brand === 'MG'
             ? /only choose one brand at a time/
-            : /same brand, branch and area.*same request type/);
+            : /same brand and area.*same request type/);
         assert.equal(state.message.hidden, false);
     }
-    assert.deepEqual(state.boxes.slice(0, 2).map(box => box.checked), [true, true]);
+    assert.deepEqual(state.boxes.slice(0, 3).map(box => box.checked), [true, true, true]);
     state.change(state.boxes[0], false);
     assert.equal(state.message.hidden, true);
     assert.equal(state.master.indeterminate, true);
@@ -119,10 +122,10 @@ test('restored selections immediately lock the table to their brand', () => {
     assert.equal(state.boxes[6].disabled, true);
 });
 
-test('header select all chooses one compatible group and clears all selected units', () => {
+test('header select all chooses one compatible brand and area across multiple branches and clears all selected units', () => {
     const state = setup();
     state.change(state.master, true);
-    assert.deepEqual(state.boxes.map(box => box.checked), [true, true, false, false, false, false, false]);
+    assert.deepEqual(state.boxes.map(box => box.checked), [true, true, true, false, false, false, false]);
     assert.equal(state.master.checked, true);
     state.change(state.master, false);
     assert.equal(state.boxes.some(box => box.checked), false);
@@ -170,13 +173,13 @@ test('RFP button follows the active filter or checked rows while the header chec
     const change = (control, checked) => { control.checked = checked; control.dispatchEvent(new Event('change')); };
 
     assert.equal(proceedButton.disabled, true);
-    assert.equal(labelSpan.textContent, 'Prepare RFP Registration');
+    assert.equal(labelSpan.textContent, 'Create RFP Registration');
     assert.equal(countSpan.textContent, '');
 
     change(master, true);
     assert.deepEqual(boxes.map(b => b.checked), [false, false, true, true]);
     assert.equal(proceedButton.disabled, false);
-    assert.equal(labelSpan.textContent, 'Prepare RFP Registration');
+    assert.equal(labelSpan.textContent, 'Create RFP Registration');
     assert.equal(countSpan.textContent, ' (2)');
 
     change(master, false);
@@ -186,18 +189,18 @@ test('RFP button follows the active filter or checked rows while the header chec
 
     typeSelect.value = 'short_payment';
     typeSelect.dispatchEvent(new Event('change'));
-    assert.equal(labelSpan.textContent, 'Prepare RFP Short Payment');
+    assert.equal(labelSpan.textContent, 'Create RFP Short Payment');
 
     typeSelect.value = '';
     typeSelect.dispatchEvent(new Event('change'));
     assert.equal(labelSpan.textContent, 'Proceed with RFP');
     change(boxes[0], true);
-    assert.equal(labelSpan.textContent, 'Prepare RFP Short Payment');
+    assert.equal(labelSpan.textContent, 'Create RFP Short Payment');
     assert.equal(countSpan.textContent, ' (1)');
     assert.equal(proceedButton.disabled, false);
     change(boxes[0], false);
     change(boxes[2], true);
-    assert.equal(labelSpan.textContent, 'Prepare RFP Registration');
+    assert.equal(labelSpan.textContent, 'Create RFP Registration');
 });
 
 test('vehicle RFP dropdown auto-filters URL with rfp_type while preserving search and brand filters', () => {
@@ -295,7 +298,7 @@ test('checking the first eligible vehicle filters by its request type and restor
         assert.equal(filtered.boxes[index].checked, true);
         assert.equal(filtered.boxes[1 - index].checked, false);
         assert.equal(filtered.proceed.disabled, false);
-        assert.equal(filtered.label.textContent, `Prepare ${label}`);
+        assert.equal(filtered.label.textContent, `Create ${label}`);
         assert.equal(filtered.count.textContent, ' (1)');
         assert.equal(filtered.location.href, `http://localhost/lto?brand=HONDA&rfp_type=${type}&page=2`);
 
@@ -305,4 +308,174 @@ test('checking the first eligible vehicle filters by its request type and restor
         assert.equal(filtered.select.value, type);
         assert.equal(filtered.location.href, `http://localhost/lto?brand=HONDA&rfp_type=${type}&page=2`);
     }
+});
+
+test('select all combines multiple branches of the same brand and area without a modal, but prompts when multiple areas exist', () => {
+    const createEl = (tag = 'div') => {
+        const el = Object.assign(new EventTarget(), {
+            tagName: tag.toUpperCase(),
+            style: {},
+            dataset: {},
+            children: [],
+            classList: {
+                _set: new Set(),
+                add(c) { this._set.add(c); },
+                remove(c) { this._set.delete(c); },
+                contains(c) { return this._set.has(c); },
+                toggle(c, on) { on ? this._set.add(c) : this._set.delete(c); },
+            },
+            attributes: {},
+            setAttribute(k, v) { this.attributes[k] = String(v); },
+            appendChild(child) { this.children.push(child); return child; },
+            append(...nodes) { this.children.push(...nodes); },
+            querySelector() { return null; },
+            focus() {},
+            set innerHTML(val) { if (val === '') this.children = []; },
+        });
+        return el;
+    };
+
+    function mountWithModal(boxes) {
+        const master = new Control();
+        const message = new Control({ hidden: true });
+        const typeSelect = new Control({ value: 'registration', options: [{ value: 'registration', textContent: 'RFP Registration' }] });
+        const titleEl = createEl('h3');
+        const descEl = createEl('p');
+        const listEl = createEl('div');
+        const modal = Object.assign(createEl('div'), {
+            id: 'selectRequestGroupModal',
+            querySelector: sel => ({
+                '[data-select-group-title]': titleEl,
+                '[data-select-group-description]': descEl,
+                '[data-select-group-list]': listEl,
+            }[sel] || null),
+        });
+        const doc = {
+            activeElement: null,
+            createElement: tag => createEl(tag),
+            getElementById: id => id === 'selectRequestGroupModal' ? modal : null,
+            querySelectorAll: sel => sel === '[data-unit-select]' ? boxes : [],
+            querySelector: sel => ({
+                '[data-select-all-units]': master,
+                '[data-unit-message]': message,
+                '[data-vehicle-rfp-type]': typeSelect,
+            }[sel] || null),
+            dispatchEvent() {},
+        };
+        const fullDialogPart = source.slice(0, source.indexOf('    document.querySelectorAll(\'[data-open-dialog]\')')) + '\n})();';
+        vm.runInNewContext(fullDialogPart, {
+            Event,
+            CustomEvent,
+            document: doc,
+            window: { GLSDialog: { alert: async () => {} } },
+        });
+        return { master, message, modal, titleEl, descEl, listEl };
+    }
+
+    // Same brand, same area, multiple branches -> selects all directly, no modal!
+    const sameAreaBoxes = [
+        new Control({ value: '1', dataset: { brand: 'MITSUBISHI', branch: 'Mitsubishi CamSur', area: 'CAMARINES SUR', composeType: 'registration' } }),
+        new Control({ value: '2', dataset: { brand: 'MITSUBISHI', branch: 'Mitsubishi Legazpi', area: 'CAMARINES SUR', composeType: 'registration' } }),
+    ];
+    const sameArea = mountWithModal(sameAreaBoxes);
+    sameArea.master.checked = true;
+    sameArea.master.dispatchEvent(new Event('change'));
+    assert.equal(sameArea.modal.classList.contains('open'), false);
+    assert.deepEqual(sameAreaBoxes.map(b => b.checked), [true, true]);
+
+    // Same brand, MULTIPLE areas -> Area Restrictions modal opens, choosing NCR selects all NCR branches!
+    const multiAreaBoxes = [
+        new Control({ value: '1', dataset: { brand: 'MITSUBISHI', branch: 'Mitsubishi Makati', area: 'NCR', composeType: 'registration' } }),
+        new Control({ value: '2', dataset: { brand: 'MITSUBISHI', branch: 'Mitsubishi Greenhills', area: 'NCR', composeType: 'registration' } }),
+        new Control({ value: '3', dataset: { brand: 'MITSUBISHI', branch: 'Mitsubishi Cebu', area: 'CEBU', composeType: 'registration' } }),
+    ];
+    const multiArea = mountWithModal(multiAreaBoxes);
+    multiArea.master.checked = true;
+    multiArea.master.dispatchEvent(new Event('change'));
+    assert.equal(multiArea.modal.classList.contains('open'), true);
+    assert.equal(multiArea.titleEl.textContent, 'Multiple areas available');
+    assert.equal(multiArea.listEl.children.length, 2);
+    // Click NCR (sorted: CEBU is index 0, NCR is index 1)
+    multiArea.listEl.children[1].dispatchEvent(new Event('click'));
+    assert.equal(multiArea.modal.classList.contains('open'), false);
+    assert.deepEqual(multiAreaBoxes.map(b => b.checked), [true, true, false]);
+});
+
+test('LTO filter bar syncs Branch from Brand, allows picking Branch directly to adjust Brand, and respects Region', () => {
+    const filterScriptStart = source.indexOf("    document.querySelectorAll('form[data-processing-filters][data-filter-branch-catalog]')");
+    const filterScript = `(() => {\n    const normalizeGroup = value => (value || '').trim().replace(/\\s+/g, ' ').toUpperCase();\n${source.slice(filterScriptStart)}`;
+
+    const makeOption = () => ({ value: '', textContent: '', selected: false });
+    const makeSelect = (initialValue = '') => {
+        const el = Object.assign(new EventTarget(), {
+            options: [],
+            value: initialValue,
+            replaceChildren(...nodes) { this.options = [...nodes]; },
+            append(...nodes) { this.options.push(...nodes); },
+        });
+        return el;
+    };
+
+    const brandSelect = makeSelect('MITSUBISHI');
+    const branchSelect = makeSelect('');
+    const areaSelect = makeSelect('');
+    const form = {
+        dataset: {
+            filterBrands: JSON.stringify(['GEELY', 'HONDA', 'MITSUBISHI']),
+            filterBranchCatalog: JSON.stringify([
+                { branch: 'Geely Naga', brands: ['GEELY'], regions: ['CAMARINES SUR'] },
+                { branch: 'Honda Makati', brands: ['HONDA'], regions: ['NCR'] },
+                { branch: 'Mitsubishi CamSur', brands: ['MITSUBISHI'], regions: ['CAMARINES SUR'] },
+                { branch: 'Mitsubishi Legazpi', brands: ['MITSUBISHI'], regions: ['CAMARINES SUR'] },
+                { branch: 'Mitsubishi Makati', brands: ['MITSUBISHI'], regions: ['NCR'] },
+            ]),
+            filterBrandRegions: JSON.stringify({
+                GEELY: ['CAMARINES SUR'],
+                HONDA: ['NCR'],
+                MITSUBISHI: ['CAMARINES SUR', 'NCR'],
+            }),
+        },
+        querySelector: sel => ({
+            'select[name="brand"]': brandSelect,
+            'select[name="branch"]': branchSelect,
+            'select[name="area"]': areaSelect,
+        }[sel] || null),
+    };
+
+    vm.runInNewContext(filterScript, {
+        Event,
+        document: {
+            createElement: () => makeOption(),
+            querySelectorAll: sel => sel.includes('data-filter-branch-catalog') ? [form] : [],
+        },
+        window: {},
+    });
+
+    // Initial load with brand=MITSUBISHI narrows branches to MITSUBISHI only.
+    assert.deepEqual(branchSelect.options.map(o => o.value), ['', 'Mitsubishi CamSur', 'Mitsubishi Legazpi', 'Mitsubishi Makati']);
+
+    // Clearing Brand to All brands unlocks all branches again.
+    brandSelect.value = '';
+    brandSelect.dispatchEvent(new Event('change'));
+    assert.deepEqual(branchSelect.options.map(o => o.value), ['', 'Geely Naga', 'Honda Makati', 'Mitsubishi CamSur', 'Mitsubishi Legazpi', 'Mitsubishi Makati']);
+
+    // Picking a Branch directly while Brand is empty adjusts Brand automatically.
+    branchSelect.value = 'Honda Makati';
+    branchSelect.dispatchEvent(new Event('change'));
+    assert.equal(brandSelect.value, 'HONDA');
+    assert.equal(branchSelect.value, 'Honda Makati');
+    assert.deepEqual(branchSelect.options.map(o => o.value), ['', 'Honda Makati']);
+
+    // Switching Brand to GEELY clears incompatible branch and shows GEELY branches.
+    brandSelect.value = 'GEELY';
+    brandSelect.dispatchEvent(new Event('change'));
+    assert.equal(branchSelect.value, '');
+    assert.deepEqual(branchSelect.options.map(o => o.value), ['', 'Geely Naga']);
+
+    // Selecting Region NCR narrows Brands and Branches to NCR.
+    areaSelect.value = 'NCR';
+    areaSelect.dispatchEvent(new Event('change'));
+    assert.equal(brandSelect.value, '');
+    assert.deepEqual(brandSelect.options.map(o => o.value), ['', 'HONDA', 'MITSUBISHI']);
+    assert.deepEqual(branchSelect.options.map(o => o.value), ['', 'Honda Makati', 'Mitsubishi Makati']);
 });

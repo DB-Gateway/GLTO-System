@@ -97,7 +97,8 @@ h1 { text-align: center; font-size: 15px; color: #102b46; margin: 10px 0 3px; }
                     <td><strong>{{ $vehicle['brand'] ?? '' }} {{ $vehicle['model'] ?? '-' }}</strong><br>CS: {{ $vehicle['cs_no'] ?? '-' }}</td>
                     <td>{{ $vehicle['plate_assignment'] ?? '-' }}<br>MV: {{ $vehicle['mv_file_no'] ?? '-' }}</td>
                     @foreach(['received_or', 'received_cr_photocopy', 'received_cr', 'received_plate'] as $item)
-                        <td class="availability">{{ $items[$item] ? 'Yes' : 'No' }}</td>
+                        <td class="availability">{{ $transmittal->isTransferred() && $item === 'received_cr' && !empty($vehicle['original_cr_for_cnc'])
+                            ? 'Yes (for CNC)' : ($items[$item] ? 'Yes' : 'No') }}</td>
                     @endforeach
                 </tr>
             @endforeach
@@ -119,6 +120,6 @@ h1 { text-align: center; font-size: 15px; color: #102b46; margin: 10px 0 3px; }
             </td>
         </tr>
     </table>
-    <div class="rfp-document-system-notice">This document has been electronically generated and verified through the Gateway New Vehicle Registration System.</div>
+    <div class="rfp-document-system-notice"></div>
 </body>
 </html>

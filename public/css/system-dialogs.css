@@ -18,7 +18,6 @@
 
 .gls-system-dialog::backdrop {
     background: rgb(8 18 30 / 60%);
-    backdrop-filter: blur(3px);
 }
 
 .gls-system-dialog[open] { animation: gls-system-dialog-enter 150ms ease-out; }

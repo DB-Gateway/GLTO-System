@@ -555,9 +555,7 @@
         const form = event.target;
         if (!form || event.defaultPrevented) return;
         if (form.hasAttribute('data-upload-graphic-handled') || form.hasAttribute('data-upload-graphic-skip')) return;
-        const enctype = String(form.getAttribute?.('enctype') || form.enctype || '').toLowerCase();
         const rawFiles = collectFormFiles(form);
-        if (!rawFiles.length && enctype !== 'multipart/form-data') return;
         if (!rawFiles.length) return;
 
         // Wait one microtask so any later submit listener (validation or AJAX handler)
@@ -622,7 +620,7 @@
     // Hide the wait toast automatically whenever any upload dialog closes.
     if (typeof MutationObserver === 'function' && document.documentElement) {
         const observer = new MutationObserver(() => {
-            if (!isUploadActive() && toastEl && !toastEl.hidden) {
+            if (toastEl && !toastEl.hidden && !isUploadActive()) {
                 hideWaitToast();
             }
         });

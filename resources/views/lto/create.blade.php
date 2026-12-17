@@ -9,11 +9,11 @@
     $source = session(\App\Services\ManualVehicleEntry::SESSION_KEY);
     $source = is_array($source) && ($source['expires_at'] ?? 0) >= now()->timestamp && ($source['uploaded_by'] ?? null) === auth()->id() && !empty($source['pair_verified']) ? $source : null;
     $sourceToken = $source['token'] ?? '';
-    $manualBranches = collect($branchCatalog)->filter(fn ($entry) => (!auth()->user()->isLTOStaff() && !auth()->user()->isLTOSupervisor()) || $entry['region'] === auth()->user()->assignedArea());
+    $manualBranches = collect($branchCatalog)->filter(fn ($entry) => (!auth()->user()->isLTOStaff() && !auth()->user()->isLTOSupervisor()) || auth()->user()->canAccessArea($entry['region']));
 @endphp
 <div class="manual-entry" data-manual-entry data-extract-url="{{ route('lto.manual-document.extract') }}" data-source-values="{{ json_encode($source['extracted_values'] ?? []) }}">
     <div class="manual-entry-heading">
-        <div><h1>New Entry</h1><p>Upload a matching OR and CR, read their details, and complete your vehicle entry.</p></div>
+        <div><h1>New Entry</h1></div>
         <x-back-link :fallback="route('lto.index')" />
     </div>
     @if($errors->any())
@@ -26,7 +26,7 @@
         <div class="manual-entry-layout">
             <section class="table-card manual-source-panel">
                 <h2>1. Upload OR/CR</h2>
-                <p>Upload both documents for the same vehicle. PDF, JPG/JPEG or PNG, up to 10 MB each.</p>
+                <p>PDF, JPG or PNG · max 10 MB each</p>
                 <div class="manual-document-stack">
                     @foreach(\App\Services\ManualVehicleEntry::DOCUMENT_LABELS as $type => $label)
                         @php $document = $source['documents'][$type] ?? null; @endphp
@@ -56,7 +56,6 @@
             <section class="table-card manual-details-panel {{ $source ? '' : 'is-locked' }}" data-details-panel>
                 <div class="manual-details-content" data-details-content @if(!$source) inert @endif>
                 <h2>2. Complete entry details</h2>
-                <p>Check extracted values against the document. All fields are required. Enter N/A for Financing Company when it does not apply.</p>
                 <fieldset class="manual-details-fields" data-details-fields @disabled(!$source)>
                 <div class="manual-fields-grid">
                     @foreach(\App\Support\VehicleFields::yanaDefinitions() as $field => $definition)
@@ -91,13 +90,12 @@
                 <div class="manual-details-lock-overlay" data-details-lock role="status" @if($source) hidden @endif>
                     <div class="manual-details-lock-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/></svg></div>
                     <strong>Entry details are locked</strong>
-                    <p>Upload your OR and CR in step 1, then click Read documents. Once they match, the available details will be filled in here.</p>
+                    <p>Upload OR and CR in step 1, then click Read documents.</p>
                 </div>
             </section>
         </div>
         <dialog class="manual-entry-dialog" data-entry-dialog aria-labelledby="entry_preview_heading">
             <h2 id="entry_preview_heading">Review new entry</h2>
-            <p>Confirm these details match the uploaded OR/CR and your completed information.</p>
             <dl data-entry-summary></dl>
             <label class="manual-review-confirm"><input type="checkbox" data-review-confirm> I reviewed the document and entry details.</label>
             <div class="manual-entry-actions"><button type="button" class="btn btn-secondary" data-close-preview>Back to Edit</button><button type="button" class="btn btn-primary" data-save-entry disabled>Save Vehicle</button></div>

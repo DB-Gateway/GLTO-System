@@ -18,8 +18,13 @@
     let reading = false;
     const selected = new Map();
     const retained = new Map();
+    const uploadDrafts = typeof window !== 'undefined' ? window.GLSUploadDrafts : null;
+    const draftKeyFor = type => `manual-entry|${type}`;
     slots.forEach(slot => {
         try { if (slot.dataset.retainedDocument) retained.set(slot.dataset.documentSlot, JSON.parse(slot.dataset.retainedDocument)); } catch (_) { /* An invalid retained source must be uploaded again. */ }
+        if (retained.has(slot.dataset.documentSlot)) {
+            void uploadDrafts?.remove?.(draftKeyFor(slot.dataset.documentSlot));
+        }
     });
     const hasFile = slot => selected.has(slot.dataset.documentSlot) || retained.has(slot.dataset.documentSlot);
     const renderIcon = (slot, filename) => {
@@ -101,6 +106,7 @@
                 return;
             }
             selected.set(type, file);
+            void uploadDrafts?.save?.(draftKeyFor(type), file);
             renderIcon(slot, file.name);
             slot.querySelector('[data-source-name]').textContent = file.name;
             slot.querySelector('[data-file-selection]').hidden = false;
@@ -123,6 +129,7 @@
             if (reading) return;
             selected.delete(type);
             retained.delete(type);
+            void uploadDrafts?.remove?.(draftKeyFor(type));
             input.value = '';
             error.hidden = true;
             slot.querySelector('[data-file-selection]').hidden = true;
@@ -195,6 +202,7 @@
             slots.forEach(slot => {
                 const document = result.documents[slot.dataset.documentSlot];
                 retained.set(slot.dataset.documentSlot, document);
+                void uploadDrafts?.remove?.(draftKeyFor(slot.dataset.documentSlot));
                 renderIcon(slot, document.filename);
                 // The verified source is retained server-side; saving only needs its token.
                 slot.querySelector('[data-source-file]').value = '';
@@ -240,8 +248,37 @@
     });
     form.addEventListener('submit', event => {
         if (reviewed.value !== '1' || !token.value || reading) { event.preventDefault(); return; }
+        slots.forEach(slot => uploadDrafts?.markSubmitted?.(draftKeyFor(slot.dataset.documentSlot)));
         dialog.close();
     });
     retained.forEach((document, type) => renderIcon(slots.find(slot => slot.dataset.documentSlot === type), document.filename));
     syncLock();
+    if (uploadDrafts?.load) {
+        void Promise.all(slots.map(async slot => {
+            const type = slot.dataset.documentSlot;
+            if (hasFile(slot) || reading) return false;
+            const draft = await uploadDrafts.load(draftKeyFor(type));
+            if (!draft?.file || hasFile(slot) || reading) return false;
+            const file = draft.file;
+            if (!/\.(pdf|jpe?g|png)$/i.test(file.name)
+                || (file.type && !['application/pdf', 'image/jpeg', 'image/png'].includes(file.type))
+                || !file.size || file.size > 10 * 1024 * 1024) {
+                void uploadDrafts.remove(draftKeyFor(type));
+                return false;
+            }
+            selected.set(type, file);
+            const input = slot.querySelector('[data-source-file]');
+            uploadDrafts.assignFiles(input, [file]);
+            renderIcon(slot, file.name);
+            slot.querySelector('[data-source-name]').textContent = file.name;
+            slot.querySelector('[data-file-selection]').hidden = false;
+            return true;
+        })).then(restored => {
+            if (!restored.some(Boolean)) return;
+            syncLock();
+            setMessage(slots.every(hasFile)
+                ? 'Both documents are ready. Click Read documents to check that they match.'
+                : 'Choose the other document to check your OR and CR together.');
+        });
+    }
 })();

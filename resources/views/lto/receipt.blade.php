@@ -147,14 +147,15 @@
 
             <h2 class="section-label">Received the following:</h2>
             <table class="received-items" aria-label="Items received">
-                @foreach(['received_or' => 'LTO Official Receipt', 'received_cr_photocopy' => 'LTO Certificate of Registration (CR Photocopy)', 'received_cr' => 'LTO Certificate of Registration (CR Original Copy)', 'received_plate' => 'Vehicle Physical Plate'] as $field => $receivedItem)
+                @php($visibleReceiptItems = $receiptItems ?? ['received_or' => 'Official Receipt', 'received_cr_photocopy' => 'Certificate of Registration (Photocopy)', 'received_cr' => 'Certificate of Registration (Original)', 'received_plate' => 'Physical Plate'])
+                @foreach($visibleReceiptItems as $field => $receivedItem)
                     <tr>
                         <td class="received-item-name">{{ $receivedItem }}</td>
                         <td class="received-item-check">
-                            <span class="paper-checkbox" role="img" aria-label="{{ $receiptChecklist[$field] ? 'Checked' : 'Unchecked' }} box for {{ $receivedItem }}">{{ $receiptChecklist[$field] ? '✓' : '' }}</span>
+                            <span class="paper-checkbox" role="img" aria-label="{{ ($receiptChecklist[$field] ?? false) ? 'Checked' : 'Unchecked' }} box for {{ $receivedItem }}">{{ ($receiptChecklist[$field] ?? false) ? '✓' : '' }}</span>
                         </td>
                         <td>
-                            @if(($field === 'received_cr' && !$record->has_original_cr) || ($field === 'received_plate' && !$receiptCanReceivePlate))
+                            @if(!($receiptChecklist[$field] ?? false) && (($field === 'received_cr' && !$record->has_original_cr) || ($field === 'received_plate' && !$receiptCanReceivePlate)))
                                 <span style="font-size: 7pt; color: #9a3412;">Pending</span>
                             @endif
                         </td>

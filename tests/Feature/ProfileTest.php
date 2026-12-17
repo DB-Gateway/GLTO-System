@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\EmergencyUploadBackup;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -77,7 +78,9 @@ class ProfileTest extends TestCase
 
         $previousPhotoPath = $user->fresh()->profile_photo_path;
         $this->assertStringStartsWith('profile-photos/', $previousPhotoPath);
-        Storage::disk('public')->assertExists($previousPhotoPath);
+        $public = Storage::disk('public');
+        $public->assertExists($previousPhotoPath);
+        $previousPhoto = $public->get($previousPhotoPath);
 
         $this->patch('/profile', [
             'name' => $user->name,
@@ -87,8 +90,18 @@ class ProfileTest extends TestCase
 
         $newPhotoPath = $user->fresh()->profile_photo_path;
         $this->assertNotSame($previousPhotoPath, $newPhotoPath);
-        Storage::disk('public')->assertExists($newPhotoPath);
-        Storage::disk('public')->assertMissing($previousPhotoPath);
+        $public->assertExists($newPhotoPath);
+        $public->assertMissing($previousPhotoPath);
+
+        $backupDisk = Storage::disk('recovery_backups');
+        $copies = [];
+        foreach (app(EmergencyUploadBackup::class)->pending($backupDisk) as $directory => $metadata) {
+            $this->assertSame('public', $metadata['disk']);
+            $copies[$metadata['path']] = $backupDisk->get($directory.'/file');
+        }
+        $this->assertCount(2, $copies);
+        $this->assertSame($previousPhoto, $copies[$previousPhotoPath]);
+        $this->assertSame($public->get($newPhotoPath), $copies[$newPhotoPath]);
     }
 
     public function test_invalid_or_oversized_profile_photos_preserve_the_previous_photo(): void
@@ -112,6 +125,7 @@ class ProfileTest extends TestCase
             Storage::disk('public')->assertExists($previousPhotoPath);
             $this->assertCount(1, Storage::disk('public')->allFiles('profile-photos'));
         }
+        $this->assertSame([], Storage::disk('recovery_backups')->allFiles('temporary-uploads'));
     }
 
     public function test_profile_update_cannot_overwrite_permissions_or_photo_path(): void

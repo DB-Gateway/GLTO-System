@@ -1,12 +1,49 @@
 @php
     $rehistroMode = (bool) ($isRehistro ?? false);
+    $withRegistrationFees = (bool) ($includeRegistrationFees ?? true);
     $withPlate = (bool) ($plateRequestColumn ?? false);
-    $columnWidths = match (true) {
-        $rehistroMode && $withPlate => [3.5, 7, 10, 5.5, 8.5, 11.5, 9, 8, 9.5, 9.5, 9, 9],
-        $rehistroMode => [3.5, 7.5, 11.5, 6, 10, 12.5, 10, 9, 10, 10, 10],
-        $withPlate => [3.5, 6, 8.5, 4.5, 6.5, 8, 7, 6.5, 4.5, 5, 6.5, 6.5, 9.5, 8.5, 9],
-        default => [3.5, 6, 9, 5, 7.5, 9.5, 8.5, 7, 5, 5, 7, 7, 10, 10],
-    };
+    $withBalancePlate = (bool) ($balancePlateColumn ?? false);
+    $withPenalty = (bool) ($penaltyColumn ?? false);
+    $withOtherFee = (bool) ($otherFeeColumn ?? false);
+
+    $columns = [
+        ['label' => 'NO.', 'weight' => 3.5, 'align' => 'left', 'nowrap' => false],
+        ['label' => 'BRANCH', 'weight' => $rehistroMode ? 7.5 : 6.0, 'align' => 'left', 'nowrap' => false],
+        ['label' => 'CUSTOMER', 'weight' => $rehistroMode ? 11.5 : 9.0, 'align' => 'left', 'nowrap' => false],
+        ['label' => 'CS', 'weight' => $rehistroMode ? 6.0 : 5.0, 'align' => 'left', 'nowrap' => false],
+        ['label' => 'ENGINE', 'weight' => $rehistroMode ? 10.0 : 7.5, 'align' => 'left', 'nowrap' => false],
+        ['label' => 'CHASSIS', 'weight' => $rehistroMode ? 12.5 : 9.5, 'align' => 'left', 'nowrap' => false],
+        ['label' => 'MODEL', 'weight' => $rehistroMode ? 10.0 : 8.5, 'align' => 'left', 'nowrap' => false],
+    ];
+    if ($withRegistrationFees) {
+        $columns[] = ['label' => 'LTO', 'weight' => $rehistroMode ? 9.0 : 7.0, 'align' => 'right', 'nowrap' => false];
+        if ($rehistroMode) {
+            $columns[] = ['label' => 'SERVICE FEE', 'weight' => 10.0, 'align' => 'right', 'nowrap' => true];
+            $columns[] = ['label' => 'CONVENIENCE', 'weight' => 10.0, 'align' => 'right', 'nowrap' => true];
+        } else {
+            $columns[] = ['label' => 'PNP', 'weight' => 5.0, 'align' => 'right', 'nowrap' => false];
+            $columns[] = ['label' => 'MISC', 'weight' => 5.0, 'align' => 'right', 'nowrap' => false];
+            $columns[] = ['label' => 'PNP(SOP)', 'weight' => 7.0, 'align' => 'right', 'nowrap' => true];
+            $columns[] = ['label' => 'LTO(SOP)', 'weight' => 7.0, 'align' => 'right', 'nowrap' => true];
+            $columns[] = ['label' => 'CONVENIENCE', 'weight' => 10.0, 'align' => 'right', 'nowrap' => true];
+        }
+    }
+    if ($withPlate) {
+        $columns[] = ['label' => 'PLATE REQUEST', 'weight' => 8.5, 'align' => 'right', 'nowrap' => false];
+    }
+    if ($withBalancePlate) {
+        $columns[] = ['label' => 'BALANCE PLATE', 'weight' => 8.5, 'align' => 'right', 'nowrap' => false];
+    }
+    if ($withPenalty) {
+        $columns[] = ['label' => 'PENALTY', 'weight' => 7.5, 'align' => 'right', 'nowrap' => false];
+    }
+    if ($withOtherFee) {
+        $columns[] = ['label' => 'OTHER FEES', 'weight' => 7.5, 'align' => 'right', 'nowrap' => false];
+    }
+    $columns[] = ['label' => 'TOTAL', 'weight' => 9.5, 'align' => 'right', 'nowrap' => false];
+
+    $totalWeight = array_sum(array_column($columns, 'weight'));
+    $columnWidths = array_map(fn ($col) => round(($col['weight'] / $totalWeight) * 100, 2), $columns);
 @endphp
 <colgroup>
     @foreach($columnWidths as $columnWidth)
@@ -15,31 +52,8 @@
 </colgroup>
 <thead>
     <tr>
-        <th scope="col" style="width:{{ $columnWidths[0] }}%">NO.</th>
-        <th scope="col" style="width:{{ $columnWidths[1] }}%">BRANCH</th>
-        <th scope="col" style="width:{{ $columnWidths[2] }}%">CUSTOMER</th>
-        <th scope="col" style="width:{{ $columnWidths[3] }}%">CS</th>
-        <th scope="col" style="width:{{ $columnWidths[4] }}%">ENGINE</th>
-        <th scope="col" style="width:{{ $columnWidths[5] }}%">CHASSIS</th>
-        <th scope="col" style="width:{{ $columnWidths[6] }}%">MODEL</th>
-        <th scope="col" style="width:{{ $columnWidths[7] }}%;text-align:right">LTO</th>
-        @if($rehistroMode)
-            <th scope="col" style="width:{{ $columnWidths[8] }}%;text-align:right;white-space:nowrap">SERVICE FEE</th>
-            <th scope="col" style="width:{{ $columnWidths[9] }}%;text-align:right;white-space:nowrap">CONVENIENCE</th>
-            @if($withPlate)
-                <th scope="col" style="width:{{ $columnWidths[10] }}%;text-align:right">PLATE REQUEST</th>
-            @endif
-            <th scope="col" style="width:{{ $columnWidths[$withPlate ? 11 : 10] }}%;text-align:right">TOTAL</th>
-        @else
-            <th scope="col" style="width:{{ $columnWidths[8] }}%;text-align:right">PNP</th>
-            <th scope="col" style="width:{{ $columnWidths[9] }}%;text-align:right">MISC</th>
-            <th scope="col" style="width:{{ $columnWidths[10] }}%;text-align:right;white-space:nowrap">PNP(SOP)</th>
-            <th scope="col" style="width:{{ $columnWidths[11] }}%;text-align:right;white-space:nowrap">LTO(SOP)</th>
-            <th scope="col" style="width:{{ $columnWidths[12] }}%;text-align:right;white-space:nowrap">CONVENIENCE</th>
-            @if($withPlate)
-                <th scope="col" style="width:{{ $columnWidths[13] }}%;text-align:right">PLATE REQUEST</th>
-            @endif
-            <th scope="col" style="width:{{ $columnWidths[$withPlate ? 14 : 13] }}%;text-align:right">TOTAL</th>
-        @endif
+        @foreach($columns as $colIdx => $col)
+            <th scope="col" style="width:{{ $columnWidths[$colIdx] }}%{{ $col['align'] === 'right' ? ';text-align:right' : '' }}{{ $col['nowrap'] ? ';white-space:nowrap' : '' }}">{{ $col['label'] }}</th>
+        @endforeach
     </tr>
 </thead>

@@ -315,6 +315,8 @@ class VehicleBranches
     private static ?array $cachedBrands = null;
     private static ?array $cachedDealerBrands = null;
     private static ?array $cachedBuEntries = null;
+    private static ?array $cachedCustomRows = null;
+    private static ?array $cachedFindMap = null;
 
     public static function clearCache(): void
     {
@@ -323,6 +325,70 @@ class VehicleBranches
         self::$cachedBrands = null;
         self::$cachedDealerBrands = null;
         self::$cachedBuEntries = null;
+        self::$cachedAreaOverrides = null;
+        self::$cachedCustomRows = null;
+        self::$cachedFindMap = null;
+        try {
+            \Illuminate\Support\Facades\Cache::forget('glps:custom_dealership_branches');
+        } catch (\Throwable) {
+        }
+    }
+
+    /** Single cached fetch of all custom dealership_branches rows (shared by brands, overrides, dealerEntries). */
+    private static function customBranchRows(): array
+    {
+        if (self::$cachedCustomRows !== null) {
+            return self::$cachedCustomRows;
+        }
+
+        $useSharedCache = false;
+        try {
+            $container = \Illuminate\Container\Container::getInstance();
+            if ($container->bound('db') && $container->bound('config')) {
+                $conn = \Illuminate\Support\Facades\DB::getDefaultConnection();
+                $db = (string) config("database.connections.{$conn}.database", '');
+                $useSharedCache = $db !== ':memory:' && ! str_contains($db, 'test');
+            }
+        } catch (\Throwable) {
+            $useSharedCache = false;
+        }
+
+        if ($useSharedCache) {
+            try {
+                $cached = \Illuminate\Support\Facades\Cache::get('glps:custom_dealership_branches');
+                if (is_array($cached)) {
+                    return self::$cachedCustomRows = $cached;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        $rows = [];
+        try {
+            if (class_exists(\App\Models\DealershipBranch::class)
+                && \Illuminate\Container\Container::getInstance()->bound('db')
+                && SchemaCache::hasTable('dealership_branches')) {
+                $rows = \App\Models\DealershipBranch::query()
+                    ->get(['brand', 'branch', 'label', 'region'])
+                    ->map(static fn ($b): array => [
+                        'brand' => (string) $b->brand,
+                        'branch' => (string) $b->branch,
+                        'label' => (string) ($b->label ?: $b->branch),
+                        'region' => (string) $b->region,
+                    ])
+                    ->all();
+            }
+        } catch (\Throwable) {
+        }
+
+        if ($useSharedCache) {
+            try {
+                \Illuminate\Support\Facades\Cache::put('glps:custom_dealership_branches', $rows, 300);
+            } catch (\Throwable) {
+            }
+        }
+
+        return self::$cachedCustomRows = $rows;
     }
 
     public static function brands(): array
@@ -332,13 +398,9 @@ class VehicleBranches
         }
 
         $brands = self::BRANDS;
-        try {
-            if (class_exists(\App\Models\DealershipBranch::class)
-                && \Illuminate\Support\Facades\Schema::hasTable('dealership_branches')) {
-                $customBrands = \App\Models\DealershipBranch::query()->distinct()->pluck('brand')->filter()->all();
-                $brands = array_values(array_unique(array_merge($brands, $customBrands)));
-            }
-        } catch (\Throwable $e) {
+        $customBrands = array_filter(array_column(self::customBranchRows(), 'brand'));
+        if ($customBrands !== []) {
+            $brands = array_values(array_unique(array_merge($brands, $customBrands)));
         }
 
         return self::$cachedBrands = $brands;
@@ -364,13 +426,6 @@ class VehicleBranches
         return self::find($branch)['region'] ?? null;
     }
 
-    public static function cncGroupFor(mixed $branch): ?string
-    {
-        $area = self::areaFor($branch);
-
-        return $area !== null ? \App\Models\User::cncGroupForArea($area) : null;
-    }
-
     public static function brandLabel(string $brand): string
     {
         return $brand === 'ICAR' ? 'iCAR' : $brand;
@@ -378,6 +433,10 @@ class VehicleBranches
 
     public static function entries(): array
     {
+        if (self::$cachedEntries !== null) {
+            return self::$cachedEntries;
+        }
+
         $entries = [];
         foreach (self::AREAS as $branch => $region) {
             foreach (self::BRANDS as $brand) {
@@ -391,6 +450,40 @@ class VehicleBranches
             }
         }
 
+        return self::$cachedEntries = self::applyAreaOverrides($entries);
+    }
+
+    private static ?array $cachedAreaOverrides = null;
+
+    /** Branch => area edited from Fees > Role Access (stored in dealership_branches). */
+    public static function areaOverrides(): array
+    {
+        if (self::$cachedAreaOverrides !== null) {
+            return self::$cachedAreaOverrides;
+        }
+
+        $overrides = [];
+        foreach (self::customBranchRows() as $row) {
+            $overrides[mb_strtoupper($row['branch'])] = $row['region'];
+        }
+
+        return self::$cachedAreaOverrides = $overrides;
+    }
+
+    private static function applyAreaOverrides(array $entries): array
+    {
+        $overrides = self::areaOverrides();
+        if ($overrides === []) {
+            return $entries;
+        }
+        foreach ($entries as &$entry) {
+            $key = mb_strtoupper($entry['branch']);
+            if (isset($overrides[$key])) {
+                $entry['region'] = $overrides[$key];
+            }
+        }
+        unset($entry);
+
         return $entries;
     }
 
@@ -401,32 +494,19 @@ class VehicleBranches
         }
 
         $roster = self::DEALER_ROSTER;
-        try {
-            if (class_exists(\App\Models\DealershipBranch::class)
-                && \Illuminate\Support\Facades\Schema::hasTable('dealership_branches')) {
-                $custom = \App\Models\DealershipBranch::query()->get()->map(function ($b) {
-                    return [
-                        'brand' => $b->brand,
-                        'branch' => $b->branch,
-                        'label' => $b->label ?: $b->branch,
-                        'region' => $b->region,
-                    ];
-                })->all();
-
-                if (! empty($custom)) {
-                    $existingNames = array_map(fn ($e) => mb_strtoupper($e['branch']), $roster);
-                    foreach ($custom as $entry) {
-                        if (! in_array(mb_strtoupper($entry['branch']), $existingNames, true)) {
-                            $roster[] = $entry;
-                            $existingNames[] = mb_strtoupper($entry['branch']);
-                        }
-                    }
+        $custom = self::customBranchRows();
+        if ($custom !== []) {
+            $existingNames = array_fill_keys(array_map(fn ($e) => mb_strtoupper($e['branch']), $roster), true);
+            foreach ($custom as $entry) {
+                $upper = mb_strtoupper($entry['branch']);
+                if (! isset($existingNames[$upper])) {
+                    $roster[] = $entry;
+                    $existingNames[$upper] = true;
                 }
             }
-        } catch (\Throwable $e) {
         }
 
-        return self::$cachedDealerEntries = $roster;
+        return self::$cachedDealerEntries = self::applyAreaOverrides($roster);
     }
 
     public static function find(mixed $branch): ?array
@@ -436,23 +516,25 @@ class VehicleBranches
         }
         $key = mb_strtoupper(trim(preg_replace('/\s+/u', ' ', (string) $branch) ?? ''));
         $key = self::ALIASES[$key] ?? $key;
-        foreach (self::entries() as $entry) {
-            if ($entry['branch'] === $key || mb_strtoupper($entry['label']) === $key) {
-                return $entry;
+
+        if (self::$cachedFindMap === null) {
+            $map = [];
+            foreach (self::HISTORICAL_ROSTER as $entry) {
+                $map[$entry['branch']] = $entry;
+                $map[mb_strtoupper($entry['label'])] = $entry;
             }
-        }
-        foreach (self::dealerEntries() as $entry) {
-            if (mb_strtoupper($entry['branch']) === $key || mb_strtoupper($entry['label']) === $key) {
-                return $entry;
+            foreach (self::dealerEntries() as $entry) {
+                $map[mb_strtoupper($entry['branch'])] = $entry;
+                $map[mb_strtoupper($entry['label'])] = $entry;
             }
-        }
-        foreach (self::HISTORICAL_ROSTER as $entry) {
-            if ($entry['branch'] === $key || mb_strtoupper($entry['label']) === $key) {
-                return $entry;
+            foreach (self::entries() as $entry) {
+                $map[$entry['branch']] = $entry;
+                $map[mb_strtoupper($entry['label'])] = $entry;
             }
+            self::$cachedFindMap = $map;
         }
 
-        return null;
+        return self::$cachedFindMap[$key] ?? null;
     }
 
     public static function same(mixed $left, mixed $right): bool
@@ -514,6 +596,255 @@ class VehicleBranches
         return array_values(array_unique($expanded));
     }
 
+    /** Uppercase-Ñ normalized branch names for SQL IN matching across aliases. */
+    public static function normalizedNamesFor(mixed $branch): array
+    {
+        return array_values(array_unique(array_filter(array_map(
+            static fn (string $name): string => mb_strtoupper(str_replace('ñ', 'Ñ', trim($name)), 'UTF-8'),
+            self::namesFor($branch)
+        ), static fn (string $name): bool => $name !== '')));
+    }
+
+    /**
+     * Resolve all available Brand, Branch, and Region filter options strictly within a user's account scope.
+     *
+     * @param  iterable<int, mixed>  $observedBrands
+     * @param  iterable<int, mixed>  $observedBranches
+     * @param  iterable<int, mixed>  $observedRows
+     * @return array{
+     *     brands: list<string>,
+     *     branches: list<string>,
+     *     regions: list<string>,
+     *     branch_catalog: list<array{branch: string, brands: list<string>, regions: list<string>}>,
+     *     brand_regions: array<string, list<string>>
+     * }
+     */
+    public static function filterOptionsFor(\App\Models\User $user, iterable $observedBrands = [], iterable $observedBranches = [], iterable $observedRows = []): array
+    {
+        $roster = self::dealerEntries();
+        $canonicalRosterBranch = static function (array $entry) use ($roster): string {
+            foreach ($roster as $dealer) {
+                if (self::same($dealer['branch'], $entry['branch'])) {
+                    return $dealer['branch'];
+                }
+            }
+
+            return $entry['label'] ?? $entry['branch'];
+        };
+
+        $empty = [
+            'brands' => [],
+            'branches' => [],
+            'regions' => [],
+            'branch_catalog' => [],
+            'brand_regions' => [],
+        ];
+
+        // Branch-scoped accounts (Dealers, GM): strictly their own branch, brand, and area.
+        if ($user->isDealers() || $user->isGM()) {
+            $area = $user->assignedArea();
+            $entry = self::find($user->branch);
+            if ($area === null || ! $entry || $entry['region'] !== $area) {
+                return $empty;
+            }
+            if (filled($user->brand) && filled($entry['brand'] ?? null)
+                && mb_strtoupper(VehicleBrands::normalize($user->brand)) !== mb_strtoupper(VehicleBrands::normalize($entry['brand']))) {
+                return $empty;
+            }
+            $brand = mb_strtoupper(VehicleBrands::normalize($entry['brand']));
+            $branch = $canonicalRosterBranch($entry);
+
+            return [
+                'brands' => [$brand],
+                'branches' => [$branch],
+                'regions' => [$area],
+                'branch_catalog' => [['branch' => $branch, 'brands' => [$brand], 'regions' => [$area]]],
+                'brand_regions' => [$brand => [$area]],
+            ];
+        }
+
+        // Retired brand-scoped Dealer GM fallback.
+        if ($user->isDealerGM()) {
+            $brand = mb_strtoupper(VehicleBrands::normalize($user->brand));
+            if ($brand === '') {
+                return $empty;
+            }
+            $scoped = array_values(array_filter(
+                $roster,
+                static fn (array $entry): bool => mb_strtoupper(VehicleBrands::normalize($entry['brand'])) === $brand
+            ));
+            $catalogByKey = [];
+            foreach ($scoped as $entry) {
+                $upper = mb_strtoupper($entry['branch']);
+                $catalogByKey[$upper] ??= ['branch' => $entry['branch'], 'brands' => [$brand], 'regions' => []];
+                if (! in_array($entry['region'], $catalogByKey[$upper]['regions'], true)) {
+                    $catalogByKey[$upper]['regions'][] = $entry['region'];
+                }
+            }
+            uasort($catalogByKey, static fn (array $a, array $b): int => strnatcasecmp($a['branch'], $b['branch']));
+            $branches = array_values(array_map(static fn (array $item): string => $item['branch'], $catalogByKey));
+            $regions = array_values(array_unique(array_column($scoped, 'region')));
+
+            return [
+                'brands' => [$brand],
+                'branches' => $branches,
+                'regions' => $regions,
+                'branch_catalog' => array_values($catalogByKey),
+                'brand_regions' => [$brand => $regions],
+            ];
+        }
+
+        // Area-scoped LTO accounts (LTO Staff & LTO Supervisor): strictly their accessible operational area(s).
+        if ($user->isLTOStaff() || $user->isLTOSupervisor()) {
+            $allowedAreas = $user->accessibleAreas();
+            if ($allowedAreas === []) {
+                return $empty;
+            }
+        } elseif ($user->isCNC()) {
+            $allowedAreas = $user->cncAreas();
+            if ($allowedAreas === []) {
+                return $empty;
+            }
+        } elseif ($user->isCentralAdmin() || $user->isLTOAdmin() || $user->isITAdmin()) {
+            $allowedAreas = $user->accessibleAreas();
+            if ($allowedAreas === []) {
+                return $empty;
+            }
+        } else {
+            $allowedAreas = array_keys(\App\Services\RfpRates::all());
+        }
+
+        $scopedEntries = array_values(array_filter(
+            $roster,
+            static fn (array $entry): bool => in_array($entry['region'], $allowedAreas, true)
+        ));
+
+        $brandMap = [];
+        $brandRegionsMap = [];
+        $catalogByKey = [];
+
+        $recordBrandRegion = static function (string $brandName, ?string $regionName) use (&$brandMap, &$brandRegionsMap, $allowedAreas): void {
+            if ($brandName === '') {
+                return;
+            }
+            $brandMap[$brandName] = $brandName;
+            $brandRegionsMap[$brandName] ??= [];
+            if ($regionName !== null && $regionName !== '' && in_array($regionName, $allowedAreas, true)
+                && ! in_array($regionName, $brandRegionsMap[$brandName], true)) {
+                $brandRegionsMap[$brandName][] = $regionName;
+            }
+        };
+
+        $addCatalogEntry = static function (string $branchName, string $brandName = '', ?string $regionName = null) use (&$catalogByKey, $allowedAreas, $recordBrandRegion): void {
+            $upper = mb_strtoupper($branchName);
+            $catalogByKey[$upper] ??= ['branch' => $branchName, 'brands' => [], 'regions' => []];
+            if ($brandName !== '' && ! in_array($brandName, $catalogByKey[$upper]['brands'], true)) {
+                $catalogByKey[$upper]['brands'][] = $brandName;
+            }
+            if ($regionName !== null && $regionName !== '' && in_array($regionName, $allowedAreas, true)
+                && ! in_array($regionName, $catalogByKey[$upper]['regions'], true)) {
+                $catalogByKey[$upper]['regions'][] = $regionName;
+            }
+            if ($brandName !== '') {
+                $recordBrandRegion($brandName, $regionName);
+            }
+        };
+
+        foreach ($scopedEntries as $entry) {
+            $normalized = mb_strtoupper(VehicleBrands::normalize($entry['brand'] ?? ''));
+            $addCatalogEntry($entry['branch'], $normalized, $entry['region']);
+        }
+
+        foreach ($observedRows as $row) {
+            $rawBrand = is_array($row) ? ($row['brand'] ?? null) : ($row->brand ?? null);
+            $rawBranch = is_array($row) ? ($row['branch'] ?? null) : ($row->branch ?? null);
+            $rawRegion = is_array($row) ? ($row['region'] ?? null) : ($row->region ?? null);
+
+            $obsBrand = is_scalar($rawBrand) ? mb_strtoupper(VehicleBrands::normalize((string) $rawBrand)) : '';
+            $obsRegion = is_scalar($rawRegion) && trim((string) $rawRegion) !== ''
+                ? \App\Services\RfpRates::canonicalArea((string) $rawRegion)
+                : null;
+            if ($obsRegion !== null && ! in_array($obsRegion, $allowedAreas, true)) {
+                $obsRegion = null;
+            }
+            if ($obsBrand !== '') {
+                $recordBrandRegion($obsBrand, $obsRegion);
+            }
+
+            if (! is_scalar($rawBranch)) {
+                continue;
+            }
+            $trimmed = trim((string) $rawBranch);
+            if ($trimmed === '') {
+                continue;
+            }
+            $resolved = self::find($trimmed);
+            if ($resolved !== null) {
+                if (! in_array($resolved['region'], $allowedAreas, true)) {
+                    continue;
+                }
+                $canonical = $canonicalRosterBranch($resolved);
+                $resolvedBrand = filled($resolved['brand'] ?? null)
+                    ? mb_strtoupper(VehicleBrands::normalize((string) $resolved['brand']))
+                    : '';
+                $addCatalogEntry($canonical, $resolvedBrand ?: $obsBrand, $resolved['region']);
+                if ($obsBrand !== '' && $obsBrand !== $resolvedBrand) {
+                    $addCatalogEntry($canonical, $obsBrand, $obsRegion ?: $resolved['region']);
+                }
+            } else {
+                $addCatalogEntry($trimmed, $obsBrand, $obsRegion);
+            }
+        }
+
+        foreach ($observedBrands as $rawBrand) {
+            if (! is_scalar($rawBrand)) {
+                continue;
+            }
+            $normalized = mb_strtoupper(VehicleBrands::normalize((string) $rawBrand));
+            if ($normalized !== '') {
+                $recordBrandRegion($normalized, null);
+            }
+        }
+
+        foreach ($observedBranches as $rawBranch) {
+            if (! is_scalar($rawBranch)) {
+                continue;
+            }
+            $trimmed = trim((string) $rawBranch);
+            if ($trimmed === '') {
+                continue;
+            }
+            $resolved = self::find($trimmed);
+            if ($resolved !== null) {
+                if (! in_array($resolved['region'], $allowedAreas, true)) {
+                    continue;
+                }
+                $canonical = $canonicalRosterBranch($resolved);
+                $resolvedBrand = filled($resolved['brand'] ?? null)
+                    ? mb_strtoupper(VehicleBrands::normalize((string) $resolved['brand']))
+                    : '';
+                $addCatalogEntry($canonical, $resolvedBrand, $resolved['region']);
+            } else {
+                $addCatalogEntry($trimmed);
+            }
+        }
+
+        $brands = array_values($brandMap);
+        sort($brands, SORT_STRING);
+
+        uasort($catalogByKey, static fn (array $a, array $b): int => strnatcasecmp($a['branch'], $b['branch']));
+        $branchCatalog = array_values($catalogByKey);
+        $branches = array_values(array_map(static fn (array $item): string => $item['branch'], $branchCatalog));
+
+        return [
+            'brands' => $brands,
+            'branches' => $branches,
+            'regions' => array_values($allowedAreas),
+            'branch_catalog' => $branchCatalog,
+            'brand_regions' => $brandRegionsMap,
+        ];
+    }
+
     /** @return list<array{bu: string, business_unit: string, branch: string, label: string, brand: ?string, region: ?string}> */
     public static function buEntries(): array
     {
@@ -522,7 +853,21 @@ class VehicleBranches
         }
 
         $path = storage_path('app/dealer_reference.csv');
-        if (! is_file($path) || ($handle = fopen($path, 'rb')) === false) {
+        if (! is_file($path)) {
+            return self::$cachedBuEntries = [];
+        }
+
+        $mtime = @filemtime($path) ?: 0;
+        $cacheKey = 'glps:bu_entries:'.$mtime.':'.md5(json_encode(self::areaOverrides()) ?: '');
+        try {
+            $cached = \Illuminate\Support\Facades\Cache::get($cacheKey);
+            if (is_array($cached)) {
+                return self::$cachedBuEntries = $cached;
+            }
+        } catch (\Throwable) {
+        }
+
+        if (($handle = fopen($path, 'rb')) === false) {
             return self::$cachedBuEntries = [];
         }
 
@@ -569,6 +914,11 @@ class VehicleBranches
             }
         } finally {
             fclose($handle);
+        }
+
+        try {
+            \Illuminate\Support\Facades\Cache::put($cacheKey, $entries, 3600);
+        } catch (\Throwable) {
         }
 
         return self::$cachedBuEntries = $entries;

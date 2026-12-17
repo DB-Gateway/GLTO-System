@@ -30,7 +30,7 @@
     $activeRequestType = (string) request('request_type', '');
 
     $linkedStatusById = [];
-    $linkedRequestsPayload = $relatedRequests->map(function ($linked) use (&$linkedStatusById) {
+    $linkedRequestsPayload = $relatedRequests->map(function ($linked) use (&$linkedStatusById, $rec) {
         $status = app(\App\Services\LtoRequestWorkflow::class)->requestDisplayStatus($linked, auth()->user());
         $rawStatusLabel = \App\Support\WorkflowStatusLabel::for($status);
         $statusLabel = $linkedStatusById[$linked->id] = strtoupper(trim((string) $rawStatusLabel)) === 'COMPLETED'
@@ -50,7 +50,7 @@
             'is_short_payment' => $isShort,
             'items_count' => $itemCount,
             'amount' => auth()->user()->canViewRfpFees() && $linked->total_amount ? number_format((float) $linked->total_amount, 2) : null,
-            'url' => route('rfp.show', $linked),
+            'url' => \App\Support\UnifiedShowUrl::forRfp($linked, $rec, auth()->user()),
         ];
     })->values();
 
@@ -76,7 +76,19 @@
             $viewParams['rfp_id'] = $chosenRequest['id'];
         }
     }
+    $activeSpDraft = $rec->relationLoaded('activeShortPaymentDrafts') ? $rec->activeShortPaymentDrafts->sortByDesc('id')->first() : null;
     $vehicleViewUrl = route('lto.show', $viewParams).'#section-'.$viewSection;
+    if ($activeUnitStatus === 'short_payment' && $activeSpDraft && auth()->user()->can('create-payment-requests')) {
+        $draftIds = $activeSpDraft->relationLoaded('records')
+            ? $activeSpDraft->records->pluck('id')->all()
+            : [$rec->id];
+        $vehicleViewUrl = route('lto.index', [
+            'rfp_type' => 'short_payment',
+            'compose_type' => 'short_payment',
+            'record_ids' => $draftIds ?: [$rec->id],
+            'sp_draft' => $activeSpDraft->token,
+        ]);
+    }
     $displayCsNo = filled($rec->cs_no) ? mb_strtoupper((string) $rec->cs_no, 'UTF-8') : '-';
     $exportDocumentStatuses = \App\Support\VehicleFields::exportDocumentStatuses($rec, auth()->user());
 @endphp
@@ -86,7 +98,7 @@
     tabindex="0"
     aria-label="View vehicle {{ $displayCsNo }}"
     data-primary-request-id="{{ $chosenRequest['id'] ?? '' }}"
-    data-primary-request-code="{{ $chosenRequest['code'] ?? '' }}"
+    data-primary-request-code="{{ $chosenRequest['code'] ?? ($rec->request_series_code ?? '') }}"
     data-primary-request-type="{{ $chosenRequest['type_short'] ?? '' }}"
     data-linked-requests="{{ json_encode($linkedRequestsPayload) }}"
     data-transfer-group-code="{{ $groupTransfer?->request_series_code ?? '' }}"
@@ -112,20 +124,45 @@
                     data-registration-selectable="{{ $registrationSelectable ? 'true' : 'false' }}"
                     data-short-payment-selectable="{{ $shortPaymentSelectable ? 'true' : 'false' }}"
                     data-registration-reason="{{ $rec->rfp_unavailable_reason ?? ($rowBadgeStatus.' - unavailable for a registration request.') }}"
-                    data-short-payment-reason="{{ $rec->rfp_short_payment_reason ?? 'Confirmed OR and CR documents are required, with no active short-payment request.' }}"
+                    data-short-payment-reason="{{ $rec->rfp_short_payment_reason ?? 'Available for vehicles with a registration request (or closed import) and no active short-payment request.' }}"
                 @endif
                 aria-label="Select vehicle {{ $displayCsNo }}" @disabled(!$unitSelectable) @checked(in_array($rec->id, $composerIds ?? [], true))
                 @if(!$unitSelectable) title="{{ $rowBadgeStatus }} - unavailable for a payment request" @endif>
         @endif
     </td>
+    @php
+        $otherRequestBuckets = \App\Support\VehicleOtherRequestDetails::forRecord($rec);
+        $canViewUnitRequestFees = auth()->user()->canViewRfpFees();
+    @endphp
     @foreach($vehicleFields as $field => $definition)
         @php
-            $value = $rec->{$field};
+            $isOtherRequestField = \App\Support\VehicleOtherRequestDetails::isOtherRequestColumn($field);
+            $value = $isOtherRequestField ? null : $rec->{$field};
             if ($value instanceof \DateTimeInterface) $value = $value->format('Y-m-d');
         @endphp
         <td data-vehicle-field="{{ $field }}" @if($field === 'yana_status') data-export-ignore @endif>
             <div class="unified-cell-content">
-                @if($field === 'customer')
+                @if($isOtherRequestField)
+                    @php
+                        $bucketEntries = $otherRequestBuckets[$field]['entries'] ?? [];
+                    @endphp
+                    @if(empty($bucketEntries))
+                        -
+                    @else
+                        @foreach($bucketEntries as $entry)
+                            <div class="unified-other-request-entry" style="{{ !$loop->first ? 'margin-top:4px;padding-top:4px;border-top:1px solid #e2e8f0;' : '' }}">
+                                @if($canViewUnitRequestFees)
+                                    <div style="font-weight:700;font-variant-numeric:tabular-nums;">₱{{ number_format((float) $entry['amount'], 2) }}</div>
+                                @endif
+                                @if(filled($entry['detail']))
+                                    <div class="unified-cell-note" style="color:#334155;">{{ $entry['detail'] }}</div>
+                                @elseif(!$canViewUnitRequestFees)
+                                    <div class="unified-cell-note">-</div>
+                                @endif
+                            </div>
+                        @endforeach
+                    @endif
+                @elseif($field === 'customer')
                     <div class="unified-customer-line">
                         <span class="unified-customer-name">{{ filled($value) ? $value : '-' }}</span>
                     </div>
@@ -135,14 +172,6 @@
                     @if($vehicleTable)
                         <div data-export-content-ignore>
                             @unless($isCncUser)
-                                @if($rec->rfp_transfer_pending && $rowTransferUrl)
-                                    @php
-                                        $incomingTransfer = $rec->activeTransferRequest;
-                                    @endphp
-                                    @if($incomingTransfer && auth()->user()->assignedArea() === \App\Services\RfpRates::canonicalArea($incomingTransfer->to_area))
-                                        <div class="unified-cell-note"><a href="{{ route('lto.show', [$rec, 'section' => 'transfer', 'transfer_id' => $incomingTransfer->id]) }}#section-transfer">Review Transfer</a></div>
-                                    @endif
-                                @endif
                                 @if($rec->transfer_status === \App\Models\AreaTransferRequest::STATUS_AWAITING_APPROVAL)
                                     <div class="unified-cell-note">Transfer awaiting approval: {{ $rec->transfer_from_area }} &rarr; {{ $rec->transfer_to_area }}</div>
                                 @elseif($rec->transfer_status === 'Transferred')

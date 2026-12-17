@@ -35,8 +35,10 @@
 @push('styles')
     <link rel="stylesheet" href="{{ asset('css/rfp.css') }}?v={{ filemtime(public_path('css/rfp.css')) }}">
     <link rel="stylesheet" href="{{ asset('css/unified-processing.css') }}?v={{ filemtime(public_path('css/unified-processing.css')) }}">
-    <link rel="stylesheet" href="{{ asset('css/customer-transmittal.css') }}?v={{ filemtime(public_path('css/customer-transmittal.css')) }}">
 @endpush
+@pushOnce('styles', 'customer-transmittal-css')
+    <link rel="stylesheet" href="{{ asset('css/customer-transmittal.css') }}?v={{ filemtime(public_path('css/customer-transmittal.css')) }}">
+@endPushOnce
 
 <div class="unified-page">
     <div class="unified-heading">
@@ -60,7 +62,10 @@
     </div>
 
     <div class="toolbar-card unified-toolbar unified-toolbar--lto">
-        <form method="GET" action="{{ route('lto.index') }}" data-processing-filters>
+        <form method="GET" action="{{ route('lto.index') }}" data-processing-filters
+            data-filter-brands="{{ json_encode(($allBrands ?? $brands)->values()) }}"
+            data-filter-branch-catalog="{{ json_encode($branchFilterCatalog ?? []) }}"
+            data-filter-brand-regions="{{ json_encode($brandFilterRegions ?? []) }}">
             @if($scope === 'requests' || request()->query('scope') === 'units')<input type="hidden" name="scope" value="{{ $scope }}">@endif
             @if($dashboardCardLabel !== null)<input type="hidden" name="dashboard_card" value="{{ $dashboardCard }}">@endif
             @if($completionStatus !== '')<input type="hidden" name="unit_status" value="{{ $completionStatus }}">@endif
@@ -86,21 +91,23 @@
                 <label>Brand
                     <select class="form-control" name="brand">
                         <option value="">All brands</option>
-                        @foreach($brands as $brandOption)<option value="{{ $brandOption }}" @selected(request('brand') === $brandOption)>{{ $brandOption }}</option>@endforeach
+                        @foreach($brands as $brandOption)<option value="{{ $brandOption }}" @selected(strcasecmp((string) ($selectedBrand ?? request('brand', '')), (string) $brandOption) === 0)>{{ $brandOption }}</option>@endforeach
                     </select>
                 </label>
-                <label>{{ auth()->user()->isCentralAdmin() ? 'Dealer' : 'Branch' }}
+                <label>Branch
                     <select class="form-control" name="branch">
-                        <option value="">{{ auth()->user()->isCentralAdmin() ? 'All dealers' : 'All branches' }}</option>
-                        @foreach($branches as $branchOption)<option value="{{ $branchOption }}" @selected($branch === $branchOption)>{{ $branchOption }}</option>@endforeach
+                        <option value="">All branches</option>
+                        @foreach($branches as $branchOption)<option value="{{ $branchOption }}" @selected(strcasecmp((string) $branch, (string) $branchOption) === 0)>{{ $branchOption }}</option>@endforeach
                     </select>
                 </label>
+                @if(count($regions) > 1)
                 <label>Region
                     <select class="form-control" name="area">
                         <option value="">All regions</option>
-                        @foreach($regions as $areaOption)<option value="{{ $areaOption }}" @selected($area === $areaOption)>{{ $areaOption }}</option>@endforeach
+                        @foreach($regions as $areaOption)<option value="{{ $areaOption }}" @selected(strcasecmp((string) $area, (string) $areaOption) === 0)>{{ $areaOption }}</option>@endforeach
                     </select>
                 </label>
+                @endif
                 @endunless
                 @if(auth()->user()->isCNC())
                     <label for="bankFilter">Bank
@@ -121,7 +128,6 @@
                                     {{ $processorOption->name }}
                                 </option>
                             @endforeach
-                            <option value="unassigned" @selected(strtolower((string) $processor) === 'unassigned')>Unassigned</option>
                         </select>
                     </label>
                 @endif
@@ -166,8 +172,8 @@
                             @endforeach
                         </select>
                     </label>
-                    <button type="button" class="btn btn-primary btn-sm" id="vehicleRfpSelectAllBtn" data-vehicle-rfp-proceed aria-expanded="{{ $composerAnchorId ? 'true' : 'false' }}" aria-controls="unitRequestComposer" disabled>
-                        <span data-vehicle-rfp-proceed-label>{{ $rfpTypeLabel ? 'Prepare '.$rfpTypeLabel : 'Proceed with RFP' }}</span>
+                    <button type="button" class="btn btn-primary btn-sm" id="vehicleRfpSelectAllBtn" data-vehicle-rfp-proceed data-short-payment-draft-url="{{ route('rfp.short-payment-draft.store') }}" aria-expanded="{{ $composerAnchorId ? 'true' : 'false' }}" aria-controls="unitRequestComposer" disabled>
+                        <span data-vehicle-rfp-proceed-label>{{ $rfpTypeLabel ? 'Create '.$rfpTypeLabel : 'Proceed with RFP' }}</span>
                         <span data-vehicle-rfp-selected-count></span>
                     </button>
                 </div>
@@ -197,7 +203,7 @@
                 <thead><tr>
                     <th scope="col" data-export-ignore>
                         @if(auth()->user()->can('create-payment-requests'))
-                            <input type="checkbox" data-select-all-units aria-label="Select all available vehicles on this page for the same request type, brand, branch and area">
+                            <input type="checkbox" data-select-all-units aria-label="Select all available vehicles on this page for the same request type, brand and area">
                         @else
                             Select
                         @endif

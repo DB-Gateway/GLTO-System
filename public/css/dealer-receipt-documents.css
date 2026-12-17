@@ -32,7 +32,6 @@
 .dealer-receipt-unavailable-overlay p { max-width: 340px; margin: 0; color: #475569; font-size: 13px; line-height: 1.5; }
 .dealer-receipt-documents-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 18px; border-bottom: 1px solid #e2e8f0; padding-bottom: 14px; }
 .dealer-receipt-documents-heading .vehicle-section-title { margin: 0 0 4px; font-size: 18px; font-weight: 700; color: #0f172a; }
-.dealer-receipt-subtitle-text { margin: 0; color: #64748b; font-size: 13px; }
 .dealer-saved-badge-wrap { display: flex; align-items: center; }
 .dealer-cr-acknowledged-badge { display: inline-flex; align-items: center; margin-top: 5px; padding: 3px 9px; border: 1px solid #a7f3d0; border-radius: 999px; background: #ecfdf5; color: #065f46; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
 .dealer-cr-acknowledged-badge[hidden] { display: none; }
@@ -40,6 +39,10 @@
 .dealer-cr-acknowledged-badge:focus-visible { outline: 2px solid #047857; outline-offset: 3px; }
 
 /* Step Cards */
+.dealer-receiving-columns-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+.dealer-receiving-stage-column { display: flex; flex-direction: column; min-width: 0; }
+.dealer-receiving-columns-grid .dealer-receiving-stage-column .dealer-step-3-card { flex: 1 1 auto; }
+.dealer-receiving-columns-grid .dealer-recipient-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .dealer-step-card { display: flex; flex-direction: column; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
 .dealer-step-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; border-bottom: 1px solid #f1f5f9; padding-bottom: 12px; }
 .dealer-step-badge-title { display: flex; align-items: center; gap: 12px; }
@@ -51,21 +54,34 @@
 .dealer-status-pill.is-pending { background: #fffbeb; border: 1px solid #fde68a; color: #b45309; }
 
 /* Recipient Selection */
+.dealer-combine-recipient-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 6px; border: 1px solid #cbd5e1; border-radius: 999px; background: #f8fafc; cursor: pointer; user-select: none; font-size: 11.5px; font-weight: 600; color: #334155; transition: border-color .15s, background-color .15s; }
+.dealer-combine-recipient-toggle:hover { border-color: #93c5fd; background: #f0f9ff; }
+.dealer-combine-recipient-toggle input[type="checkbox"] { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.dealer-combine-switch-track { position: relative; display: inline-flex; align-items: center; width: 32px; height: 18px; border-radius: 999px; background: #cbd5e1; transition: background-color .18s ease; flex-shrink: 0; }
+.dealer-combine-switch-thumb { width: 14px; height: 14px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0,0,0,.18); transform: translateX(2px); transition: transform .18s ease; }
+.dealer-combine-recipient-toggle input[type="checkbox"]:checked + .dealer-combine-switch-track { background: #0284c7; }
+.dealer-combine-recipient-toggle input[type="checkbox"]:checked + .dealer-combine-switch-track .dealer-combine-switch-thumb { transform: translateX(16px); }
+.dealer-combine-recipient-toggle input[type="checkbox"]:focus-visible + .dealer-combine-switch-track { outline: 2px solid #0284c7; outline-offset: 2px; }
 .dealer-recipient-selection-block { margin-bottom: 18px; padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }
 .dealer-recipient-selection-label { display: block; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: #334155; margin-bottom: 10px; }
 .dealer-recipient-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.dealer-recipient-choice-btn { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #ffffff; cursor: pointer; transition: all .15s ease; user-select: none; }
+.dealer-recipient-choice-btn { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #ffffff; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; user-select: none; }
 .dealer-recipient-choice-btn:hover { border-color: #93c5fd; background: #fbfdff; }
 .dealer-recipient-choice-btn.is-selected { border-color: #0284c7; background: #f0f9ff; box-shadow: 0 0 0 2px #bae6fd; }
 .dealer-recipient-choice-btn input[type="radio"] { margin-top: 3px; accent-color: #0284c7; width: 16px; height: 16px; cursor: pointer; }
 .dealer-recipient-choice-btn input[type="radio"]:disabled { cursor: default; }
 .dealer-choice-details { display: flex; flex-direction: column; gap: 2px; }
 .dealer-choice-title { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: #0f172a; }
-.dealer-choice-hint { font-size: 11px; color: #64748b; }
 
 /* Document Grid */
 .dealer-receipt-document-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-bottom: 14px; }
-.dealer-receipt-document { display: flex; flex-direction: column; min-width: 0; padding: 18px; border: 1px solid #dce3eb; border-radius: 10px; background: #f8fafc; transition: all .15s; }
+.dealer-receipt-document { display: flex; flex-direction: column; min-width: 0; padding: 18px; border: 1px solid #dce3eb; border-radius: 10px; background: #f8fafc; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+.dealer-receipt-document.rfp-registration-file.has-document { border-style: solid; border-color: #cbded1; background: #fcfffd; }
+.dealer-receipt-document .rfp-registration-file-row { display: flex; align-items: center; justify-content: flex-start; flex-wrap: nowrap; gap: 8px; min-width: 0; }
+.dealer-receipt-document .rfp-registration-file-row > .rfp-registration-download { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; text-decoration: none; }
+.dealer-receipt-document .rfp-registration-file-row > .rfp-direct-download-icon { margin-left: auto; flex-shrink: 0; }
+.dealer-receipt-document .rfp-direct-download-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 4px; color: #64748b; text-decoration: none; flex-shrink: 0; border: 1px solid #e2e8f0; background: #fff; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+.dealer-receipt-document .rfp-direct-download-icon:hover { color: #0284c7; border-color: #93c5fd; background: #f0f9ff; }
 .dealer-doc-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .dealer-doc-header h4 { margin: 0; font-size: 14px; color: #102b46; font-weight: 700; }
 .dealer-receipt-required-badge { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 4px; background: #fee2e2; color: #991b1b; white-space: nowrap; }
@@ -177,13 +193,8 @@
 .dealer-step-2-card.is-undone-locked .dealer-recipient-choice-btn input[type="radio"] { cursor: not-allowed; }
 .dealer-step-card.is-undone-locked .dealer-receipt-drop-zone { cursor: not-allowed; pointer-events: none; background: #f1f5f9; opacity: 0.75; }
 .dealer-step-card.is-undone-locked .dealer-receipt-upload-actions button { cursor: not-allowed; pointer-events: none; opacity: 0.6; }
-.dealer-step-3-card.is-undone-locked .dealer-receipt-print-section { opacity: 0.75; }
-.dealer-step-3-card.is-undone-locked .dealer-receipt-print-section .btn { pointer-events: none; opacity: 0.6; }
 
 /* Step 3 Print Receipt Section */
-.dealer-receipt-print-section { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; padding: 14px 18px; border: 1px solid #dce3eb; border-radius: 10px; background: #f8fafc; }
-.dealer-receipt-print-info strong { display: block; font-size: 13.5px; font-weight: 700; color: #0f172a; margin-bottom: 2px; }
-.dealer-receipt-print-info p { margin: 0; font-size: 12px; color: #64748b; line-height: 1.45; }
 .dealer-receipt-print-btn-wrap { display: flex; align-items: center; flex: 0 0 auto; }
 .dealer-receipt-print-btn-wrap .btn { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 8px 18px; font-size: 13px; font-weight: 600; }
 .dealer-checklist-lock-alert { margin-bottom: 14px; }
@@ -208,18 +219,18 @@
     resize: vertical;
 }
 .dealer-receipt-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.dealer-receipt-confirmation-hint { font-size: 12px; line-height: 1.5; color: #64748b; margin: 10px 0 0; }
 
 .dealer-receipt-checklist-items { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: clamp(4px, 1.5vmin, 12px); }
 .dealer-receipt-checklist-items .dealer-receipt-check { min-width: 0; flex-wrap: wrap; gap: clamp(4px, 1.5vmin, 12px); padding: clamp(6px, 1.5vmin, 12px) clamp(4px, 1.75vmin, 14px); }
 .dealer-receipt-checklist-items .dealer-receipt-check-label,
 .dealer-receipt-checklist-items .dealer-receipt-check-state { min-width: 0; overflow-wrap: anywhere; }
-.dealer-receipt-check { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #ffffff; cursor: pointer; transition: all .15s ease; user-select: none; }
+.dealer-receipt-check { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #ffffff; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease; user-select: none; }
 .dealer-receipt-check:hover { border-color: #93c5fd; }
 .dealer-receipt-check.is-checked { border-color: #0284c7; background: #f0f9ff; }
 .dealer-receipt-check input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: #0284c7; cursor: pointer; flex: 0 0 auto; }
 .dealer-step-1-card.is-readonly .dealer-receipt-check,
 .dealer-step-1-card.is-readonly .dealer-receipt-check input { cursor: default; }
+.unified-show-section--transmittal-origin .dealer-step-card.dealer-step-1-card.is-readonly { display: none; }
 .dealer-receipt-checklist-fieldset:disabled .dealer-receipt-check { cursor: not-allowed; }
 .dealer-receipt-checklist-fieldset:disabled .dealer-receipt-check input { cursor: not-allowed; }
 .dealer-receipt-check-label { font-size: 13px; font-weight: 700; color: #1e293b; }
@@ -235,6 +246,9 @@
 /* Actions */
 .dealer-receipt-documents-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
 .dealer-receipt-documents-actions .btn { min-height: 34px; padding: 7px 14px; font-size: 12px; font-weight: 600; }
+.dealer-receipt-save-all-bar { display: flex; justify-content: flex-end; align-items: center; margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0; }
+.dealer-receipt-save-all-bar form { margin: 0; }
+.dealer-receipt-save-all-bar [data-dealer-receipt-save-all-button] { min-height: 36px; padding: 8px 18px; font-size: 13px; font-weight: 600; }
 .dealer-receipt-documents-actions [data-dealer-receipt-save-button].is-step-1-locked,
 .dealer-receipt-documents-actions [data-dealer-receipt-save-button].is-step-1-locked:hover,
 .dealer-receipt-documents-actions [data-dealer-receipt-save-button].is-receipt-saved,
@@ -247,7 +261,10 @@
 }
 .dealer-receipt-documents-actions [data-dealer-receipt-save-button].is-step-1-locked svg { width: 14px; height: 14px; flex: 0 0 auto; }
 .dealer-receipt-timeline-summary p { margin: 8px 0 0; color: #475569; font-size: 11px; overflow-wrap: anywhere; }
-.dealer-receipt-upload-link { display: inline-block; margin-top: 10px; color: #0369a1; font-size: 11px; text-decoration: underline; }
+
+@media (max-width: 960px) {
+    .dealer-receiving-columns-grid { grid-template-columns: 1fr; }
+}
 
 @media (max-width: 760px) {
     .dealer-receipt-documents { padding: 16px; }
@@ -259,7 +276,8 @@
     .dealer-receipt-lock-overlay { padding: 20px; }
     .dealer-receipt-unavailable-overlay { padding: 20px; }
     .dealer-step-card { padding: 16px; }
-    .dealer-receipt-choices { grid-template-columns: 1fr; }
+    .dealer-receiving-columns-grid .dealer-recipient-choices,
+    .dealer-recipient-choices { grid-template-columns: 1fr; }
     .dealer-receipt-document-grid { grid-template-columns: 1fr; }
     .dealer-receipt-checklist-items .dealer-receipt-check { flex-direction: column; align-items: flex-start; }
     .dealer-receipt-checklist-items .dealer-receipt-check-label { font-size: 12px; }

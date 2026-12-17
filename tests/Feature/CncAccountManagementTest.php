@@ -17,26 +17,30 @@ class CncAccountManagementTest extends TestCase
 
         $this->actingAs($admin)->post(route('users.store'), [
             'name' => 'Credit and Collection', 'username' => 'new.cnc',
-            'email' => 'new.cnc@example.test', 'role' => User::ROLE_CNC,
-            'region' => User::CNC_LUZON, 'brand' => 'KIA', 'branch' => 'KIA OTIS',
-            'password' => 'temporary-cnc-password',
+            'role' => User::ROLE_CNC,
+            'accessible_areas_submitted' => '1',
+            'accessible_areas' => ['NCR', 'SOUTH LUZON'],
+            'brand' => 'KIA', 'branch' => 'KIA OTIS',
         ])->assertRedirect()->assertSessionHasNoErrors();
 
         $cnc = User::where('username', 'new.cnc')->sole();
         $this->assertSame(User::ROLE_CNC, $cnc->role);
-        $this->assertSame(User::CNC_LUZON, $cnc->region);
+        $this->assertSame(['NCR', 'SOUTH LUZON'], $cnc->accessibleAreas());
+        $this->assertSame(['NCR', 'SOUTH LUZON'], $cnc->cncAreas());
+        $this->assertNull($cnc->email);
         $this->assertNull($cnc->brand);
         $this->assertNull($cnc->branch);
-        $this->assertTrue($cnc->must_change_password);
-        $this->assertTrue(Hash::check('temporary-cnc-password', $cnc->password));
+        $this->assertFalse($cnc->must_change_password);
+        $this->assertTrue(Hash::check('GatewayCNC2026', $cnc->password));
 
-        $this->get(route('users.index', ['role' => User::ROLE_CNC, 'region' => User::CNC_LUZON]))->assertOk()
+        $this->get(route('users.index', ['role' => User::ROLE_CNC, 'region' => 'NCR']))->assertOk()
             ->assertSee('CNC (Credit and Collection)')
             ->assertSee($cnc->username)
-            ->assertSee('Luzon')
+            ->assertSee('NCR')
+            ->assertSee('SOUTH LUZON')
             ->assertSee('title="Credit and Collection">CNC</span>', false);
 
-        $this->get(route('users.index', ['role' => User::ROLE_CNC, 'region' => User::CNC_VISMIN]))->assertOk()
+        $this->get(route('users.index', ['role' => User::ROLE_CNC, 'region' => 'CEBU']))->assertOk()
             ->assertDontSee($cnc->username);
     }
 
@@ -49,40 +53,39 @@ class CncAccountManagementTest extends TestCase
         $password = $dealer->password;
 
         $this->actingAs($admin)->put(route('users.update', $dealer), [
-            'name' => $dealer->name, 'email' => $dealer->email, 'role' => User::ROLE_CNC, 'region' => User::CNC_VISMIN,
+            'name' => $dealer->name, 'username' => 'converted.cnc', 'role' => User::ROLE_CNC,
+            'accessible_areas_submitted' => '1', 'accessible_areas' => ['CEBU', 'DAVAO'],
         ])->assertRedirect()->assertSessionHasNoErrors();
 
         $dealer->refresh();
         $this->assertSame(User::ROLE_CNC, $dealer->role);
-        $this->assertSame(User::CNC_VISMIN, $dealer->region);
+        $this->assertSame(['DAVAO', 'CEBU'], $dealer->accessibleAreas());
         $this->assertNull($dealer->brand);
         $this->assertNull($dealer->branch);
         $this->assertSame($password, $dealer->password);
     }
 
-    public function test_admin_must_select_one_valid_cnc_region_when_creating_or_editing_accounts(): void
+    public function test_admin_must_select_valid_per_region_areas_when_creating_cnc_accounts(): void
     {
         $this->actingAs(User::factory()->create(['role' => User::ROLE_IT_ADMIN]));
-        $cnc = User::factory()->create(['role' => User::ROLE_CNC, 'region' => User::CNC_LUZON]);
 
-        foreach ([null, 'NCR', [User::CNC_LUZON, User::CNC_VISMIN]] as $region) {
+        foreach ([[], ['INVALID_REGION'], ['LUZON']] as $badAreas) {
             $this->post(route('users.store'), [
-                'name' => 'Credit and Collection', 'email' => 'new.cnc@example.test', 'role' => User::ROLE_CNC,
-                'region' => $region, 'password' => 'temporary-cnc-password',
-            ])->assertSessionHasErrors('region');
-
-            $this->put(route('users.update', $cnc), [
-                'name' => $cnc->name, 'email' => $cnc->email, 'role' => User::ROLE_CNC, 'region' => $region,
-            ])->assertSessionHasErrors('region');
+                'name' => 'Credit and Collection', 'username' => 'bad.cnc', 'role' => User::ROLE_CNC,
+                'accessible_areas_submitted' => '1', 'accessible_areas' => $badAreas,
+                'password' => 'temporary-cnc-password',
+            ])->assertSessionHasErrors();
         }
 
-        $this->assertDatabaseMissing('users', ['email' => 'new.cnc@example.test']);
-        $this->assertSame(User::CNC_LUZON, $cnc->refresh()->region);
+        $this->assertDatabaseMissing('users', ['username' => 'bad.cnc']);
     }
 
     public function test_cnc_navigation_offers_review_pages_without_administrative_or_creation_controls(): void
     {
-        $cnc = User::factory()->create(['role' => User::ROLE_CNC, 'region' => User::CNC_VISMIN]);
+        $cnc = User::factory()->create([
+            'role' => User::ROLE_CNC,
+            'accessible_areas' => ['PALAWAN', 'CEBU'],
+        ]);
 
         $this->actingAs($cnc)->get(route('dashboard'))->assertOk()
             ->assertSee(route('lto.index'))
@@ -94,11 +97,11 @@ class CncAccountManagementTest extends TestCase
 
         $this->get(route('users.index'))->assertForbidden();
         $this->get(route('fees.index'))->assertForbidden();
-        $this->get(route('profile.edit'))->assertOk()->assertSee('Assigned Region')->assertSee('VisMin');
+        $this->get(route('profile.edit'))->assertOk()->assertSee('Assigned Region')->assertSee('PALAWAN, CEBU');
         $this->post(route('users.store'), [
-            'name' => 'Unauthorized', 'email' => 'unauthorized@example.test',
+            'name' => 'Unauthorized', 'username' => 'unauthorized.admin',
             'role' => User::ROLE_IT_ADMIN, 'password' => 'temporary-password',
         ])->assertForbidden();
-        $this->assertDatabaseMissing('users', ['email' => 'unauthorized@example.test']);
+        $this->assertDatabaseMissing('users', ['username' => 'unauthorized.admin']);
     }
 }

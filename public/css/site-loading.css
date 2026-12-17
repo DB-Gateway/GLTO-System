@@ -33,3 +33,32 @@ input[data-gls-loading="true"]{outline:2px solid #94a3b8;outline-offset:2px}
 @media (prefers-reduced-motion: reduce) {
     .gls-document-loading-fill { animation: none; transform: translateX(75%); }
 }
+
+/* Instant zero-reflow top navigation progress bar for tab-to-tab transitions */
+.gls-nav-progress {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    z-index: 99999;
+    pointer-events: none;
+    background: linear-gradient(90deg, var(--navy-3, #0c253d) 0%, var(--red, #e11d48) 100%);
+    transform-origin: left center;
+    transform: scaleX(0);
+    opacity: 0;
+    will-change: transform, opacity;
+}
+.gls-nav-progress.is-active {
+    opacity: 1;
+    animation: glsNavProgressSweep 1.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes glsNavProgressSweep {
+    0% { transform: scaleX(0.08); }
+    35% { transform: scaleX(0.55); }
+    75% { transform: scaleX(0.82); }
+    100% { transform: scaleX(0.92); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .gls-nav-progress.is-active { animation: none; transform: scaleX(0.75); }
+}

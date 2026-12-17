@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\RegistrationOverrideRequired;
+use App\Exceptions\RegistrationValidationFailed;
 use App\Models\ImportedRegistrationDocument;
 use App\Models\PaymentRequestItem;
 use App\Models\VehicleRegistrationDocument;
@@ -31,9 +32,11 @@ class RegistrationDocumentVerification
 
     private const LABELS = [
         'customer' => "(?:OWNER['’]?S\\s+NAME|REGISTERED\\s+OWNER(?:['’]S)?(?:\\s+NAME)?|CUSTOMER\\s+NAME|NAME\\s+OF\\s+(?:OWNER|CUSTOMER)|RECEIVED\\s+FROM|NAME)",
-        'address' => "(?:OWNER['’]?S\\s+ADDRESS|REGISTERED\\s+ADDRESS|CUSTOMER\\s+ADDRESS|ADDRESS)",
+        'address' => "(?:OWNER['’]?S\\s+AD[DO]RESS|REGISTERED\\s+ADDRESS|CUSTOMER\\s+ADDRESS|ADDRESS)",
         'engine_no' => '(?:ENGINE\\s*(?:NO\\.?|NUMBER))',
         'chassis_no' => '(?:CHASS?IS\\s*(?:NO\\.?|NUMBER))',
+        // Recognize VIN as a backup for chassis number verification without exposing it as a standalone field.
+        'vin' => '(?:V\\.?I\\.?N(?:\\s*(?:NO\\.?|NUMBER))?)',
         'mv_file_no' => '(?:(?:M\\.?V\\.?\\s*)?FILE\\s*(?:NO\\.?|NUMBER))',
         'plate_assignment' => '(?:PLATE\\s*(?:NO\\.?|NUMBER))',
         // Recognize model labels to separate columns and addresses, without validating model values.
@@ -65,16 +68,39 @@ class RegistrationDocumentVerification
     public function validateFiles(array $files, array $vehicle, string $prefix = '', bool $mismatchAcknowledged = false, array $storedDocuments = []): array
     {
         $mismatches = $this->mismatchesForFiles($files, $vehicle, $prefix, $storedDocuments);
-        if ($mismatches && ! $mismatchAcknowledged) {
+        if ($mismatches) {
+            $nonOverridableFields = ['plate_assignment', 'customer'];
+            $nonOverridableErrors = [];
+            foreach ($mismatches as $mismatch) {
+                $field = $mismatch['field'] ?? null;
+                if (in_array($field, $nonOverridableFields, true)) {
+                    $nonOverridableErrors[$prefix.$mismatch['document_type']][] = $this->fieldError($field);
+                }
+            }
+
+            if ($mismatchAcknowledged) {
+                if ($nonOverridableErrors !== []) {
+                    $nonOverridableMismatches = array_values(array_filter(
+                        $mismatches,
+                        fn (array $mismatch): bool => in_array($mismatch['field'] ?? null, $nonOverridableFields, true)
+                    ));
+
+                    throw new RegistrationValidationFailed($nonOverridableErrors, $nonOverridableMismatches);
+                }
+
+                return [];
+            }
+
             $acceptance = app(RegistrationDocumentAcceptance::class);
             $errors = [];
             $unacknowledgedMismatches = [];
             foreach ($mismatches as $mismatch) {
                 $docType = $mismatch['document_type'];
                 // If this mismatch belongs to a stored document that was already accepted, do not fail the upload
+                // (plate number and customer name mismatches can never be accepted).
                 $isStoredDoc = ! isset($files[$docType]);
                 $storedDoc = $isStoredDoc ? collect($storedDocuments)->firstWhere('document_type', $docType) : null;
-                if ($storedDoc && $acceptance->isStoredAcknowledged($storedDoc, $vehicle)) {
+                if (! in_array($mismatch['field'] ?? null, $nonOverridableFields, true) && $storedDoc && $acceptance->isStoredAcknowledged($storedDoc, $vehicle)) {
                     continue;
                 }
                 $unacknowledgedMismatches[] = $mismatch;
@@ -109,6 +135,7 @@ class RegistrationDocumentVerification
         }
 
         $errors = [];
+        $errorComparisons = [];
         $documents = [];
         foreach ($sources as $type => $source) {
             try {
@@ -117,12 +144,32 @@ class RegistrationDocumentVerification
                     : $this->readStoredDocument($source, $vehicle, $prefix.$type);
             } catch (ValidationException $exception) {
                 $errors = array_merge($errors, $exception->errors());
+                if ($exception instanceof RegistrationValidationFailed) {
+                    $errorComparisons = array_merge($errorComparisons, $exception->mismatches);
+                }
             }
         }
+        $mismatches = $this->compareDocuments($documents, $vehicle);
         if ($errors) {
+            $comparisons = array_values(array_merge($errorComparisons, $mismatches));
+            if ($comparisons !== []) {
+                throw new RegistrationValidationFailed($errors, $comparisons);
+            }
+
             throw ValidationException::withMessages($errors);
         }
 
+        return $mismatches;
+    }
+
+    /**
+     * Compare readable document fields against the vehicle's system values.
+     *
+     * @param  array<string, array<string, list<string>>>  $documents
+     * @return list<array<string, string>>
+     */
+    private function compareDocuments(array $documents, array $vehicle): array
+    {
         $mismatches = [];
         $plateRequests = app(RegistrationPlateRequest::class);
         $plateRequest = $plateRequests->forVehicle($vehicle);
@@ -155,6 +202,9 @@ class RegistrationDocumentVerification
                 if ($this->matches($field, $current, $actual)) {
                     continue;
                 }
+                if ($field === 'chassis_no' && $this->backupVinMatches($fields, $current)) {
+                    continue;
+                }
                 $mismatches[] = [
                     'field' => $field, 'label' => $label, 'current' => $current,
                     'proposed' => $actual, 'document_type' => $type,
@@ -169,12 +219,6 @@ class RegistrationDocumentVerification
     public function validatePair(array $storedDocuments, array $vehicle, string $prefix = '', bool $mismatchAcknowledged = false): array
     {
         return $this->validateFiles([], $vehicle, $prefix, $mismatchAcknowledged, $storedDocuments);
-    }
-
-    public function validateStoredDocument(VehicleRegistrationDocument|ImportedRegistrationDocument $document, array $vehicle): void
-    {
-        $fields = $this->readStoredDocument($document, $vehicle, $document->document_type);
-        $this->validateMatches($fields, $vehicle, $document->document_type);
     }
 
     private function readStoredDocument(VehicleRegistrationDocument|ImportedRegistrationDocument $document, array $vehicle, string $errorKey): array
@@ -308,6 +352,55 @@ class RegistrationDocumentVerification
 
     private function readDocument(string $path, string $mime, string $filename, string $type, array $vehicle, string $errorKey): array
     {
+        return $mime === 'application/pdf'
+            ? $this->readPdfDocument($path, $mime, $filename, $type, $vehicle, $errorKey)
+            : $this->readImageDocument($path, $mime, $filename, $type, $vehicle, $errorKey);
+    }
+
+    /**
+     * Dedicated PDF document validation: checks placed character fields against the
+     * system values without checking background appearance, logos, colors, or
+     * requiring a visual OR/CR template banner (while rejecting opposite-type titles).
+     */
+    private function readPdfDocument(string $path, string $mime, string $filename, string $type, array $vehicle, string $errorKey): array
+    {
+        [$vehicle, $plateRequest] = $this->assertSystemVehicleReady($type, $vehicle, $errorKey);
+        $text = $this->extractDocumentText($path, $mime, $errorKey);
+
+        $errors = [];
+        $otherTitle = $type === 'official_receipt' ? 'CERTIFICATE OF REGISTRATION' : 'OFFICIAL RECEIPT';
+        $hasOtherTitle = (bool) preg_match('/^\h*[^a-zA-Z0-9\n]{0,4}'.str_replace(' ', '\h+', $otherTitle).'\b/imu', $text);
+        if ($hasOtherTitle) {
+            $errors[] = ($type === 'official_receipt' ? 'Official Receipt' : 'Certificate of Registration').' not matched.';
+        }
+
+        return $this->validateExtractedDocumentFields($text, $type, $vehicle, $plateRequest, $errorKey, $errors, true);
+    }
+
+    /**
+     * Untouched image document validation for JPG/JPEG/PNG uploads.
+     */
+    private function readImageDocument(string $path, string $mime, string $filename, string $type, array $vehicle, string $errorKey): array
+    {
+        [$vehicle, $plateRequest] = $this->assertSystemVehicleReady($type, $vehicle, $errorKey);
+        $text = $this->extractDocumentText($path, $mime, $errorKey);
+
+        $errors = [];
+        $title = $type === 'official_receipt' ? 'OFFICIAL RECEIPT' : 'CERTIFICATE OF REGISTRATION';
+        $otherTitle = $type === 'official_receipt' ? 'CERTIFICATE OF REGISTRATION' : 'OFFICIAL RECEIPT';
+        $hasTitle = fn ($value) => preg_match('/^\\h*'.str_replace(' ', '\\h+', $value).'\\b/imu', $text);
+        if (! $hasTitle($title) || $hasTitle($otherTitle)) {
+            $errors[] = ($type === 'official_receipt' ? 'Official Receipt' : 'Certificate of Registration').' not matched.';
+        }
+
+        return $this->validateExtractedDocumentFields($text, $type, $vehicle, $plateRequest, $errorKey, $errors);
+    }
+
+    /**
+     * @return array{0: array<string, mixed>, 1: ?array<string, string>}
+     */
+    private function assertSystemVehicleReady(string $type, array $vehicle, string $errorKey): array
+    {
         $vehicle = app(RegistrationDocumentContext::class)->forValues($vehicle);
         $errors = [];
         if (! in_array($type, self::DOCUMENT_TYPES, true)) {
@@ -318,6 +411,7 @@ class RegistrationDocumentVerification
         if ($plateRequest !== null && $plateRequests->expected($plateRequest) === '') {
             $errors[] = 'Plate request not clear.';
         }
+        $preComparisons = [];
         foreach (self::FIELDS as $field => $label) {
             if (in_array($field, self::OPTIONAL_SYSTEM_FIELDS, true) || ($field === 'plate_assignment' && $plateRequest !== null)) {
                 continue;
@@ -325,40 +419,78 @@ class RegistrationDocumentVerification
             $value = trim((string) ($vehicle[$field] ?? ''));
             if ($value === '' || preg_match('/^(?:-+|N\/?A|NONE|TBA|TBD|PENDING)$/iu', $value)) {
                 $errors[] = $this->fieldError($field);
+                if (in_array($field, ['customer', 'engine_no', 'chassis_no'], true)) {
+                    $preComparisons[$field] = [
+                        'field' => $field,
+                        'label' => $label,
+                        'current' => $value !== '' ? $value : 'Not provided',
+                        'proposed' => 'Document not checked (missing system '.strtolower($label).')',
+                        'document_type' => $type,
+                    ];
+                }
             }
         }
         $name = trim((string) ($vehicle['customer'] ?? ''));
         if ($name !== mb_strtoupper($name, 'UTF-8')) {
             $errors[] = $this->fieldError('customer');
+            $preComparisons['customer'] = [
+                'field' => 'customer',
+                'label' => self::FIELDS['customer'],
+                'current' => $name,
+                'proposed' => 'Document not checked (system customer name must be uppercase)',
+                'document_type' => $type,
+            ];
         }
-        $suffix = $type === 'official_receipt' ? 'OR' : 'CR';
-        $stem = pathinfo($filename, PATHINFO_FILENAME);
-        if ($stem !== mb_strtoupper($stem, 'UTF-8') || ! in_array($stem, [$name, $name.' '.$suffix], true)) {
-            $errors[] = 'Filename not matched.';
-        }
+        // The uploaded file's name is no longer validated; only the document contents are read.
         if ($errors) {
-            throw ValidationException::withMessages([$errorKey => array_values(array_unique($errors))]);
+            $uniqueErrors = array_values(array_unique($errors));
+            if ($preComparisons !== []) {
+                throw new RegistrationValidationFailed([$errorKey => $uniqueErrors], array_values($preComparisons));
+            }
+
+            throw ValidationException::withMessages([$errorKey => $uniqueErrors]);
         }
 
+        return [$vehicle, $plateRequest];
+    }
+
+    private function extractDocumentText(string $path, string $mime, string $errorKey): string
+    {
         try {
             // Cache text only; every request compares current details and both documents again.
             $hash = hash_file('sha256', $path);
             if ($hash === false) {
                 throw new \RuntimeException('Document not clear.');
             }
-            $text = $this->texts[$hash] ??= $this->reader->extract($path, $mime);
+
+            return $this->texts[$hash] ??= $this->reader->extract($path, $mime);
         } catch (Throwable $exception) {
+            if (! $exception instanceof \RuntimeException) {
+                report($exception);
+            }
+
             throw ValidationException::withMessages([$errorKey => $exception instanceof \RuntimeException
                 ? $exception->getMessage() : 'Document not clear.']);
         }
+    }
 
-        $title = $type === 'official_receipt' ? 'OFFICIAL RECEIPT' : 'CERTIFICATE OF REGISTRATION';
-        $otherTitle = $type === 'official_receipt' ? 'CERTIFICATE OF REGISTRATION' : 'OFFICIAL RECEIPT';
-        $hasTitle = fn ($value) => preg_match('/^\\h*'.str_replace(' ', '\\h+', $value).'\\b/imu', $text);
-        if (! $hasTitle($title) || $hasTitle($otherTitle)) {
-            $errors[] = ($type === 'official_receipt' ? 'Official Receipt' : 'Certificate of Registration').' not matched.';
+    private function validateExtractedDocumentFields(
+        string $text,
+        string $type,
+        array $vehicle,
+        ?array $plateRequest,
+        string $errorKey,
+        array $errors,
+        bool $strictPdfPlateCharacters = false,
+    ): array {
+        $plateRequests = app(RegistrationPlateRequest::class);
+        $extracted = $this->extractFields($text);
+        $fields = array_intersect_key($extracted, self::FIELDS);
+        $backupVin = $this->extractReadableVin($extracted);
+        if ($backupVin !== null) {
+            $fields['_vin'] = [$backupVin];
         }
-        $fields = array_intersect_key($this->extractFields($text), self::FIELDS);
+        $failedFields = [];
         foreach (self::FIELDS as $field => $label) {
             $candidates = $fields[$field] ?? [];
             // Some ORs omit engine/chassis, and some layouts omit color. An
@@ -368,54 +500,183 @@ class RegistrationDocumentVerification
                 continue;
             }
             if ($candidates === []) {
+                if ($field === 'chassis_no' && $backupVin !== null
+                    && $this->matches('chassis_no', (string) ($vehicle['chassis_no'] ?? ''), $backupVin)) {
+                    $fields['chassis_no'] = [$backupVin];
+
+                    continue;
+                }
                 $errors[] = $this->fieldError($field);
+                $failedFields[$field] = true;
 
                 continue;
             }
             foreach ($candidates as $actual) {
                 if (trim($actual) === ''
                     || ($field === 'customer' && $actual !== mb_strtoupper($actual, 'UTF-8'))
+                    || ($strictPdfPlateCharacters && $field === 'plate_assignment' && ! $this->isReadablePlateValue($actual))
                     || preg_match('/^(?:-+|N\/?A|NONE|TBA|TBD|PENDING)$/iu', trim($actual))
                     || ! ($field === 'plate_assignment' && $plateRequest !== null
                         ? $plateRequests->matchesFull($candidates[0], $actual)
                         : $this->matches($field, $candidates[0], $actual))
                     || (in_array($field, self::OPTIONAL_SYSTEM_FIELDS, true) && mb_strlen($actual) > ($field === 'address' ? 1000 : 255))) {
+                    if ($field === 'chassis_no' && $backupVin !== null
+                        && $this->matches('chassis_no', (string) ($vehicle['chassis_no'] ?? ''), $backupVin)) {
+                        $fields['chassis_no'] = [$backupVin];
+                        break;
+                    }
                     $errors[] = $this->fieldError($field);
+                    $failedFields[$field] = true;
                     break;
                 }
             }
         }
         if ($errors) {
-            throw ValidationException::withMessages([$errorKey => array_values(array_unique($errors))]);
+            $comparisons = $this->comparisonsForFailedDocument($fields, $failedFields, $vehicle, $type, $plateRequest);
+            $uniqueErrors = array_values(array_unique($errors));
+            if ($comparisons !== []) {
+                throw new RegistrationValidationFailed([$errorKey => $uniqueErrors], $comparisons);
+            }
+
+            throw ValidationException::withMessages([$errorKey => $uniqueErrors]);
         }
 
         return $fields;
+    }
+
+    /**
+     * Build read-only System vs OR/CR comparison rows when a document fails structural validation.
+     *
+     * @param  array<string, list<string>>  $fields
+     * @param  array<string, bool>  $failedFields
+     * @return list<array<string, string>>
+     */
+    private function comparisonsForFailedDocument(
+        array $fields,
+        array $failedFields,
+        array $vehicle,
+        string $type,
+        ?array $plateRequest,
+    ): array {
+        $comparisons = [];
+        $plateRequests = app(RegistrationPlateRequest::class);
+        foreach (['customer', 'engine_no', 'chassis_no', 'plate_assignment', 'color'] as $field) {
+            if ($field === 'plate_assignment' && $plateRequest === null) {
+                continue;
+            }
+            $candidates = array_values(array_filter(
+                array_map(static fn (mixed $value): string => trim((string) $value), $fields[$field] ?? []),
+                static fn (string $value): bool => $value !== ''
+            ));
+            $failed = isset($failedFields[$field]);
+
+            if ($field === 'plate_assignment' && $plateRequest !== null) {
+                $actual = $candidates !== [] ? implode(' / ', $candidates) : 'Not found on document';
+                if (! $failed && ($candidates === [] || $plateRequests->matches($plateRequest, $candidates[0]))) {
+                    continue;
+                }
+                $comparisons[] = [
+                    'field' => $field,
+                    'label' => $plateRequest['type'] === 'special' ? 'Special plate request' : 'Plate ending request',
+                    'current' => $plateRequests->expected($plateRequest),
+                    'proposed' => $actual,
+                    'document_type' => $type,
+                    'comparison' => 'plate_request',
+                ];
+
+                continue;
+            }
+
+            $current = trim((string) ($vehicle[$field] ?? ''));
+            if (! $failed) {
+                if ($candidates === []
+                    || $this->matches($field, $current, $candidates[0])
+                    || ($field === 'chassis_no' && $this->backupVinMatches($fields, $current))) {
+                    continue;
+                }
+            }
+
+            $comparisons[] = [
+                'field' => $field,
+                'label' => self::FIELDS[$field],
+                'current' => $current !== '' ? $current : 'Not provided',
+                'proposed' => $candidates !== [] ? implode(' / ', $candidates) : 'Not found on document',
+                'document_type' => $type,
+            ];
+        }
+
+        return $comparisons;
     }
 
     private function validateMatches(array $fields, array $vehicle, string $errorKey): void
     {
         $vehicle = app(RegistrationDocumentContext::class)->forValues($vehicle);
         $errors = [];
+        $comparisons = [];
+        $docType = in_array($errorKey, self::DOCUMENT_TYPES, true)
+            ? $errorKey
+            : (str_ends_with($errorKey, '.official_receipt')
+                ? 'official_receipt'
+                : (str_ends_with($errorKey, '.certificate_of_registration') ? 'certificate_of_registration' : ''));
         $plateRequests = app(RegistrationPlateRequest::class);
         $plateRequest = $plateRequests->forVehicle($vehicle);
         foreach ($fields as $field => $candidates) {
-            if (in_array($field, ['mv_file_no', 'address'], true)) {
+            if (! array_key_exists($field, self::FIELDS) || in_array($field, ['mv_file_no', 'address'], true)) {
                 continue;
             }
             if ($field === 'plate_assignment') {
                 if ($plateRequest !== null && ! $plateRequests->matches($plateRequest, $candidates[0])) {
                     $errors[] = $this->fieldError($field);
+                    if ($docType !== '') {
+                        $comparisons[] = [
+                            'field' => $field,
+                            'label' => $plateRequest['type'] === 'special' ? 'Special plate request' : 'Plate ending request',
+                            'current' => $plateRequests->expected($plateRequest),
+                            'proposed' => $candidates[0],
+                            'document_type' => $docType,
+                            'comparison' => 'plate_request',
+                        ];
+                    }
                 }
 
                 continue;
             }
-            if (! $this->matches($field, (string) ($vehicle[$field] ?? ''), $candidates[0])) {
+            $current = (string) ($vehicle[$field] ?? '');
+            if (! $this->matches($field, $current, $candidates[0])
+                && ! ($field === 'chassis_no' && $this->backupVinMatches($fields, $current))) {
                 $errors[] = $this->fieldError($field);
+                if ($docType !== '') {
+                    $comparisons[] = [
+                        'field' => $field,
+                        'label' => self::FIELDS[$field],
+                        'current' => $current !== '' ? $current : 'Not provided',
+                        'proposed' => $candidates[0],
+                        'document_type' => $docType,
+                    ];
+                }
             }
         }
         if ($errors) {
-            throw ValidationException::withMessages([$errorKey => array_values(array_unique($errors))]);
+            $uniqueErrors = array_values(array_unique($errors));
+            if ($comparisons !== []) {
+                throw new RegistrationValidationFailed([$errorKey => $uniqueErrors], $comparisons);
+            }
+
+            throw ValidationException::withMessages([$errorKey => $uniqueErrors]);
         }
+    }
+
+    private function isReadablePlateValue(string $value): bool
+    {
+        $trimmed = trim($value);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        // Valid LTO/conduction plate values use uppercase ASCII alphanumerics, spaces, or hyphens.
+        // Reject garbled/scribbled values containing symbols or mixed-case OCR artifacts (e.g. `GNV 64%b».`).
+        return (bool) preg_match('/\A[A-Z0-9][A-Z0-9\h-]{2,24}\z/', $trimmed)
+            && (bool) preg_match('/[0-9]/', $trimmed);
     }
 
     private function fieldError(string $field): string
@@ -425,6 +686,46 @@ class RegistrationDocumentVerification
             'plate_assignment' => 'Plate no. not clear.',
             default => self::FIELDS[$field].' not matched.',
         };
+    }
+
+    /**
+     * Extract a consistent, non-placeholder VIN from the parsed document fields
+     * to serve as a backup when CHASSIS NO. mismatches due to OCR or formatting.
+     *
+     * @param  array<string, list<string>>  $extracted
+     */
+    private function extractReadableVin(array $extracted): ?string
+    {
+        $candidates = array_values(array_filter(
+            array_map(static fn (mixed $value): string => trim((string) $value), $extracted['vin'] ?? []),
+            static fn (string $value): bool => $value !== ''
+                && ! preg_match('/^(?:-+|N\/?A|NONE|TBA|TBD|PENDING)$/iu', $value)
+        ));
+        if ($candidates === []) {
+            return null;
+        }
+        foreach ($candidates as $candidate) {
+            if (! $this->matches('chassis_no', $candidates[0], $candidate)) {
+                return null;
+            }
+        }
+
+        return $candidates[0];
+    }
+
+    /**
+     * Check whether the uploaded document's VIN matches the system chassis number.
+     *
+     * @param  array<string, list<string>>  $fields
+     */
+    private function backupVinMatches(array $fields, string $expectedChassis): bool
+    {
+        $vin = isset($fields['_vin'][0]) ? trim((string) $fields['_vin'][0]) : '';
+        if ($vin === '' || trim($expectedChassis) === '') {
+            return false;
+        }
+
+        return $this->matches('chassis_no', $expectedChassis, $vin);
     }
 
     /** Extract labelled fields, including the multi-column identifier table on an LTO CR. */
@@ -444,17 +745,45 @@ class RegistrationDocumentVerification
                 $end = $labels[$position + 1]['offset'] ?? strlen($line);
                 $inline = substr($line, $label['offset'] + $label['length'], $end - $label['offset'] - $label['length']);
                 // Keep unrelated table headings (VIN, VEHICLE TYPE, etc.) out of this field.
-                foreach (in_array($field, ['customer', 'address', 'plate_assignment'], true) ? [] : $cells as $cell) {
+                foreach (in_array($field, ['customer', 'address', 'plate_assignment'], true) ? [] : $cells as $cellIndex => $cell) {
                     if (preg_match('/^'.self::LABELS[$field].'\\b(.*)$/iu', $cell, $cellMatch)
                         && count($this->labelsOnLine($cell)) === 1) {
                         $inline = $cellMatch[1];
+                        if (trim($inline, " :,.;|\t") === ''
+                            && preg_match('/[:;]\h*$/u', $cell)
+                            && isset($cells[$cellIndex + 1])) {
+                            $nextCell = $cells[$cellIndex + 1];
+                            if ($this->labelsOnLine($nextCell) === []
+                                && ! $this->isAddressBoundary($nextCell)
+                                && ! preg_match('/^(?:COST\h+OF|MVUC|TRANSFER\h+FEE|LEGAL\h+RESEARCH|PHP\b)/iu', $nextCell)) {
+                                $inline = $nextCell;
+                            }
+                        }
                         break;
                     }
                 }
+                $rawInline = $inline;
                 $inline = trim(preg_replace('/^\s*\([^)]*\)/u', '', trim($inline, " :,.;|\t")) ?? '', " :,.;|\t");
+                $clearedQrHintInline = false;
+                // On scanned Official Receipts (both PDF and image), right-column QR-code OCR noise can
+                // appear inline after a parenthetical form hint (e.g. `(Last Name, ...)       "` or
+                // `(No. Street, ...)       a A be :`). Fall through to the real value on the next line.
+                if (in_array($field, ['customer', 'address'], true)
+                    && preg_match('/^\h*\([^)]*\)[ ]{4,}/u', $rawInline)) {
+                    $inline = '';
+                    $clearedQrHintInline = true;
+                }
+                if ($field === 'customer' && $inline !== '' && ! preg_match('/\p{L}/u', $inline)) {
+                    $inline = '';
+                }
+                if ($field === 'address' && $inline !== '' && ! preg_match('/[\p{L}\p{N}]/u', $inline)) {
+                    $inline = '';
+                }
                 if ($inline !== '') {
                     // A receipt's right-hand payment column must not become part of its plate.
-                    $value = in_array($field, ['customer', 'address'], true) ? $inline : $this->cells($inline)[0];
+                    $value = in_array($field, ['customer', 'address'], true)
+                        ? $this->stripTrailingQrNoise($inline, $field)
+                        : $this->cells($inline)[0];
                     if ($field === 'plate_assignment') {
                         $plateCells = $this->cells($inline);
                         if (count($plateCells) > 1 && preg_match('/^\p{L}+$/u', $plateCells[0]) && preg_match('/^[0-9]+$/D', $plateCells[1])) {
@@ -470,6 +799,11 @@ class RegistrationDocumentVerification
                                 || count($this->cells($continuation)) > 1) {
                                 break;
                             }
+                            $normalizedValue = implode(' ', $this->words($value));
+                            $normalizedContinuation = implode(' ', $this->words($continuation));
+                            if ($normalizedContinuation === '' || str_contains($normalizedValue, $normalizedContinuation)) {
+                                break;
+                            }
                             $value .= ' '.$continuation;
                         }
                     }
@@ -483,6 +817,7 @@ class RegistrationDocumentVerification
                             if ($this->isAddressBoundary($continuation)) {
                                 break;
                             }
+                            $continuation = $this->stripTrailingQrNoise($continuation, 'address');
                             $value .= ' '.$continuation;
                             if (++$continuations >= 3) {
                                 break;
@@ -494,7 +829,7 @@ class RegistrationDocumentVerification
                     continue;
                 }
                 // In a CR table, each heading has a corresponding cell in the next row.
-                if (count($cells) > 1) {
+                if (! $clearedQrHintInline && count($cells) > 1) {
                     $column = null;
                     foreach ($cells as $cellIndex => $cell) {
                         if (preg_match('/\\b'.self::LABELS[$field].'\\b/iu', $cell)) {
@@ -521,7 +856,37 @@ class RegistrationDocumentVerification
                             }
                         }
                         if ($column !== null && isset($values[$column]) && $this->labelsOnLine($lines[$next]) === []) {
-                            $fields[$field][] = $values[$column];
+                            $cellValue = $values[$column];
+                            // A 2-line CR color cell may wrap its second line onto the line below the main row.
+                            if ($field === 'color' && isset($lines[$next + 1])) {
+                                $nextLine = trim($lines[$next + 1], " |\t");
+                                $continuationCells = $this->cells($nextLine);
+                                if ($nextLine !== ''
+                                    && ! $this->isAddressBoundary($nextLine)
+                                    && count($continuationCells) === 1
+                                    && preg_match('/^[\p{L}][\p{L}0-9\h\/,&().-]*$/u', $continuationCells[0])) {
+                                    $cellValue .= ' '.$continuationCells[0];
+                                }
+                            }
+                            $fields[$field][] = $cellValue;
+                        } elseif ($field === 'color'
+                            && $column !== null
+                            && $column > 0
+                            && count($values) === 1
+                            && $this->labelsOnLine($lines[$next]) === []
+                            && ! $this->isAddressBoundary(trim($lines[$next], " |\t"))) {
+                            // A 2-line CR color cell starts higher than vertically centered neighbor cells,
+                            // so OCR often puts line 1 alone above the row containing line 2 in COLOR's column.
+                            for ($next2 = $next + 1; $next2 < min(count($lines), $next + 3); $next2++) {
+                                if (trim($lines[$next2]) === '') {
+                                    continue;
+                                }
+                                $secondRowValues = $this->cells($lines[$next2]);
+                                if (isset($secondRowValues[$column]) && $this->labelsOnLine($lines[$next2]) === []) {
+                                    $fields[$field][] = $values[0].' '.$secondRowValues[$column];
+                                }
+                                break;
+                            }
                         }
                         break;
                     }
@@ -541,6 +906,12 @@ class RegistrationDocumentVerification
                     if ($this->isAddressBoundary($value)) {
                         break;
                     }
+                    // Skip stray QR-code or underline punctuation noise (e.g. `"` or `21+`)
+                    // above the actual customer name on scanned Official Receipts.
+                    if ($field === 'customer' && ! preg_match('/\p{L}/u', $value)) {
+                        continue;
+                    }
+                    $value = $this->stripTrailingQrNoise($value, $field);
                     $valueLines[] = in_array($field, ['customer', 'address', 'plate_assignment'], true) ? $value : $this->cells($value)[0];
                     if ($field !== 'address' || count($valueLines) >= 4) {
                         break;
@@ -577,7 +948,16 @@ class RegistrationDocumentVerification
                         // MODEL as the vehicle's model. Accept labelled values
                         // and real table headings/cells only.
                         if (! preg_match('/(?:^\\h*|[ ]{2,}|\\|\\h*)$/u', $before)
-                            || ! preg_match('/^(?:\\h*[:.,]|[ ]{2,}|\\h*\\||\\h*$)/u', $after)) {
+                            || ! preg_match('/^(?:\\h*[:;.,]|[ ]{2,}|\\h*\\||\\h*$)/u', $after)) {
+                            continue;
+                        }
+                    } elseif ($field === 'vin') {
+                        $before = substr($line, 0, $offset);
+                        $after = substr($line, $offset + strlen($value));
+                        // Accept VIN table headings/cells and labelled VIN values without
+                        // matching VIN inside addresses or hyphenated identifier values (e.g. VIN-001).
+                        if (! preg_match('/(?:^\\h*|[ ]{2,}|\\|\\h*)$/u', $before)
+                            || ! preg_match('/^(?:\\h*[:;.,]|[ ]{2,}|\\h*\\||\\h*$|\\h+(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9-]{8,24}\\b)/u', $after)) {
                             continue;
                         }
                     }
@@ -603,7 +983,53 @@ class RegistrationDocumentVerification
             return true;
         }
 
-        return (bool) preg_match('/^\h*(?:MAKE(?:\h*\/\h*BRAND)?|BRAND|SERIES(?:\h*\/\h*MODEL)?|MODEL|COLOU?R|BRANCH|VEHICLE\h+(?:TYPE|CATEGORY|MODEL|COLOR)|PASSENGER\h+CAPACITY|BODY\h+TYPE|YEAR\h+(?:MODEL|REBUILT)|(?:TYPE\h+OF\h+)?FUEL(?:\h+TYPE)?|AIRCON\h+TYPE|(?:GROSS|NET)\h+WEIGHT|PISTON\h+DISPLACEMENT|MAX\h+POWER|VIN)\h*(?:\([^)]*\)\h*)?(?::|$)/iu', $line);
+        return (bool) preg_match('/^\h*(?:MAKE(?:\h*\/\h*BRAND)?|BRAND|SERIES(?:\h*\/\h*MODEL)?|MODEL|COLOU?R|BRANCH|VEHICLE\h+(?:TYPE|CATEGORY|MODEL|COLOR)|PASSENGER\h+CAPACITY|BODY\h+TYPE|YEAR\h+(?:MODEL|REBUILT)|(?:TYPE\h+OF\h+)?FUEL(?:\h+TYPE)?|AIRCON\h+TYPE|(?:GROSS|NET)\h+WEIGHT|PISTON\h+DISPLACEMENT|MAX\h+POWER|VIN)\h*(?:\([^)]*\)\h*)?(?:[:;]|$)/iu', $line);
+    }
+
+    /**
+     * Strip right-column QR-code OCR noise separated by a wide horizontal gap from
+     * a customer name or address line, while preserving genuine uppercase name tokens
+     * (including whited-out middle names such as `ROJAS,               LAGANG`) and
+     * postal codes so validation remains strictly enforced.
+     */
+    private function stripTrailingQrNoise(string $value, string $field): string
+    {
+        if (! in_array($field, ['customer', 'address'], true)) {
+            return $value;
+        }
+
+        $strippedAny = false;
+        while (preg_match('/^(.*\p{L}.*)[ ]{6,}(\S.*)$/u', $value, $match)) {
+            $left = rtrim($match[1]);
+            $trailing = trim($match[2]);
+            $tokens = preg_split('/\s+/u', $trailing, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            if ($tokens === []) {
+                $value = $left;
+                $strippedAny = true;
+
+                continue;
+            }
+            if (! $strippedAny && $field === 'customer' && count($tokens) === 1 && preg_match('/^[A-Z]\.?$/D', $tokens[0])) {
+                break;
+            }
+            $hasRealWord = false;
+            foreach ($tokens as $token) {
+                if (preg_match('/^[A-Z]{2,}[,.]?$/u', $token)
+                    || preg_match('/^[\p{L}]{4,}[,.]?$/u', $token)
+                    || ($field === 'address' && preg_match('/^[0-9]{4}[,.]?$/D', $token))) {
+                    $hasRealWord = true;
+                    break;
+                }
+            }
+            if ($hasRealWord) {
+                break;
+            }
+
+            $value = $left;
+            $strippedAny = true;
+        }
+
+        return $value;
     }
 
     private function cells(string $line): array

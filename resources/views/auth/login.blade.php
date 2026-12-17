@@ -27,8 +27,8 @@
     <main class="login-shell">
         <section class="login-card" aria-labelledby="loginHeading">
             <header class="login-header">
-                <a class="brand-wordmark" href="{{ url('/') }}" aria-label="Gateway New Vehicle Registration System home">
-                    <img src="{{ asset('images/no-bg-gateway-logo.png') }}" alt="Gateway">
+                <a class="brand-orb" href="{{ url('/') }}" aria-label="Gateway New Vehicle Registration System home">
+                    <img src="{{ asset('images/gateway-logo.png') }}" alt="Gateway">
                 </a>
                 <p class="brand-kicker" id="loginHeading">NEW VEHICLE REGISTRATION SYSTEM</p>
                 <p class="login-intro">Sign in to your account</p>
@@ -122,20 +122,21 @@
             </form>
 
             <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 11px; color: var(--slate-400); text-align: center;">
-                <p style="margin: 0 0 6px 0; color: #a0aec0; font-weight: 600;">Demo Accounts (Password: <code>password</code>)</p>
+                <p style="margin: 0 0 6px 0; color: #a0aec0; font-weight: 600;">Demo Accounts</p>
                 <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;">
-                    <button type="button" onclick="fillLogin('itadmin')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">IT Admin</button>
-                    <button type="button" onclick="fillLogin('ltosupervisor')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Supervisor (NCR)</button>
-                    <button type="button" onclick="fillLogin('staff.ncr')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Staff (NCR)</button>
-                    <button type="button" onclick="fillLogin('ltoadmin')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Admin</button>
-                    <button type="button" onclick="fillLogin('gm.hondamakati')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">Honda Makati GM</button>
-                    <button type="button" onclick="fillLogin('cnc')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">CNC</button>
-                    <button type="button" onclick="fillLogin('dealer-admin.hondamakati')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">Honda Makati Dealer</button>
-                    <button type="button" onclick="fillLogin('staff.southluzon')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Staff (South Luzon)</button>
-                    <button type="button" onclick="fillLogin('supervisor.southluzon')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Supervisor (South Luzon)</button>
-                    @foreach ($centralAdminAccounts as $account)
-                        <button type="button" onclick="fillLogin('{{ $account['username'] }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">{{ $account['brand'] }} Central Admin</button>
-                    @endforeach
+                    <button type="button" onclick="fillLogin('itadmin', 'password')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">Gateway IT Admin</button>
+                    <button type="button" onclick="fillLogin('ltosupervisor.dondie', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_LTO_SUPERVISOR) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Supervisor - Dondie Villaco</button>
+                    <button type="button" onclick="fillLogin('ltostaff.evelyn', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_LTO_STAFF) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Staff - Evelyn Dela Cruz</button>
+                    <button type="button" onclick="fillLogin('ltoadmin', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_LTO_ADMIN) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">Head Sales Support - Cora Ortega</button>
+                    <button type="button" onclick="fillLogin('dealer-admin.geelymandaluyong', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_DEALERS) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">GEELY Mandaluyong</button>
+                    <button type="button" onclick="fillLogin('dealer-admin.ojpasongtamo', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_DEALERS) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">OJ Pasong Tamo</button>
+                    <button type="button" onclick="fillLogin('dealer-admin.kiamandaue', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_DEALERS) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">Kia Mandaue</button>
+                    <button type="button" onclick="fillLogin('dealer-admin.geelygorordo', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_DEALERS) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">GEELY Gorordo</button>
+                    <button type="button" onclick="fillLogin('dealer-admin.mitsubishitalisaycebu', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_DEALERS) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">Mitsubishi Talisay Cebu</button>
+                    <button type="button" onclick="fillLogin('finance.liza', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_CNC) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">VP Finance - Liza Jugan</button>
+                    <button type="button" onclick="fillLogin('cncstaff.rhenalyn', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_CNC_STAFF) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">CNC Staff - Rhenalyn Martinez</button>
+                    <button type="button" onclick="fillLogin('ltomanager.adriano', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_LTO_SUPERVISOR) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Manager - Adriano Ramos Jr</button>
+                    <button type="button" onclick="fillLogin('ltostaff.kathlene', '{{ \App\Models\User::defaultPasswordForRole(\App\Models\User::ROLE_LTO_STAFF) }}')" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #e2e8f0; padding: 2px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">LTO Staff - Kathlene Chloie S. Hindang</button>
                 </div>
             </div>
 
@@ -162,9 +163,9 @@
             });
         })();
 
-        function fillLogin(username) {
+        function fillLogin(username, password = 'password') {
             document.getElementById('login').value = username;
-            document.getElementById('password').value = 'password';
+            document.getElementById('password').value = password;
         }
     </script>
 </body>

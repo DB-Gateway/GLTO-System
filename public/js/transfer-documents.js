@@ -1,4 +1,6 @@
 (() => {
+    const drafts = typeof window !== 'undefined' ? window.GLSUploadDrafts : null;
+
     document.querySelectorAll('[data-transfer-documents]').forEach(container => {
         const input = container.querySelector('input[type="file"]');
         const count = container.querySelector('[data-document-count]');
@@ -9,6 +11,17 @@
         const existingCount = Number(input.dataset.existingCount || 0);
         const removalInputs = Array.from(input.form?.elements || []).filter(element => element.name === 'remove_documents[]');
         const extensions = input.accept.split(',').map(extension => extension.trim().toLowerCase());
+        const draftKey = drafts?.formKey ? drafts.formKey(input.form, input, 'transfer-docs', input.id || '') : '';
+        let userInteracted = false;
+
+        const syncDraft = files => {
+            if (!draftKey) return;
+            if (files.length > 0) {
+                void drafts.saveMany(draftKey, files);
+            } else {
+                void drafts.remove(draftKey);
+            }
+        };
 
         const render = () => {
             const files = Array.from(input.files || []);
@@ -47,11 +60,13 @@
                     remove.textContent = 'Remove';
                     remove.setAttribute('aria-label', `Remove ${file.name}`);
                     remove.addEventListener('click', () => {
+                        userInteracted = true;
                         const selection = new DataTransfer();
                         files.forEach((selected, selectedIndex) => {
                             if (selectedIndex !== index) selection.items.add(selected);
                         });
                         input.files = selection.files;
+                        syncDraft(Array.from(input.files || []));
                         render();
                         input.focus();
                     });
@@ -61,12 +76,32 @@
             });
         };
 
-        input.addEventListener('change', render);
-        removalInputs.forEach(checkbox => checkbox.addEventListener('change', render));
-        input.form?.addEventListener('reset', () => {
-            input.value = '';
+        input.addEventListener('change', () => {
+            userInteracted = true;
+            syncDraft(Array.from(input.files || []));
             render();
         });
+        removalInputs.forEach(checkbox => checkbox.addEventListener('change', render));
+        input.form?.addEventListener('reset', () => {
+            userInteracted = true;
+            input.value = '';
+            if (draftKey) void drafts.remove(draftKey);
+            render();
+        });
+        input.form?.addEventListener('submit', event => {
+            if (!event?.defaultPrevented && draftKey) {
+                drafts.markSubmitted(draftKey);
+            }
+        });
         render();
+
+        if (draftKey && !(input.files?.length)) {
+            void drafts.load(draftKey).then(draft => {
+                if (!draft?.files?.length || userInteracted || input.files?.length) return;
+                if (drafts.assignFiles(input, draft.files)) {
+                    render();
+                }
+            });
+        }
     });
 })();

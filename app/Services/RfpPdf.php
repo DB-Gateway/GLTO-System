@@ -15,11 +15,49 @@ class RfpPdf
     private const PAYLOAD_MARKER = 'GATEWAY_RFP_V1:';
 
     /** Render the official form and supporting vehicle schedule as a real PDF. */
-    public function render(PaymentRequest $rfp): string
+    public function render(PaymentRequest $rfp, string $orientation = 'portrait'): string
     {
+        $orientation = $orientation === 'landscape' ? 'landscape' : 'portrait';
         $rfp = $rfp->withoutCarriedRegistrationFees();
         $rfp->loadMissing(['requestedBy', 'items.record']);
 
+        $viewData = $this->viewData($rfp, $orientation);
+        $hasSchedulePages = $this->hasSchedulePages($rfp);
+
+        // Dompdf does not support named @page rules for mixed orientations within one render.
+        // Render Page 1 (+ account continuation) in portrait A4 and schedule pages in landscape A4, then merge.
+        if ($orientation === 'landscape' && $hasSchedulePages) {
+            $portraitPdf = $this->makeDompdf('portrait');
+            $portraitPdf->loadHtml(view('rfp.pdf', [...$viewData, 'renderMode' => 'portrait_only'])->render(), 'UTF-8');
+            $portraitPdf->render();
+
+            $landscapePdf = $this->makeDompdf('landscape');
+            $landscapePdf->loadHtml(view('rfp.pdf', [...$viewData, 'renderMode' => 'landscape_only'])->render(), 'UTF-8');
+            $landscapePdf->render();
+
+            $portraitCount = $portraitPdf->getCanvas()->get_page_count();
+            $landscapeCount = $landscapePdf->getCanvas()->get_page_count();
+            $totalPages = $portraitCount + $landscapeCount;
+
+            $this->stampMetadata($portraitPdf, $rfp);
+            $this->stampPageFooter($portraitPdf, $rfp, 0, $totalPages);
+            $this->stampPageFooter($landscapePdf, $rfp, $portraitCount, $totalPages);
+
+            return $this->mergePdfDocuments($portraitPdf->output(), $landscapePdf->output());
+        }
+
+        $pdf = $this->makeDompdf('portrait');
+        $pdf->loadHtml(view('rfp.pdf', [...$viewData, 'renderMode' => 'all'])->render(), 'UTF-8');
+        $pdf->render();
+
+        $this->stampMetadata($pdf, $rfp);
+        $this->stampPageFooter($pdf, $rfp, 0, $pdf->getCanvas()->get_page_count());
+
+        return $pdf->output();
+    }
+
+    private function makeDompdf(string $orientation): Dompdf
+    {
         $options = new Options;
         $options->setDefaultFont('DejaVu Sans');
         $options->setIsRemoteEnabled(false);
@@ -27,40 +65,231 @@ class RfpPdf
         $options->setChroot(public_path());
 
         $pdf = new Dompdf($options);
-        $pdf->setPaper('A4', 'portrait');
-        $pdf->loadHtml(view('rfp.pdf', $this->viewData($rfp))->render(), 'UTF-8');
-        $pdf->render();
+        $pdf->setPaper('A4', $orientation === 'landscape' ? 'landscape' : 'portrait');
 
+        return $pdf;
+    }
+
+    private function hasSchedulePages(PaymentRequest $rfp): bool
+    {
+        if ($rfp->request_type === 'LTO Fees - Short Payment') {
+            return \App\Support\VehicleOtherRequestDetails::shortPaymentScheduleRows($rfp)->isNotEmpty();
+        }
+
+        return $rfp->items->contains(fn ($item) => $item->record !== null || ! empty($item->unit_snapshot));
+    }
+
+    private function stampMetadata(Dompdf $pdf, PaymentRequest $rfp): void
+    {
         // Approval state, user IDs and linked vehicle IDs are never portable data.
         $payload = $this->exportPayload($rfp);
         $canvas = $pdf->getCanvas();
         $canvas->add_info('Title', 'Gateway Request for Payment - '.self::displayText($rfp->request_series_code));
         $canvas->add_info('Author', 'Gateway Group');
         $canvas->add_info('Subject', self::PAYLOAD_MARKER.base64_encode(json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR)));
-        $font = $pdf->getFontMetrics()->getFont('DejaVu Sans');
-        $canvas->page_text(39, 808, self::displayText($rfp->request_series_code), $font, 7, [0.4, 0.4, 0.4]);
-        $canvas->page_text(490, 808, 'Page {PAGE_NUM} of {PAGE_COUNT}', $font, 7, [0.4, 0.4, 0.4]);
+    }
 
-        $notice = config('registration-documents.footer_notice', 'This document has been electronically generated and verified through the Gateway New Vehicle Registration System.');
-        $noticeWidth = $pdf->getFontMetrics()->getTextWidth($notice, $font, 6.5);
-        $noticeX = max(39.0, (595.28 - $noticeWidth) / 2);
-        $canvas->page_text($noticeX, 820, $notice, $font, 6.5, [0.4, 0.4, 0.4]);
+    private function stampPageFooter(Dompdf $pdf, PaymentRequest $rfp, int $pageOffset, int $totalPages): void
+    {
+        $canvas = $pdf->getCanvas();
+        $seriesCode = self::displayText($rfp->request_series_code);
+        $notice = config('registration-documents.footer_notice', '');
 
-        return $pdf->output();
+        $canvas->page_script(function (int $pageNumber, int $pageCount, $canvas, $fontMetrics) use ($seriesCode, $notice, $pageOffset, $totalPages) {
+            $font = $fontMetrics->getFont('DejaVu Sans');
+            $pageWidth = $canvas->get_width();
+            $pageHeight = $canvas->get_height();
+            $metaY = $pageHeight - 34;
+            $noticeY = $pageHeight - 22;
+            $pageLabel = 'Page '.($pageNumber + $pageOffset).' of '.$totalPages;
+            $pageLabelWidth = $fontMetrics->getTextWidth($pageLabel, $font, 7);
+            $pageNumX = max(39.0, ($pageWidth - 39.0) - $pageLabelWidth);
+            $canvas->text(39, $metaY, $seriesCode, $font, 7, [0.4, 0.4, 0.4]);
+            $canvas->text($pageNumX, $metaY, $pageLabel, $font, 7, [0.4, 0.4, 0.4]);
+
+            $noticeWidth = $fontMetrics->getTextWidth($notice, $font, 6.5);
+            $noticeX = max(39.0, ($pageWidth - 39.0) - $noticeWidth);
+            $canvas->text($noticeX, $noticeY, $notice, $font, 6.5, [0.4, 0.4, 0.4]);
+        });
+    }
+
+    /**
+     * Merge two Dompdf-generated PDFs while preserving per-document MediaBox orientation and resources.
+     * Uses a hierarchical PDF /Pages tree so portrait and landscape subtrees keep independent /Resources.
+     */
+    private function mergePdfDocuments(string $primaryPdf, string $appendPdf): string
+    {
+        $docA = $this->parsePdfObjects($primaryPdf);
+        $docB = $this->parsePdfObjects($appendPdf);
+
+        $offset = $docA['max_id'];
+        $shiftedB = [];
+        foreach ($docB['objects'] as $id => $body) {
+            $shiftedB[$id + $offset] = $this->shiftPdfObjectReferences($body, $offset);
+        }
+
+        $pagesIdA = $docA['pages_id'];
+        $pagesIdB = $docB['pages_id'] + $offset;
+        $newPagesId = $offset + $docB['max_id'] + 1;
+        $totalCount = $docA['page_count'] + $docB['page_count'];
+
+        $objects = $docA['objects'] + $shiftedB;
+
+        // Point Catalog in Doc A to the new root /Pages node.
+        $objects[$docA['catalog_id']] = preg_replace(
+            '/\/Pages\s+\d+\s+0\s+R/',
+            '/Pages '.$newPagesId.' 0 R',
+            $objects[$docA['catalog_id']],
+            1
+        );
+
+        // Attach /Parent on both child /Pages subtrees.
+        $objects[$pagesIdA] = $this->injectPagesParent($objects[$pagesIdA], $newPagesId);
+        $objects[$pagesIdB] = $this->injectPagesParent($objects[$pagesIdB], $newPagesId);
+
+        // Create the combined root /Pages node referencing both subtrees.
+        $objects[$newPagesId] = "<< /Type /Pages\n/Kids [{$pagesIdA} 0 R {$pagesIdB} 0 R]\n/Count {$totalCount}\n>>";
+
+        ksort($objects);
+
+        $output = "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n";
+        $offsets = [0 => 0];
+        for ($id = 1; $id <= $newPagesId; $id++) {
+            if (! isset($objects[$id])) {
+                $offsets[$id] = null;
+
+                continue;
+            }
+            $offsets[$id] = strlen($output);
+            $output .= $id." 0 obj\n".$objects[$id]."\nendobj\n";
+        }
+
+        $xrefPos = strlen($output);
+        $output .= "xref\n0 ".($newPagesId + 1)."\n";
+        $output .= "0000000000 65535 f \n";
+        for ($id = 1; $id <= $newPagesId; $id++) {
+            if ($offsets[$id] === null) {
+                $output .= "0000000000 65535 f \n";
+            } else {
+                $output .= sprintf("%010d 00000 n \n", $offsets[$id]);
+            }
+        }
+
+        $infoRef = $docA['info_id'] !== null ? "\n/Info {$docA['info_id']} 0 R" : '';
+        $output .= "trailer\n<<\n/Size ".($newPagesId + 1)."\n/Root {$docA['catalog_id']} 0 R{$infoRef}\n>>\nstartxref\n{$xrefPos}\n%%EOF\n";
+
+        return $output;
+    }
+
+    /** @return array{objects: array<int, string>, max_id: int, catalog_id: int, info_id: ?int, pages_id: int, page_count: int} */
+    private function parsePdfObjects(string $pdf): array
+    {
+        if (! preg_match('/startxref\s+(\d+)\s+%%EOF/s', $pdf, $startMatch)) {
+            throw new \RuntimeException('Unable to locate PDF startxref.');
+        }
+        $xrefPos = (int) $startMatch[1];
+        $xrefSection = substr($pdf, $xrefPos);
+
+        if (! preg_match('/trailer\s*<<(.*?)>>/s', $xrefSection, $trailerMatch)) {
+            throw new \RuntimeException('Unable to locate PDF trailer.');
+        }
+        $trailer = $trailerMatch[1];
+        if (! preg_match('/\/Root\s+(\d+)\s+0\s+R/', $trailer, $rootMatch)) {
+            throw new \RuntimeException('Unable to locate PDF Root object.');
+        }
+        $catalogId = (int) $rootMatch[1];
+        $infoId = preg_match('/\/Info\s+(\d+)\s+0\s+R/', $trailer, $infoMatch) ? (int) $infoMatch[1] : null;
+
+        $xrefLines = preg_split('/\r?\n/', trim(substr($xrefSection, 0, strpos($xrefSection, 'trailer'))));
+        $entries = [];
+        $currentId = 0;
+        foreach ($xrefLines as $line) {
+            $line = trim($line);
+            if ($line === '' || $line === 'xref') {
+                continue;
+            }
+            if (preg_match('/^(\d+)\s+(\d+)$/', $line, $subHeader)) {
+                $currentId = (int) $subHeader[1];
+
+                continue;
+            }
+            if (preg_match('/^(\d{10})\s+(\d{5})\s+([nf])$/', $line, $entry)) {
+                if ($entry[3] === 'n' && $currentId > 0) {
+                    $entries[$currentId] = (int) $entry[1];
+                }
+                $currentId++;
+            }
+        }
+
+        asort($entries);
+        $idsByOffset = array_keys($entries);
+        $objects = [];
+        $maxId = 0;
+        $count = count($idsByOffset);
+
+        for ($i = 0; $i < $count; $i++) {
+            $id = $idsByOffset[$i];
+            $start = $entries[$id];
+            $end = ($i + 1 < $count) ? $entries[$idsByOffset[$i + 1]] : $xrefPos;
+            $slice = substr($pdf, $start, $end - $start);
+            if (preg_match('/^\s*\d+\s+0\s+obj\r?\n?(.*)\r?\n?endobj\s*$/s', $slice, $objMatch)) {
+                $objects[$id] = trim($objMatch[1], "\r\n");
+                $maxId = max($maxId, $id);
+            }
+        }
+
+        if (! isset($objects[$catalogId]) || ! preg_match('/\/Pages\s+(\d+)\s+0\s+R/', $objects[$catalogId], $pagesMatch)) {
+            throw new \RuntimeException('Unable to locate PDF Pages root.');
+        }
+        $pagesId = (int) $pagesMatch[1];
+        $pageCount = preg_match('/\/Count\s+(\d+)/', $objects[$pagesId] ?? '', $countMatch) ? (int) $countMatch[1] : 0;
+
+        return [
+            'objects' => $objects,
+            'max_id' => $maxId,
+            'catalog_id' => $catalogId,
+            'info_id' => $infoId,
+            'pages_id' => $pagesId,
+            'page_count' => $pageCount,
+        ];
+    }
+
+    private function shiftPdfObjectReferences(string $body, int $offset): string
+    {
+        // Only rewrite object references outside binary stream payloads.
+        $streamPos = strpos($body, 'stream');
+        if ($streamPos !== false && preg_match('/^(.*?)(\bstream\r?\n.*\bendstream\s*)$/s', $body, $parts)) {
+            $dict = preg_replace_callback('/\b(\d+)\s+0\s+R\b/', fn ($m) => ((int) $m[1] + $offset).' 0 R', $parts[1]);
+
+            return $dict.$parts[2];
+        }
+
+        return (string) preg_replace_callback('/\b(\d+)\s+0\s+R\b/', fn ($m) => ((int) $m[1] + $offset).' 0 R', $body);
+    }
+
+    private function injectPagesParent(string $pagesBody, int $parentId): string
+    {
+        if (preg_match('/\/Parent\s+\d+\s+0\s+R/', $pagesBody)) {
+            return (string) preg_replace('/\/Parent\s+\d+\s+0\s+R/', '/Parent '.$parentId.' 0 R', $pagesBody, 1);
+        }
+
+        return (string) preg_replace('/\/Type\s+\/Pages\b/', '/Type /Pages /Parent '.$parentId.' 0 R', $pagesBody, 1);
     }
 
     /** The browser print view uses the identical form and logo assets. */
-    public function viewData(PaymentRequest $rfp): array
+    public function viewData(PaymentRequest $rfp, string $orientation = 'portrait'): array
     {
+        $orientation = $orientation === 'landscape' ? 'landscape' : 'portrait';
         $rfp = $rfp->withoutCarriedRegistrationFees();
         $rfp->loadMissing(['requestedBy', 'items.record']);
 
         return [
             'rfp' => $rfp,
+            'orientation' => $orientation,
             'logo' => $this->imageData(config('registration-documents.logo', 'images/gateway-logo.png')),
             'headerWordmark' => $this->imageData(config('registration-documents.header_wordmark', 'images/no-bg-gateway-logo-black.png')),
-            'watermark' => $this->imageData(config('registration-documents.watermark', 'images/no-bg-gateway-logo-black.png'), true),
-            'footerNotice' => config('registration-documents.footer_notice', 'This document has been electronically generated and verified through the Gateway New Vehicle Registration System.'),
+            'watermark' => $this->imageData(config('registration-documents.watermark', 'images/no-bg-gateway-logo-black.png')),
+            'footerNotice' => config('registration-documents.footer_notice', ''),
             'amountWords' => RfpRates::amountInWords((float) $rfp->total_amount),
             'clean' => fn ($value) => self::displayText($value),
         ];
@@ -109,26 +338,11 @@ class RfpPdf
         return trim(preg_replace('/[\t ]+/', ' ', $text));
     }
 
-    private function imageData(string $path, bool $forWatermark = false): string
+    private function imageData(string $path): string
     {
         $fullPath = public_path($path);
         if (! file_exists($fullPath)) {
             return '';
-        }
-
-        // If the transparent source logo is white and requested as watermark, tint its pixels
-        // for white paper while retaining the exact supplied shape and alpha channel.
-        if ($forWatermark && str_contains($path, 'no-bg-gateway-logo.png') && ! str_contains($path, 'black')) {
-            $image = imagecreatefrompng($fullPath);
-            imagealphablending($image, false);
-            imagesavealpha($image, true);
-            imagefilter($image, IMG_FILTER_BRIGHTNESS, -220);
-            ob_start();
-            imagepng($image);
-            $bytes = ob_get_clean();
-            imagedestroy($image);
-
-            return 'data:image/png;base64,'.base64_encode($bytes);
         }
 
         return 'data:image/png;base64,'.base64_encode(file_get_contents($fullPath));

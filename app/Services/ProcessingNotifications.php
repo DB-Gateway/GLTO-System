@@ -34,6 +34,13 @@ class ProcessingNotifications
         'Supervisor',
         User::ROLE_LTO_STAFF,
         User::ROLE_DEALERS,
+        User::ROLE_DEALERS_LEGACY,
+        User::ROLE_GM,
+    ];
+
+    private const BRANCH_NOTIFICATION_ROLES = [
+        User::ROLE_DEALERS,
+        User::ROLE_DEALERS_LEGACY,
         User::ROLE_GM,
     ];
 
@@ -70,12 +77,41 @@ class ProcessingNotifications
             }
 
             $query->whereIn('region', $cncAreas);
+        } else {
+            $allowedAreas = $user->accessibleAreas();
+            if ($allowedAreas === []) {
+                return $query->whereRaw('1 = 0');
+            }
+            if (count($allowedAreas) < count(User::REGIONS)) {
+                $query->whereIn('region', $allowedAreas);
+            }
         }
 
-        return $query->where(function (Builder $inbox) use ($user) {
+        $subjectRows = (clone $query)->get(array_values(self::SUBJECTS));
+        if ($subjectRows->isEmpty()) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        $idsByColumn = [];
+        foreach (self::SUBJECTS as $column) {
+            $ids = $subjectRows->pluck($column)->filter()->unique()->values()->all();
+            if ($ids !== []) {
+                $idsByColumn[$column] = $ids;
+            }
+        }
+
+        if ($idsByColumn === []) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->where(function (Builder $inbox) use ($user, $idsByColumn) {
             foreach (self::SUBJECTS as $class => $column) {
+                if (empty($idsByColumn[$column])) {
+                    continue;
+                }
                 $visible = $this->visibleSubjects($user, $class);
-                $inbox->orWhereIn($column, $visible->select($visible->getModel()->getQualifiedKeyName()));
+                $qualifiedKey = $visible->getModel()->getQualifiedKeyName();
+                $inbox->orWhereIn($column, $visible->whereIn($qualifiedKey, $idsByColumn[$column])->select($qualifiedKey));
             }
         });
     }
@@ -102,22 +138,48 @@ class ProcessingNotifications
 
         $this->candidateUsersQuery($region, $actor)
             ->chunkById(100, function ($users) use ($subject, $kind, $title, $message, $recipient, $region, $column, $event, $time, $pushConfigured) {
-                $rows = [];
-                $pushTargets = [];
-
+                $eligible = [];
+                $candidateIds = [];
                 foreach ($users as $user) {
                     if (! self::active($user)
-                        || ($user->hasRegionalNotificationScope() && $user->assignedArea() !== $region)
-                        || ($user->isCNC() && ! in_array($region, $user->cncAreas(), true))
-                        || ! $recipient($user)
-                        || ! $this->visibleSubjects($user, $subject::class)->whereKey($subject->id)->exists()) {
+                        || ! $user->canAccessArea($region)
+                        || ! $recipient($user)) {
                         continue;
                     }
-
                     $scope = $this->accountScope($user);
                     $id = Uuid::uuid5(Uuid::NAMESPACE_URL, implode(':', [
                         'glps', $column, $subject->id, $user->id, $scope, $region, $kind, $event,
                     ]))->toString();
+                    $eligible[] = [$user, $scope, $id];
+                    $candidateIds[] = $id;
+                }
+
+                if ($eligible === []) {
+                    return;
+                }
+
+                // Skip expensive per-user visibility subqueries for deterministic events already recorded (e.g. daily reminders).
+                $alreadySent = array_flip(
+                    LtoNotification::query()->whereKey($candidateIds)->pluck('id')->all()
+                );
+
+                $rows = [];
+                $pushTargets = [];
+                $scopeVisibilityCache = [];
+
+                foreach ($eligible as [$user, $scope, $id]) {
+                    if (isset($alreadySent[$id])) {
+                        continue;
+                    }
+
+                    $cacheKey = $user->isLTOStaff() ? 'u:'.$user->id : 's:'.$scope;
+                    if (! array_key_exists($cacheKey, $scopeVisibilityCache)) {
+                        $scopeVisibilityCache[$cacheKey] = ($user->isITAdmin() && $user->hasAllAreaAccess())
+                            || $this->visibleSubjects($user, $subject::class)->whereKey($subject->id)->exists();
+                    }
+                    if (! $scopeVisibilityCache[$cacheKey]) {
+                        continue;
+                    }
 
                     $rows[] = [
                         'id' => $id,
@@ -180,8 +242,7 @@ class ProcessingNotifications
 
                 foreach ($users as $user) {
                     if (! self::active($user)
-                        || ($user->hasRegionalNotificationScope() && $user->assignedArea() !== $region)
-                        || ($user->isCNC() && ! in_array($region, $user->cncAreas(), true))
+                        || ! $user->canAccessArea($region)
                         || ! $recipient($user)) {
                         continue;
                     }
@@ -242,7 +303,7 @@ class ProcessingNotifications
                 $reference = $current->request_series_code ?: $current->rfp_number;
                 $this->send($current, 'registration_documents', 'Registration documents uploaded',
                     "The OR and CR for a vehicle on {$reference} are on file.", $area,
-                    fn (User $user) => $user->assignedArea() === $area && $user->can('upload-registration-documents'), $actor->id);
+                    fn (User $user) => $user->canAccessArea($area) && $user->can('upload-registration-documents'), $actor->id);
             } catch (Throwable $exception) {
                 report($exception);
             }
@@ -275,26 +336,17 @@ class ProcessingNotifications
     private function candidateUsersQuery(string $region, ?int $actor): Builder
     {
         $aliases = $this->workflow->areaAliases($region);
-        $cncGroup = User::cncGroupForArea($region);
 
         return User::query()
             ->whereRaw('LOWER(TRIM(status)) = ?', ['active'])
             ->where('must_change_password', false)
             ->when($actor !== null, fn (Builder $query) => $query->whereKeyNot($actor))
-            ->where(function (Builder $scope) use ($aliases, $cncGroup) {
-                $scope->where(function (Builder $global) {
-                    $global->whereNotIn('role', [...self::REGIONAL_NOTIFICATION_ROLES, User::ROLE_CNC]);
-                })->orWhere(function (Builder $regional) use ($aliases) {
-                    $regional->whereIn('role', self::REGIONAL_NOTIFICATION_ROLES)
-                        ->whereIn(DB::raw('UPPER(TRIM(region))'), $aliases);
-                });
-
-                if ($cncGroup !== null) {
-                    $scope->orWhere(function (Builder $cnc) use ($cncGroup) {
-                        $cnc->where('role', User::ROLE_CNC)
-                            ->whereRaw('UPPER(TRIM(region)) = ?', [$cncGroup]);
+            ->where(function (Builder $scope) use ($aliases) {
+                $scope->whereNotIn('role', self::BRANCH_NOTIFICATION_ROLES)
+                    ->orWhere(function (Builder $branchRole) use ($aliases) {
+                        $branchRole->whereIn('role', self::BRANCH_NOTIFICATION_ROLES)
+                            ->whereIn(DB::raw('UPPER(TRIM(region))'), $aliases);
                     });
-                }
             });
     }
 
@@ -361,8 +413,7 @@ class ProcessingNotifications
     {
         $visible = $this->workflow->visibleRecords($user);
         if ($user->isDealers() || $user->isGM()) {
-            $requests = $this->workflow->visibleRequests($user)->select('payment_requests.id');
-            $visible->whereDoesntHave('paymentRequests', fn (Builder $rfps) => $rfps->whereNotIn('payment_requests.id', $requests));
+            $this->workflow->withoutInaccessiblePaymentRequests($visible, $user);
         }
 
         return $visible;
@@ -370,8 +421,10 @@ class ProcessingNotifications
 
     private function accountScope(User $user): string
     {
-        $area = $user->isCNC() ? $user->cncGroup() : $user->assignedArea();
+        $areaKey = $user->usesAreaCheckboxes()
+            ? implode(',', $user->accessibleAreas())
+            : $user->assignedArea();
 
-        return hash('sha256', json_encode([$user->role, $area, $user->brand, $user->branch], JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode([$user->roleLabel(), $areaKey, $user->brand, $user->branch], JSON_THROW_ON_ERROR));
     }
 }

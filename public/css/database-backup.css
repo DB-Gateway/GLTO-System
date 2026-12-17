@@ -1,9 +1,12 @@
 .database-backup {
+    display: grid;
+    gap: 20px;
     max-width: 960px;
     margin: 0 auto;
 }
 
 .database-backup-card {
+    min-width: 0;
     padding: 28px;
 }
 
@@ -181,6 +184,65 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 12px 16px;
+}
+
+.database-backup-recovery-pending {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 16px;
+    margin: 22px 0;
+    padding: 14px 16px;
+    background: #f8fafc;
+    border: 1px solid var(--line, #e2e8f0);
+    border-radius: 8px;
+    font-size: 13px;
+}
+
+.database-backup-snapshot-list {
+    overflow-x: auto;
+    border: 1px solid var(--line, #e2e8f0);
+    border-radius: 8px;
+}
+
+.database-backup-snapshot-list table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.database-backup-snapshot-list th,
+.database-backup-snapshot-list td {
+    padding: 12px 14px;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.database-backup-snapshot-list thead {
+    color: var(--muted, #64748b);
+    background: #f8fafc;
+}
+
+.database-backup-snapshot-list tbody tr {
+    border-top: 1px solid var(--line, #e2e8f0);
+}
+
+.database-backup-missing-files {
+    display: block;
+    margin-top: 4px;
+    color: #9a3412;
+    font-size: 12px;
+}
+
+.database-backup-snapshot-pages {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 14px;
+    color: var(--muted, #64748b);
+    font-size: 13px;
 }
 
 .database-backup [hidden] {

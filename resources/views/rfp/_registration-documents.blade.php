@@ -1,6 +1,11 @@
 @if($rfp->request_type === 'LTO Registration Fees')
 @php
     $registrationUser = auth()->user();
+    $selectedImportedAsRegistered = $selectedImportedAsRegistered ?? false;
+    $displayText = $displayText ?? fn ($value) => trim(preg_replace('/\s+/', ' ', preg_replace('/\bLTMS\b/i', '', (string) ($value ?? ''))));
+    $displayRfpPlate = $displayRfpPlate ?? fn ($item) => $item->displayPlate(null);
+    $hideRegistrationIdentityToggles = (bool) ($hideRegistrationIdentityToggles ?? false);
+    $forceMinimizedIdentity = (bool) ($forceMinimizedIdentity ?? false);
     $isCncRegistrationViewer = $registrationUser->isCNC();
     $canViewRegistrationFees = $registrationUser->canViewRfpFees();
     $registrationActiveUser = strtolower(trim((string) $registrationUser->status)) === 'active';
@@ -13,9 +18,19 @@
     $mayUpdateOriginalCr = $canManageRegistrationVehicles && !in_array($rfp->status, ['Cancelled', 'Rejected'], true) && !$rfp->isAwaitingTransfer();
     $mayReviewRegistration = false;
     $mayDownloadRegistration = $registrationActiveUser && ($registrationUser->canProcessLTO() || $registrationUser->isDealerPortalViewer() || $registrationUser->isDealerGM() || $registrationUser->isCNC() || $registrationUser->isLTOAdmin() || $registrationUser->isGM() || (int) $rfp->requested_by === (int) $registrationUser->id);
+    $isGroupView = $isGroupView ?? false;
+    $groupRecordIds = $groupRecordIds ?? [];
+    $embeddedSingleRecordId = ($embedded ?? false) && !$isGroupView && isset($record) && $record !== null ? (int) $record->id : null;
     $registrationItems = $selectedImportedAsRegistered
         ? $rfp->items->filter(fn ($vehicle) => (int) $vehicle->lto_record_id === $selectedRecordId && $vehicle->record?->wasImportedClosed())->values()
-        : $rfp->items;
+        : ($embeddedSingleRecordId !== null
+            ? $rfp->items->filter(fn ($vehicle) => (int) $vehicle->lto_record_id === $embeddedSingleRecordId)->values()
+            : (($embedded ?? false) && $isGroupView && !empty($groupRecordIds)
+                ? $rfp->items->filter(fn ($vehicle) => in_array((int) $vehicle->lto_record_id, $groupRecordIds, true))->values()
+                : $rfp->items));
+    if (($embeddedSingleRecordId !== null || (($embedded ?? false) && $isGroupView && !empty($groupRecordIds))) && $registrationItems->isEmpty()) {
+        $registrationItems = $rfp->items;
+    }
     $registrationVehicleTotal = $selectedImportedAsRegistered ? $registrationItems->count() : ($totalVehicleCount ?? $registrationItems->count());
     $registrationCompleteTotal = $isCncRegistrationViewer
         ? $registrationItems->filter(fn ($vehicle) => $selectedImportedAsRegistered
@@ -37,28 +52,48 @@
             : $registrationItems->filter(fn($vehicle) => $vehicle->registrationDocumentsVerified())->count());
     $registrationHasModalErrors = $mayUploadRegistration && $errors->any()
         && $rfp->items->contains(fn ($vehicle) => (string) $vehicle->id === (string) old('registration_item_id'));
-    $defaultMinimizedIdentities = (bool) ($embedded ?? false);
+    $defaultMinimizedIdentities = $forceMinimizedIdentity || ((bool) ($embedded ?? false) && !$isGroupView);
+    $mayViewCancelledHistory = \App\Http\Controllers\CancelledRegistrationUploadController::canView($registrationUser);
+    $mayClearCancelledHistory = $registrationUser->can('administer-processing-records');
+    $cancelledUploadRecords = $mayViewCancelledHistory
+        ? \App\Http\Controllers\CancelledRegistrationUploadController::recordsForItems(
+            $registrationUser,
+            $registrationItems->pluck('id')->all(),
+            \App\Models\CancelledRegistrationUploadRecord::SUBJECT_RFP_ITEM,
+            (int) $rfp->id
+        )
+        : collect();
+    $cancelledItemsLookup = $cancelledUploadRecords->pluck('itemId')->map(fn ($id) => (string) $id)->flip();
+    $hasAnyCancelledHistory = $cancelledUploadRecords->isNotEmpty();
+    $registrationSectionIndex = (int) ($registrationSectionIndex ?? 0);
+    $showRegistrationSeriesHeading = (bool) ($showRegistrationSeriesHeading ?? false);
+    $registrationSectionDomId = $registrationSectionIndex === 0 ? 'registration-documents' : 'registration-documents-'.$rfp->id;
+    $registrationHeadingDomId = $registrationSectionIndex === 0 ? 'registration-documents-heading' : 'registration-documents-heading-'.$rfp->id;
+    $registrationToggleAllBtnId = $registrationSectionIndex === 0 ? 'rfp-toggle-all-identities-btn' : 'rfp-toggle-all-identities-btn-'.$rfp->id;
 @endphp
 @if($registrationHasModalErrors)
     @section('registrationUploadErrorsHandled', '1')
 @endif
 <div @class(['rfp-registration-grid-container', 'no-print', 'rfp-registration-grid-container--embedded' => $embedded])>
-    @if($embedded && $rfp->items->isNotEmpty())
-        @include('rfp._registration-vehicle-navigator')
-    @endif
     <div class="rfp-registration-main-column">
-        <section class="rfp-section rfp-registration" id="registration-documents" aria-labelledby="registration-documents-heading"
+        <section class="rfp-section rfp-registration" id="{{ $registrationSectionDomId }}" aria-labelledby="{{ $registrationHeadingDomId }}"
                  data-activity-url="{{ route('rfp.activity', $rfp) }}"
                  data-activity-acquire-url="{{ route('rfp.activity.acquire', $rfp) }}"
                  data-activity-release-url="{{ route('rfp.activity.release', $rfp) }}">
     <div class="rfp-section-body rfp-registration-heading">
         <div>
-            <h2 class="rfp-section-title" id="registration-documents-heading">Vehicle registration documents</h2>
+            <h2 class="rfp-section-title" id="{{ $registrationHeadingDomId }}">Vehicle registration documents{{ $showRegistrationSeriesHeading && ($rfp->request_series_code ?: $rfp->rfp_number) ? ' · '.($rfp->request_series_code ?: $rfp->rfp_number) : '' }}</h2>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <span class="rfp-registration-summary">{{ $registrationProgressTotal }} / {{ $registrationVehicleTotal }} vehicles progressed</span>
+            @if($mayClearCancelledHistory)
+                <button type="button" class="btn btn-secondary rfp-history-clear-btn" data-registration-cancelled-history-clear data-clear-label="{{ $rfp->request_series_code ?: $rfp->rfp_number }}" @if(!$hasAnyCancelledHistory) hidden @endif style="display:{{ $hasAnyCancelledHistory ? 'inline-flex' : 'none' }};align-items:center;gap:6px;cursor:pointer;">
+                    <span>Clear cancelled upload history</span>
+                </button>
+            @endif
+            @unless($hideRegistrationIdentityToggles)
             <button type="button"
-                    id="rfp-toggle-all-identities-btn"
+                    id="{{ $registrationToggleAllBtnId }}"
+                    data-rfp-toggle-all-identities
                     class="rfp-minimize-all-btn"
                     aria-expanded="{{ $defaultMinimizedIdentities ? 'false' : 'true' }}"
                     aria-label="{{ $defaultMinimizedIdentities ? 'Expand all vehicle information' : 'Minimize all vehicle information' }}"
@@ -70,17 +105,8 @@
                     <path d="M15 3h6v6m-6-6l7 7M9 21H3v-6m0 6l7-7"/>
                 </svg>
             </button>
+            @endunless
         </div>
-    </div>
-    <div class="rfp-registration-progress">
-        <progress value="{{ $registrationProgressTotal }}" max="{{ max(1, $registrationVehicleTotal) }}" aria-label="Vehicles complete or with a signed partial transmittal">{{ $registrationProgressTotal }} / {{ $registrationVehicleTotal }}</progress>
-        <span>
-            {{ $registrationCompleteTotal }} complete
-            @if($signedPartialTransmittalTotal)
-                &middot; {{ $signedPartialTransmittalTotal }} signed partial {{ Str::plural('transmittal', $signedPartialTransmittalTotal) }}
-            @endif
-            &middot; {{ $registrationVerifiedTotal }} / {{ $registrationVehicleTotal }} verified
-        </span>
     </div>
     <p class="rfp-hint" style="margin:0;padding:0 18px 16px;" id="registration-verification-help"></p>
     @if($errors->has('registration') && !View::hasSection('registrationUploadErrorsHandled'))
@@ -90,21 +116,22 @@
         </div>
     @endif
 
-    @if($mayUploadRegistration)
+    @if($mayUploadRegistration && $registrationSectionIndex === 0)
         <div id="rfp-concurrency-alert" class="rfp-concurrency-alert" role="alert" style="display:none;background:#fffbeb;border:1px solid #fde68a;border-left:4px solid #f59e0b;padding:12px 16px;border-radius:6px;margin:12px 0 16px;color:#92400e;font-size:13px;line-height:1.5;">
             <strong>Request in progress:</strong> <span id="rfp-concurrency-message"></span>
         </div>
 
-        <div id="rfp-pending-uploads-bar" class="rfp-pending-bar">
-            <div style="display:flex; align-items:center; gap:12px;">
-                <span style="display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; border-radius:50%; background:#16a34a; color:#fff; font-size:13px; font-weight:bold;">✓</span>
-                <div>
-                    <strong style="font-size:13px; color:#166534;" id="rfp-pending-uploads-title">Documents selected for upload (<span class="rfp-pending-count">0</span>)</strong>
+        <div id="rfp-pending-uploads-bar" class="rfp-pending-bar gls-save-all-floating no-print" role="region" aria-label="Selected registration documents">
+            <div class="gls-save-all-floating-header">
+                <div class="gls-save-all-floating-summary">
+                    <span class="gls-save-all-floating-badge" aria-hidden="true">✓</span>
+                    <strong class="gls-save-all-floating-title" id="rfp-pending-uploads-title">Documents selected for upload (<span class="rfp-pending-count">0</span>)</strong>
                 </div>
+                <button type="button" class="gls-save-all-floating-minimize" data-floating-save-all-minimize aria-expanded="true" aria-label="Minimize Save all panel" title="Minimize Save all panel">−</button>
             </div>
-            <div style="display:flex; align-items:center; gap:8px;">
+            <div class="gls-save-all-floating-actions">
                 <button type="button" id="rfp-banner-upload-all-btn" class="btn btn-primary btn-sm" style="font-weight:700;" disabled>
-                    Save Request (<span class="rfp-pending-count">0</span>)
+                    Save all (<span class="rfp-pending-count">0</span>)
                 </button>
                 <button type="button" id="rfp-clear-all-drafts-btn" class="btn btn-secondary btn-sm" style="background:#fff; color:#dc2626; border-color:#fca5a5;">
                     Clear all staged
@@ -133,91 +160,6 @@
     @endif
 
     <div class="rfp-registration-vehicles" data-rfp-id="{{ $rfp->id }}">
-        @if(!$isCncRegistrationViewer && $rfp->request_type === 'LTO Registration Fees' && $rfp->shortPaymentRfps->isNotEmpty())
-            @php
-                $hasUnpaidSp = $rfp->hasUnpaidShortPayments();
-                $isAccomplished = $rfp->status === 'Finished' && !$hasUnpaidSp;
-            @endphp
-            <div class="rfp-short-payment-status-banner" style="background:{{ $isAccomplished ? '#f0fdf4' : '#fffbeb' }};border:1px solid {{ $isAccomplished ? '#bbf7d0' : '#fde68a' }};border-left:4px solid {{ $isAccomplished ? '#16a34a' : '#f59e0b' }};padding:14px 18px;border-radius:8px;margin-bottom:16px;">
-                <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px;">
-                    <div>
-                        <strong style="color:{{ $isAccomplished ? '#166534' : '#92400e' }};font-size:13.5px;display:flex;align-items:center;gap:6px;">
-                            <span>{{ $isAccomplished ? '✓' : '⚠️' }}</span>
-                            @if($hasUnpaidSp)
-                                Short payment RFPs awaiting accomplishment ({{ $rfp->shortPaymentRfps->count() }})
-                            @else
-                                Short Payment Request(s) ({{ $rfp->shortPaymentRfps->count() }})
-                            @endif
-                        </strong>
-                        <div style="display:flex;flex-direction:column;gap:6px;">
-                            @foreach($rfp->shortPaymentRfps as $sp)
-                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;background:rgba(255,255,255,0.75);padding:6px 10px;border-radius:6px;border:1px solid rgba(0,0,0,0.06);">
-                                    <a href="{{ route('rfp.show', $sp) }}" style="font-weight:700;color:#1e293b;text-decoration:underline;">{{ $sp->request_series_code }}</a>
-                                    <span style="color:#64748b;">({{ $sp->rfp_number }})</span>
-                                    @if($canViewRegistrationFees)
-                                        <span style="font-weight:700;">₱{{ number_format((float) $sp->total_amount, 2) }}</span>
-                                    @endif
-                                    <span class="badge rfp-status-{{ strtolower(str_replace(' ', '-', $sp->displayStatus())) }}">{{ \App\Support\WorkflowStatusLabel::for($sp->displayStatus()) }}</span>
-                                    @if((auth()->user()->isLTOStaff() || auth()->user()->isLTOSupervisor() || auth()->user()->isITAdmin()) && !in_array($sp->status, ['Paid', 'Closed', 'Completed', 'Registered', 'Finished', 'Cancelled', 'Rejected'], true))
-                                        <form method="POST" action="{{ route('rfp.paid', $sp) }}" style="margin:0;display:inline;" data-confirm="Mark this short payment request as Accomplished?" data-confirm-title="Accomplish short payment" data-confirm-accept="Mark as accomplished" data-confirm-tone="success">
-                                            @csrf
-                                            <button type="submit" class="btn btn-success btn-sm" style="padding:2px 8px;font-size:11px;">Mark Short Payment Accomplished</button>
-                                        </form>
-                                    @endif
-                                </div>
-                            @endforeach
-                        </div>
-                    </div>
-                    @if(auth()->user()->can('finish-lto-requests') && $rfp->status !== 'Finished')
-                        @if(!in_array($rfp->status, ['To be verified', 'Closed', 'Completed', 'Registered', 'Processing'], true) || !$rfp->registrationDocumentsComplete())
-                            <div style="display:flex;align-items:center;gap:8px;">
-                                <a href="#registration-documents" class="btn btn-secondary btn-sm">Proceed with Request &darr;</a>
-                            </div>
-                        @endif
-                    @endif
-                </div>
-            </div>
-        @endif
-        @if(!$isCncRegistrationViewer && $rfp->request_type === 'LTO Registration Fees' && $rfp->shortPaymentRfps->isNotEmpty())
-            @php
-                $shortPaymentTablePrefs = is_array(auth()->user()->table_preferences['linked-short-payment-particulars'] ?? null)
-                    ? auth()->user()->table_preferences['linked-short-payment-particulars']
-                    : [];
-                $savedShortPaymentTableWidth = is_numeric($shortPaymentTablePrefs['table_width'] ?? null) ? max(360, min(3000, (int) $shortPaymentTablePrefs['table_width'])) : null;
-                $savedShortPaymentTableHeight = is_numeric($shortPaymentTablePrefs['table_height'] ?? null) ? max(180, min(2000, (int) $shortPaymentTablePrefs['table_height'])) : null;
-            @endphp
-            <div class="table-card {{ $savedShortPaymentTableWidth !== null ? 'unified-table-resizable-card is-table-width-resized' : '' }}" style="margin:0 0 18px;@if($savedShortPaymentTableWidth !== null) --lto-table-width: {{ $savedShortPaymentTableWidth }}px;@endif">
-            <div class="table-responsive {{ $savedShortPaymentTableHeight !== null ? 'is-table-height-resized' : '' }}" @if($savedShortPaymentTableHeight !== null) style="--lto-table-height: {{ $savedShortPaymentTableHeight }}px;" @endif>
-                <table class="gls-table lto-style-table" data-table-key="linked-short-payment-particulars" data-table-label="Linked short payments" aria-label="Linked short payment particulars" data-table-fill-width="true" data-resizable-columns data-resizable-table>
-                    <thead><tr><th>Request</th><th>CS Number</th><th>Customer</th><th>Short Type</th><th>Particulars</th><th>Plate Number</th>@if($canViewRegistrationFees)<th style="text-align:right;">Amount</th>@endif</tr></thead>
-                    <tbody>
-                    @foreach($rfp->shortPaymentRfps as $shortPaymentRfp)
-                        @foreach($shortPaymentRfp->items as $shortPaymentItem)
-                            @php
-                                $shortPaymentUnit = !empty($shortPaymentItem->unit_snapshot) ? (object) $shortPaymentItem->unit_snapshot : $shortPaymentItem->record;
-                                $shortPaymentText = $shortPaymentItem->short_type === 'Fees & Penalties' && filled($shortPaymentItem->item_description)
-                                    && trim((string) $shortPaymentItem->item_description) !== 'Fees & Penalties'
-                                    ? $shortPaymentItem->item_description
-                                    : '—';
-                            @endphp
-                            <tr data-table-row-key="{{ $shortPaymentItem->id }}">
-                                <td><a href="{{ route('rfp.show', $shortPaymentRfp) }}">{{ $shortPaymentRfp->request_series_code }}</a></td>
-                                <td>{{ $shortPaymentUnit->cs_no ?? '—' }}</td>
-                                <td>{{ $shortPaymentUnit->customer ?? '—' }}</td>
-                                <td>{{ $shortPaymentItem->short_type }}</td>
-                                <td>{{ $canViewRegistrationFees ? $shortPaymentText : '—' }}</td>
-                                <td>{{ $shortPaymentItem->plate_number ?: '—' }}</td>
-                                @if($canViewRegistrationFees)
-                                    <td style="text-align:right;white-space:nowrap;">{{ number_format((float) $shortPaymentItem->amount, 2) }}</td>
-                                @endif
-                            </tr>
-                        @endforeach
-                    @endforeach
-                    </tbody>
-                </table>
-            </div>
-            </div>
-        @endif
         @forelse($registrationItems as $item)
             @php
                 $registrationUnit = $item->record ?: (!empty($item->unit_snapshot) ? (object) $item->unit_snapshot : null);
@@ -238,10 +180,16 @@
                     $item->record->originalCrTransmittal,
                 ])->contains(fn ($transmittal) => $transmittal?->isTransmitted());
                 $showOriginalCr = ($item->record || $item->lto_record_id === null) && ($canManageRegistrationVehicles || $hasOriginalCr);
+                $isDealerRegistrationViewer = $registrationUser->isDealerPortalViewer();
+                $showPhysicalPlatePanel = $showRegistrationForm || ($isDealerRegistrationViewer && !$isCncRegistrationViewer && ($item->record || $item->lto_record_id === null));
                 $outstandingBalance = $registrationUnit->outstanding_balance ?? null;
                 $vehicleFormHasErrors = (string) old('registration_item_id') === (string) $item->id;
                 $acceptedFields = $acceptedMismatchFieldsByItem[$item->id] ?? [];
                 $acceptedDetails = $acceptedMismatchDetailsByItem[$item->id] ?? [];
+                $acceptedMismatchIgnoreUrl = $item->record && auth()->user()?->can('edit-vehicle-records')
+                    ? route('lto.accepted-mismatch.ignore', $item->record)
+                    : null;
+                $itemHasCancelledHistory = $cancelledItemsLookup->has((string) $item->id);
             @endphp
             <article class="rfp-registration-vehicle{{ $defaultMinimizedIdentities ? ' is-minimized' : '' }}" id="vehicle-registration-{{ $item->id }}" data-item-id="{{ $item->id }}" aria-labelledby="vehicle-registration-heading-{{ $item->id }}">
                 <div class="rfp-registration-vehicle-heading">
@@ -251,6 +199,7 @@
                             <p>{{ $canViewRegistrationFees ? ($displayText($item->item_description) ?: 'Imported vehicle item') : 'Imported vehicle item' }}</p>
                         @endif
                     </div>
+                    @unless($hideRegistrationIdentityToggles)
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <button type="button"
                                 class="rfp-vehicle-toggle-btn"
@@ -266,6 +215,7 @@
                             </svg>
                         </button>
                     </div>
+                    @endunless
                 </div>
                 @php
                     $registrationBrand = $registrationUnit->brand ?? $item->record?->brand ?? $rfp->brand;
@@ -276,13 +226,13 @@
                 @endphp
                 <dl class="rfp-registration-identity">
                     <div class="vehicle-detail-card"><dt>Brand</dt><dd>{{ $registrationBrand ?: 'Not provided' }}</dd></div>
-                    <div class="vehicle-detail-card"><dt>Customer</dt><dd><strong>{{ $registrationUnit->customer ?? 'Not provided' }}</strong><x-accepted-document-mismatch field="customer" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['customer'] ?? []" /></dd></div>
-                    <div class="vehicle-detail-card"><dt>Vehicle / Branch</dt><dd><span data-registration-field="model">{{ $registrationUnit->model ?? 'Not provided' }}</span><span data-registration-field="color" @if(empty($registrationColor) && !in_array('color', $acceptedFields, true)) hidden @endif>{{ $registrationColor ?: (in_array('color', $acceptedFields, true) ? 'Not provided' : '') }}<x-accepted-document-mismatch field="color" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['color'] ?? []" /></span> @if(!empty($registrationUnit->branch))<span>{{ $registrationUnit->branch }}</span>@endif</dd></div>
-                    <div class="vehicle-detail-card"><dt>Engine number</dt><dd class="rfp-registration-number">{{ $registrationUnit->engine_no ?? 'Not provided' }}<x-accepted-document-mismatch field="engine_no" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['engine_no'] ?? []" /></dd></div>
-                    <div class="vehicle-detail-card"><dt>Chassis number</dt><dd class="rfp-registration-number">{{ $registrationUnit->chassis_no ?? 'Not provided' }}<x-accepted-document-mismatch field="chassis_no" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['chassis_no'] ?? []" /></dd></div>
-                    <div class="vehicle-detail-card"><dt>MV / File number</dt><dd class="rfp-registration-number" data-registration-field="mv_file_no">{{ $registrationUnit->mv_file_no ?? $item->record?->mv_file_no ?: 'Not provided' }}<x-accepted-document-mismatch field="mv_file_no" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['mv_file_no'] ?? []" /></dd></div>
-                    <div class="vehicle-detail-card"><dt>Plate number</dt><dd class="rfp-registration-number" data-registration-field="plate_assignment">{{ $registrationUnit->plate_assignment ?? $item->record?->plate_assignment ?: 'Not provided' }}<x-accepted-document-mismatch field="plate_assignment" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['plate_assignment'] ?? []" /></dd></div>
-                    <div class="vehicle-detail-card"><dt>Address</dt><dd data-registration-field="address">{{ $registrationUnit->address ?? $item->record?->address ?: 'Not provided' }}<x-accepted-document-mismatch field="address" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['address'] ?? []" /></dd></div>
+                    <div class="vehicle-detail-card"><dt>Customer</dt><dd><strong>{{ $registrationUnit->customer ?? 'Not provided' }}</strong><x-accepted-document-mismatch field="customer" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['customer'] ?? []" :ignore-url="$acceptedMismatchIgnoreUrl" /></dd></div>
+                    <div class="vehicle-detail-card"><dt>Vehicle / Branch</dt><dd><span data-registration-field="model">{{ $registrationUnit->model ?? 'Not provided' }}</span><span data-registration-field="color" @if(empty($registrationColor) && !in_array('color', $acceptedFields, true)) hidden @endif>{{ $registrationColor ?: (in_array('color', $acceptedFields, true) ? 'Not provided' : '') }}<x-accepted-document-mismatch field="color" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['color'] ?? []" :ignore-url="$acceptedMismatchIgnoreUrl" /></span> @if(!empty($registrationUnit->branch))<span>{{ $registrationUnit->branch }}</span>@endif</dd></div>
+                    <div class="vehicle-detail-card"><dt>Engine number</dt><dd class="rfp-registration-number">{{ $registrationUnit->engine_no ?? 'Not provided' }}<x-accepted-document-mismatch field="engine_no" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['engine_no'] ?? []" :ignore-url="$acceptedMismatchIgnoreUrl" /></dd></div>
+                    <div class="vehicle-detail-card"><dt>Chassis number</dt><dd class="rfp-registration-number">{{ $registrationUnit->chassis_no ?? 'Not provided' }}<x-accepted-document-mismatch field="chassis_no" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['chassis_no'] ?? []" :ignore-url="$acceptedMismatchIgnoreUrl" /></dd></div>
+                    <div class="vehicle-detail-card"><dt>MV / File number</dt><dd class="rfp-registration-number" data-registration-field="mv_file_no">{{ $registrationUnit->mv_file_no ?? $item->record?->mv_file_no ?: 'Not provided' }}<x-accepted-document-mismatch field="mv_file_no" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['mv_file_no'] ?? []" :ignore-url="$acceptedMismatchIgnoreUrl" /></dd></div>
+                    <div class="vehicle-detail-card"><dt>Plate number</dt><dd class="rfp-registration-number" data-registration-field="plate_assignment">{{ $registrationUnit->plate_assignment ?? $item->record?->plate_assignment ?: 'Not provided' }}<x-accepted-document-mismatch field="plate_assignment" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['plate_assignment'] ?? []" :ignore-url="$acceptedMismatchIgnoreUrl" /></dd></div>
+                    <div class="vehicle-detail-card"><dt>Address</dt><dd data-registration-field="address">{{ $registrationUnit->address ?? $item->record?->address ?: 'Not provided' }}<x-accepted-document-mismatch field="address" :accepted-fields="$acceptedFields" :mismatch-details="$acceptedDetails['address'] ?? []" :ignore-url="$acceptedMismatchIgnoreUrl" /></dd></div>
                     <div class="vehicle-detail-card"><dt>Financing Company</dt><dd>{{ ($registrationUnit->financing_company ?? '') ?: 'Not provided' }}</dd></div>
                     <div class="vehicle-detail-card"><dt>Outstanding Balance</dt><dd>@if(is_numeric($outstandingBalance))&#8369;{{ number_format((float) $outstandingBalance, 2) }}@else Not provided @endif</dd></div>
                     <div class="vehicle-detail-card">
@@ -380,9 +330,10 @@
                                             <button type="submit" form="undo-registration-document-{{ $registrationDocument->id }}" class="btn btn-secondary btn-sm" data-undo-registration-document="{{ $documentType }}" aria-label="Undo upload of {{ $documentLabel }} for vehicle {{ $loop->parent->iteration }}" style="flex-shrink:0;" @if($vehicleHasDocumentPair) hidden disabled @endif>Undo</button>
                                         @endif
                                     </div>
-                                    <p class="rfp-hint">Uploaded by {{ $registrationDocument->uploadedBy?->name ?: 'LTO team' }}{{ $registrationUploadedAt ? ' on '.$registrationUploadedAt->copy()->timezone('Asia/Manila')->format('M d, Y, g:i A').' PHT' : '' }}</p>
+                                    @if($registrationUploadedAt)
+                                        <p class="rfp-hint">{{ $registrationUploadedAt->copy()->timezone('Asia/Manila')->format('M d, Y, g:i A') }}</p>
+                                    @endif
                                 @else
-                                    <p class="rfp-hint">No document uploaded for this vehicle.</p>
                                     <div class="rfp-registration-saved-file" data-registration-saved-file hidden>
                                         <span class="attachment-file-label">
                                             <svg class="rfp-registration-saved-file-icon" data-registration-saved-file-icon width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"></svg>
@@ -397,8 +348,7 @@
                                 @if($mayUploadRegistration && !$isImportedRegistration)
                                     <div data-registration-file-picker data-loading-exempt @if($registrationInputLocked) hidden @endif>
                                         <label class="rfp-field-label" for="registration-{{ $item->id }}-{{ $documentType }}">Choose {{ strtolower($documentLabel) }} for vehicle {{ $loop->parent->iteration }}</label>
-                                        <p class="rfp-registration-drop-hint" id="registration-file-help-{{ $item->id }}-{{ $documentType }}">Drop one PDF, JPG, JPEG or PNG file here, or choose a file (max 10 MB).</p>
-                                        <p class="rfp-hint">Filename example: <strong>{{ mb_strtoupper(trim((string) ($registrationUnit->customer ?? 'CUSTOMER NAME'))) }} {{ $documentType === 'official_receipt' ? 'OR' : 'CR' }}.pdf</strong>. The {{ $documentType === 'official_receipt' ? 'OR' : 'CR' }} suffix is optional; use the matching extension for images.</p>
+                                        <p class="rfp-registration-drop-hint" id="registration-file-help-{{ $item->id }}-{{ $documentType }}">PDF, JPG or PNG · max 10 MB</p>
                                         <input type="file" id="registration-{{ $item->id }}-{{ $documentType }}" name="{{ $documentType }}" class="form-control rfp-registration-file-input" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" data-rfp-id="{{ $rfp->id }}" data-item-id="{{ $item->id }}" data-doc-type="{{ $documentType }}" data-vehicle-label="Vehicle {{ $loop->parent->iteration }}" data-server-locked="{{ $registrationInputLocked ? 'true' : 'false' }}" aria-describedby="registration-file-help-{{ $item->id }}-{{ $documentType }} registration-verification-help" @disabled($registrationInputLocked) @if($vehicleFormHasErrors && $errors->has($documentType)) aria-invalid="true" @endif>
                                     </div>
                                     <p class="rfp-hint" data-registration-drop-status role="status" hidden></p>
@@ -409,15 +359,16 @@
                             </div>
                         @endforeach
                     </div>
-                @if($showRegistrationForm || $showOriginalCr)
+                @if($showPhysicalPlatePanel || $showOriginalCr)
                 <div class="rfp-registration-confirmations">
-                @if($showRegistrationForm)
+                @if($showPhysicalPlatePanel)
                     @php
                         $hasPlateAvailable = $item->hasPhysicalPlateAvailable();
-                        $plateConfirmationLocked = $registrationLocked && !$hasPlateAvailable && !$hasFiledTransmittal;
+                        $plateConfirmationLocked = false;
                         $regRecord = $item->record;
                     @endphp
                     <div class="rfp-physical-plate-container" data-physical-plate-container data-loading-exempt>
+                        @if($showRegistrationForm)
                         <div class="rfp-physical-plate-question-row" data-physical-plate-question
                              data-registration-documents-complete="{{ $vehicleHasDocumentPair ? 'true' : 'false' }}"
                              data-transmittal-filed="{{ $hasFiledTransmittal ? 'true' : 'false' }}"
@@ -433,9 +384,19 @@
                                 <button type="button" class="btn btn-primary btn-sm {{ $hasPlateAvailable ? 'is-confirmed-yes' : '' }}" data-confirm-physical-plate data-confirmed="{{ $hasPlateAvailable ? 'true' : 'false' }}" aria-haspopup="dialog"
                                     title="{{ $hasPlateAvailable ? 'Physical plate availability is already saved' : ($plateConfirmationLocked ? 'Choose Undo Request to change physical plate confirmation' : 'Confirm physical plate availability') }}"
                                     @disabled($plateConfirmationLocked || $hasPlateAvailable)>{{ $hasPlateAvailable ? 'Yes' : 'Confirm' }}</button>
-                                <button type="button" class="btn btn-secondary btn-sm" data-undo-physical-plate @if(!$hasPlateAvailable || $registrationLocked) hidden @endif @disabled($registrationLocked)>Undo</button>
+                                <button type="button" class="btn btn-secondary btn-sm" data-undo-physical-plate @if(!$hasPlateAvailable) hidden @endif>Undo</button>
                             </div>
                         </div>
+                        @else
+                        <div class="rfp-physical-plate-question-row" role="group" aria-labelledby="registration-physical-plate-label-{{ $item->id }}">
+                            <div class="rfp-physical-plate-info">
+                                <span class="rfp-field-label" id="registration-physical-plate-label-{{ $item->id }}">Physical Plate Available?</span>
+                            </div>
+                            <div class="physical-plate-actions">
+                                <button type="button" class="btn btn-primary btn-sm {{ $hasPlateAvailable ? 'is-confirmed-yes' : '' }}" disabled>{{ $hasPlateAvailable ? 'Yes' : 'Pending' }}</button>
+                            </div>
+                        </div>
+                        @endif
                     </div>
                 @endif
                 @if($showOriginalCr)
@@ -452,7 +413,7 @@
                                 'originalCrAvailable' => $hasOriginalCr,
                                 'originalCrRequestUrl' => $mayUpdateOriginalCr
                                     ? route('rfp.registration.original-cr', [$rfp, $item]) : '',
-                                'originalCrRequestLocked' => $registrationLocked && !$isImportedRegistration,
+                                'originalCrRequestLocked' => false,
                                 'originalCrTransmittalFiled' => $hasFiledTransmittal,
                             ])
                         </div>
@@ -462,45 +423,67 @@
                 @endif
                 @if($showRegistrationForm)
                     <div class="rfp-registration-check">
-                        <p class="rfp-hint" data-registration-check-status role="status" aria-live="polite">Choose an OR or CR to check. Both documents are required to save the request.</p>
+                        <p class="rfp-hint" data-registration-check-status role="status" aria-live="polite" hidden></p>
                         <div class="gls-document-loading-track" data-registration-check-progress role="progressbar" aria-label="Checking registration documents" hidden>
                             <span class="gls-document-loading-fill" aria-hidden="true"></span>
                         </div>
                     </div>
                     <div class="rfp-registration-upload-actions">
                         <p class="rfp-hint" data-registration-validation-summary role="status" hidden></p>
-                        <button type="button" class="btn btn-secondary" data-registration-cancelled-history data-item-id="{{ $item->id }}" hidden style="display:none;align-items:center;gap:6px;cursor:pointer;">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                            <span>View cancelled upload history</span>
-                        </button>
-                        <button type="button" class="btn btn-secondary" data-registration-validation-details hidden>Review upload errors</button>
-                        <button type="button" class="btn btn-secondary" data-registration-check-retry hidden>Retry document check</button>
                         <button type="submit" class="btn btn-primary" data-vehicle-upload-submit aria-live="polite" aria-busy="false" disabled>Save Request</button>
                         @if($mayUndoRegistration)
                             <button type="button" class="btn btn-secondary" data-undo-registration-request @if(!$vehicleHasDocumentPair) hidden @endif>Undo Request</button>
-                            <p class="rfp-hint" data-registration-edit-help @if(!$vehicleHasDocumentPair) hidden @endif>Choose Undo Request to make changes.</p>
                         @endif
+                        <button type="button" class="btn btn-secondary" data-registration-validation-details hidden>Review upload errors</button>
+                        <button type="button" class="btn btn-secondary" data-registration-check-retry hidden>Retry document check</button>
+                        <button type="button" class="btn btn-secondary" data-registration-cancelled-history data-item-id="{{ $item->id }}" @if(!$itemHasCancelledHistory) hidden @endif style="display:{{ $itemHasCancelledHistory ? 'inline-flex' : 'none' }};align-items:center;gap:6px;cursor:pointer;">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                            <span>View cancelled upload history</span>
+                        </button>
                     </div>
                 </form>
                 @endif
-                @if($isCncRegistrationViewer && $item->record && $item->record->has_original_cr)
+                @if($isCncRegistrationViewer && !($hideCncInlinePanels ?? false) && $item->record && $item->record->has_original_cr)
+                    @php
+                        $cncBankReceiptWorkflow = app(\App\Services\CustomerTransmittalWorkflow::class);
+                        $cncBankReceiptForm = ($cncSignedForms ?? collect())->get($item->id) ?? $item->record->cncSignedTransmittal();
+                        $canShowInlineBankReceipt = !empty($embedded)
+                            && $cncBankReceiptForm
+                            && auth()->user()->can('confirm-bank-transmittal')
+                            && $cncBankReceiptWorkflow->canAccessBankTransmittal(auth()->user(), $cncBankReceiptForm);
+                    @endphp
                     <div class="rfp-physical-plate-container" style="margin-top: 10px;" data-bank-transmittal-panel>
-                        <div class="rfp-physical-plate-question-row">
-                            <div class="rfp-physical-plate-info">
-                                <span class="rfp-field-label">Bank Transmittal</span>
+                        @if($canShowInlineBankReceipt)
+                            <div class="rfp-physical-plate-info" style="margin-bottom:4px;">
+                                <span class="rfp-field-label">Bank/Company Transmittal</span>
                             </div>
-                            @include('components.bank-transmittal-confirmation', ['record' => $item->record])
-                        </div>
+                            @include('customer-transmittals._bank-receipt-card', [
+                                'receiptForm' => $cncBankReceiptForm,
+                                'canUploadReceipt' => $cncBankReceiptWorkflow->canUploadBankReceipt(auth()->user(), $cncBankReceiptForm),
+                                'canUndoReceipt' => $cncBankReceiptWorkflow->canUndoBankReceipt(auth()->user(), $cncBankReceiptForm),
+                                'nested' => true,
+                                'isCurrentForm' => false,
+                                'returnRecordId' => $item->record->id,
+                                'returnFrom' => $navFrom ?? null,
+                            ])
+                        @else
+                            <div class="rfp-physical-plate-question-row">
+                                <div class="rfp-physical-plate-info">
+                                    <span class="rfp-field-label">Bank/Company Transmittal</span>
+                                </div>
+                                @include('components.bank-transmittal-confirmation', ['record' => $item->record])
+                            </div>
+                        @endif
                     </div>
                 @endif
-                @if($isCncRegistrationViewer && ($cncSignedForm = $cncSignedForms->get($item->id)))
+                @if($isCncRegistrationViewer && !($hideCncInlinePanels ?? false) && ($cncSignedForm = $cncSignedForms->get($item->id)))
                     <div class="rfp-physical-plate-container" style="margin-top: 10px;" data-cnc-signed-transmittal-panel>
                         <div class="rfp-physical-plate-question-row" style="flex-wrap:wrap;gap:10px;">
                             <div class="rfp-physical-plate-info">
                                 <span class="rfp-field-label">Signed Transmittal Form ({{ $cncSignedForm->reference() }})</span>
-                                <p class="rfp-hint" style="margin:2px 0 0;font-size:11.5px;color:#64748b;">
-                                    Uploaded by {{ $cncSignedForm->uploadedBy?->name ?: 'LTO team' }}@if($cncSignedForm->transmitted_at) on {{ $cncSignedForm->transmitted_at->timezone('Asia/Manila')->format('M d, Y, g:i A') }} PHT @endif
-                                </p>
+                                @if($cncSignedForm->transmitted_at)
+                                    <p class="rfp-hint" style="margin:2px 0 0;font-size:11.5px;color:#64748b;">{{ $cncSignedForm->transmitted_at->timezone('Asia/Manila')->format('M d, Y, g:i A') }}</p>
+                                @endif
                             </div>
                             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                                 <a class="rfp-registration-download rfp-doc-preview-trigger" data-loading-skip
@@ -521,7 +504,7 @@
                                 <a href="{{ route('customer-transmittals.preview', [$cncSignedForm, 'download' => 1]) }}" data-loading-skip class="rfp-direct-download-icon" title="Download signed transmittal form" aria-label="Download signed transmittal form">
                                     <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                                 </a>
-                                <a href="{{ route('customer-transmittals.show', $cncSignedForm) }}" class="btn btn-secondary btn-sm">Open Transmittal</a>
+                                <a href="{{ \App\Support\UnifiedShowUrl::forTransmittal($cncSignedForm, $item->record ?? null, auth()->user()) }}" class="btn btn-secondary btn-sm">Open Transmittal</a>
                             </div>
                         </div>
                     </div>
@@ -535,44 +518,75 @@
                     @endforeach
                 @endif
 
+                @if(!$showRegistrationForm && $mayViewCancelledHistory)
+                    <div class="rfp-registration-upload-actions" style="margin-top:10px;">
+                        <button type="button" class="btn btn-secondary" data-registration-cancelled-history data-item-id="{{ $item->id }}" @if(!$itemHasCancelledHistory) hidden @endif style="display:{{ $itemHasCancelledHistory ? 'inline-flex' : 'none' }};align-items:center;gap:6px;cursor:pointer;">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                            <span>View cancelled upload history</span>
+                        </button>
+                    </div>
+                @endif
+
                 @can('administer-processing-records')
                     @unless($isImportedRegistration)
+                    @php
+                        $adminItemUndoPrereqs = app(\App\Services\AdminUndoPrerequisiteService::class)->forRegistrationItem($rfp, $item);
+                        $adminItemStateToken = app(\App\Services\AdminRecordMaintenance::class)->stateToken($rfp);
+                        $adminItemBlockerHint = $adminItemUndoPrereqs['document']['blocker_summary']
+                            ?? $adminItemUndoPrereqs['plate']['blocker_summary']
+                            ?? $adminItemUndoPrereqs['verification']['blocker_summary']
+                            ?? null;
+                    @endphp
                     <div class="rfp-registration-review" aria-label="Admin undo options for vehicle {{ $loop->iteration }}">
+                        <button type="button" class="btn btn-secondary btn-sm rfp-history-clear-btn" data-registration-cancelled-history-clear data-item-id="{{ $item->id }}" data-clear-label="Vehicle {{ $loop->iteration }} · CS {{ $registrationUnit->cs_no ?? 'not provided' }}" @if(!$itemHasCancelledHistory) hidden @endif style="display:{{ $itemHasCancelledHistory ? 'inline-flex' : 'none' }};align-items:center;gap:6px;cursor:pointer;">
+                            <span>Clear Cancelled History</span>
+                        </button>
                         @foreach($registrationDocuments as $undoDocument)
-                            <form method="POST" action="{{ route('rfp.admin-registration.undo', [$rfp, $item, 'document']) }}" data-confirm="Undo this document upload? The uploaded file will be retained in the audit history." data-confirm-title="Undo document upload?" data-confirm-accept="Undo upload" data-confirm-tone="warning" data-confirm-password>
+                            <form method="POST" action="{{ route('rfp.admin-registration.undo', [$rfp, $item, 'document']) }}" data-confirm="Undo this document upload? The uploaded file will be retained in the audit history.{{ !$adminItemUndoPrereqs['document']['allowed'] ? ' Prerequisite(s) will be resolved automatically first: '.$adminItemUndoPrereqs['document']['blocker_summary'] : '' }}" data-confirm-title="Undo document upload?" data-confirm-accept="Undo upload" data-confirm-tone="warning" data-confirm-password>
                                 @csrf
                                 <input type="hidden" name="document_id" value="{{ $undoDocument->id }}">
-                                <input type="hidden" name="state_token" value="{{ app(\App\Services\AdminRecordMaintenance::class)->stateToken($rfp) }}">
-                                <button type="submit" class="btn btn-secondary btn-sm">Undo {{ \App\Models\VehicleRegistrationDocument::TYPES[$undoDocument->document_type] ?? 'document' }}</button>
+                                <input type="hidden" name="state_token" value="{{ $adminItemStateToken }}">
+                                <input type="hidden" name="resolve_prerequisites" value="1">
+                                <button type="submit" class="btn btn-secondary btn-sm" @if(!$adminItemUndoPrereqs['document']['allowed']) title="Will auto-resolve prerequisite: {{ $adminItemUndoPrereqs['document']['blocker_summary'] }}" @endif>Undo {{ \App\Models\VehicleRegistrationDocument::TYPES[$undoDocument->document_type] ?? 'document' }}</button>
                             </form>
                         @endforeach
                         @if($item->hasPhysicalPlateAvailable())
-                            <form method="POST" action="{{ route('rfp.admin-registration.undo', [$rfp, $item, 'plate']) }}" data-confirm="Undo physical plate availability for this vehicle?" data-confirm-title="Undo plate availability?" data-confirm-accept="Undo plate" data-confirm-tone="warning" data-confirm-password>
+                            <form method="POST" action="{{ route('rfp.admin-registration.undo', [$rfp, $item, 'plate']) }}" data-confirm="Undo physical plate availability for this vehicle?{{ !$adminItemUndoPrereqs['plate']['allowed'] ? ' Prerequisite(s) will be resolved automatically first: '.$adminItemUndoPrereqs['plate']['blocker_summary'] : '' }}" data-confirm-title="Undo plate availability?" data-confirm-accept="Undo plate" data-confirm-tone="warning" data-confirm-password>
                                 @csrf
-                                <input type="hidden" name="state_token" value="{{ app(\App\Services\AdminRecordMaintenance::class)->stateToken($rfp) }}">
-                                <button type="submit" class="btn btn-secondary btn-sm">Undo Physical Plate</button>
+                                <input type="hidden" name="state_token" value="{{ $adminItemStateToken }}">
+                                <input type="hidden" name="resolve_prerequisites" value="1">
+                                <button type="submit" class="btn btn-secondary btn-sm" @if(!$adminItemUndoPrereqs['plate']['allowed']) title="Will auto-resolve prerequisite: {{ $adminItemUndoPrereqs['plate']['blocker_summary'] }}" @endif>Undo Physical Plate</button>
+                            </form>
+                        @endif
+                        @if($item->has_original_cr || $item->record?->has_original_cr)
+                            <form method="POST" action="{{ route('rfp.admin-registration.undo', [$rfp, $item, 'original_cr']) }}" data-confirm="Undo Original CR confirmation for this vehicle?{{ !$adminItemUndoPrereqs['original_cr']['allowed'] ? ' Prerequisite(s) will be resolved automatically first: '.$adminItemUndoPrereqs['original_cr']['blocker_summary'] : '' }}" data-confirm-title="Undo Original CR?" data-confirm-accept="Undo Original CR" data-confirm-tone="warning" data-confirm-password>
+                                @csrf
+                                <input type="hidden" name="state_token" value="{{ $adminItemStateToken }}">
+                                <input type="hidden" name="resolve_prerequisites" value="1">
+                                <button type="submit" class="btn btn-secondary btn-sm" @if(!$adminItemUndoPrereqs['original_cr']['allowed']) title="Will auto-resolve prerequisite: {{ $adminItemUndoPrereqs['original_cr']['blocker_summary'] }}" @endif>Undo Original CR</button>
                             </form>
                         @endif
                         @if($item->registration_verified_at)
-                            <form method="POST" action="{{ route('rfp.admin-registration.undo', [$rfp, $item, 'verification']) }}" data-confirm="Undo verification for this vehicle?" data-confirm-title="Undo verification?" data-confirm-accept="Undo verification" data-confirm-tone="warning" data-confirm-password>
+                            <form method="POST" action="{{ route('rfp.admin-registration.undo', [$rfp, $item, 'verification']) }}" data-confirm="Undo verification for this vehicle?{{ !$adminItemUndoPrereqs['verification']['allowed'] ? ' Prerequisite(s) will be resolved automatically first: '.$adminItemUndoPrereqs['verification']['blocker_summary'] : '' }}" data-confirm-title="Undo verification?" data-confirm-accept="Undo verification" data-confirm-tone="warning" data-confirm-password>
                                 @csrf
-                                <input type="hidden" name="state_token" value="{{ app(\App\Services\AdminRecordMaintenance::class)->stateToken($rfp) }}">
-                                <button type="submit" class="btn btn-secondary btn-sm">Undo Verification</button>
+                                <input type="hidden" name="state_token" value="{{ $adminItemStateToken }}">
+                                <input type="hidden" name="resolve_prerequisites" value="1">
+                                <button type="submit" class="btn btn-secondary btn-sm" @if(!$adminItemUndoPrereqs['verification']['allowed']) title="Will auto-resolve prerequisite: {{ $adminItemUndoPrereqs['verification']['blocker_summary'] }}" @endif>Undo Verification</button>
                             </form>
+                        @endif
+                        @if($adminItemBlockerHint && ($registrationDocuments->isNotEmpty() || $item->hasPhysicalPlateAvailable() || $item->registration_verified_at))
+                            <span style="font-size:11.5px;font-weight:600;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:3px 8px;">Prerequisite: {{ $adminItemBlockerHint }}</span>
                         @endif
                     </div>
                     @endunless
                 @endcan
 
-                @if($vehicleVerified || in_array($rfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true))
-                    <p class="rfp-registration-verified">Verified by {{ $item->registrationVerifiedBy?->name ?: ($rfp->finishedBy?->name ?: ($rfp->closedBy?->name ?: 'LTO Supervisor')) }}{{ ($item->registration_verified_at ?: ($rfp->finished_at ?: $rfp->closed_at)) ? ' on '.($item->registration_verified_at ?: ($rfp->finished_at ?: $rfp->closed_at))->copy()->timezone('Asia/Manila')->format('M d, Y, g:i A').' PHT' : '' }}.</p>
-                @endif
                 @if($mayReviewRegistration && $vehicleHasDocumentPair)
                     <div class="rfp-registration-review">
                         @if($mayReviewRegistration && $vehicleComplete && !$vehicleVerified)
                             <form method="POST" action="{{ route('rfp.registration.verify', [$rfp, $item]) }}">
                                 @csrf
-                                <button type="submit" class="btn btn-secondary" @disabled(!$rfp->allRfpsPaid()) @if(!$rfp->allRfpsPaid()) title="All short payment RFPs must be marked as Accomplished before verifying documents." @endif>Verify OR and CR for vehicle {{ $loop->iteration }}</button>
+                                <button type="submit" class="btn btn-secondary" @disabled(!$rfp->allRfpsPaid()) @if(!$rfp->allRfpsPaid()) title="Payment request must be paid before verifying documents." @endif>Verify OR and CR for vehicle {{ $loop->iteration }}</button>
                             </form>
                         @endif
                     </div>
@@ -595,10 +609,6 @@
             : in_array(($requestDisplayStatus ?? $rfp->displayStatus()), ['CLOSED', 'COMPLETED', 'REGISTERED', 'Transmitted'], true);
     @endphp
     <aside class="rfp-registration-timeline-column no-print" aria-label="Step-by-step processing guide">
-        @if($rfp->items->isNotEmpty())
-            @include('rfp._registration-vehicle-navigator')
-        @endif
-
         <div class="rfp-timeline-guide-card">
             <div class="rfp-timeline-guide-header">
                 <span class="badge" style="background:#1e293b; color:#fff; font-size:10px; font-weight:800; padding:2px 7px; letter-spacing:0.5px;">STEP-BY-STEP GUIDE</span>
@@ -645,12 +655,6 @@
 
                             @include('components.registration-requirements', ['step' => $step])
                             @include('components.dealer-receipt-confirmation', ['step' => $step, 'receiptContext' => 'request'])
-                            @if(!empty($step['date_time']))
-                                <div class="step-datetime {{ $statusClass }}" style="font-size:10px; padding:2px 6px; margin:2px 0 4px;" title="Step recorded timestamp">
-                                    <svg width="11" height="11" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                                    <span>{{ $step['date_time'] }}</span>
-                                </div>
-                            @endif
                         </div>
                     </div>
                 @endforeach
@@ -660,23 +664,76 @@
     @endunless
 </div>
 
-@if($mayUploadRegistration)
+@if($registrationSectionIndex === 0 && ($mayUploadRegistration || $mayViewCancelledHistory))
+    @php
+        $cancelledHistoryBootstrap = [
+            'subjectType' => \App\Models\CancelledRegistrationUploadRecord::SUBJECT_RFP_ITEM,
+            'rfpId' => (string) $rfp->id,
+            'itemIds' => $registrationItems->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
+            'canClear' => $mayClearCancelledHistory,
+            'clearUrl' => route('registration.cancelled-history.destroy'),
+            'records' => $cancelledUploadRecords->values()->all(),
+        ];
+    @endphp
+    <script type="application/json" id="rfp-cancelled-upload-history-data">@json($cancelledHistoryBootstrap)</script>
     @include('rfp._registration-validation-modal')
-    @if($registrationHasModalErrors)
+    @if($mayUploadRegistration && $registrationHasModalErrors)
         @php($registrationInitialErrors = ['itemId' => (string) old('registration_item_id'), 'errors' => $errors->getMessages()])
         <script type="application/json" id="rfp-registration-initial-errors">@json($registrationInitialErrors)</script>
     @endif
+    <script>
+    (function() {
+        'use strict';
+        function bindCancelledHistoryControls() {
+            const scope = document.getElementById('section-request') || document.getElementById('registration-documents') || document;
+            scope.querySelectorAll('[data-registration-cancelled-history]').forEach(function(btn) {
+                if (btn.id === 'rfp-global-cancelled-history-btn' || btn.dataset.historyBound === 'true') return;
+                btn.dataset.historyBound = 'true';
+                btn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const itemId = btn.dataset.itemId || btn.closest('form.rfp-registration-upload, article.rfp-registration-vehicle')?.dataset.itemId;
+                    window.GLSRegistrationValidation?.showCancelledHistory?.(itemId);
+                });
+            });
+            const globalBtn = document.getElementById('rfp-global-cancelled-history-btn');
+            if (globalBtn && globalBtn.dataset.historyBound !== 'true') {
+                globalBtn.dataset.historyBound = 'true';
+                globalBtn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    window.GLSRegistrationValidation?.showCancelledHistory?.();
+                });
+            }
+            scope.querySelectorAll('[data-registration-cancelled-history-clear]').forEach(function(btn) {
+                if (btn.dataset.clearHistoryBound === 'true') return;
+                btn.dataset.clearHistoryBound = 'true';
+                btn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const itemId = btn.dataset.itemId || null;
+                    const label = btn.dataset.clearLabel || '';
+                    window.GLSRegistrationValidation?.promptAndClearCancelledHistory?.(itemId, label);
+                });
+            });
+        }
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', bindCancelledHistoryControls);
+        } else {
+            bindCancelledHistoryControls();
+        }
+    })();
+    </script>
 @endif
 
 {{-- Vehicle Document Viewer Modal --}}
 <x-document-viewer context="rfp" />
 
-@once
-<script src="{{ asset('js/registration-drafts.js') }}?v={{ filemtime(public_path('js/registration-drafts.js')) }}"></script>
+@once('registration-drafts-js')
+<script src="{{ asset('js/registration-drafts.js') }}?v={{ filemtime(public_path('js/registration-drafts.js')) }}" defer></script>
 @endonce
 
-@if($mayUndoRegistration)
-<script src="{{ asset('js/rfp-registration-edit.js') }}?v={{ filemtime(public_path('js/rfp-registration-edit.js')) }}"></script>
+@if($mayUndoRegistration && $registrationSectionIndex === 0)
+<script src="{{ asset('js/rfp-registration-edit.js') }}?v={{ filemtime(public_path('js/rfp-registration-edit.js')) }}" defer></script>
 <script>
 // Undo a saved OR/CR in place (like the import review), then refresh so the container accepts a replacement.
 (function() {
@@ -686,7 +743,7 @@
     let undoButtonStates = [];
 
     function registrationUndoScope() {
-        return document.getElementById('registration-documents') || document;
+        return document.getElementById('section-request') || document.getElementById('registration-documents') || document;
     }
 
     function lockUndoButtons(activeButton) {
@@ -806,8 +863,10 @@
 </script>
 @endif
 
-@if($mayUploadRegistration)
-<script src="{{ asset('js/registration-upload-progress.js') }}?v={{ filemtime(public_path('js/registration-upload-progress.js')) }}"></script>
+@if($mayUploadRegistration && $registrationSectionIndex === 0)
+@once('registration-upload-progress-js')
+<script src="{{ asset('js/registration-upload-progress.js') }}?v={{ filemtime(public_path('js/registration-upload-progress.js')) }}" defer></script>
+@endonce
 <script>
 (function() {
     'use strict';
@@ -815,7 +874,7 @@
     const STORE_NAME = 'staged_documents';
     const currentRfpId = String(@json((string) $rfp->id));
     function registrationScope() {
-        return document.getElementById('registration-documents') || document;
+        return document.getElementById('section-request') || document.getElementById('registration-documents') || document;
     }
     const validationFailures = new Map();
     let currentUploadAbortController = null;
@@ -885,7 +944,26 @@
             .filter(function(check) { return isCurrentDocumentCheck(form, check); });
     }
 
-    function clearValidationFailure(form) {
+    function clearValidationFailure(form, docType = null) {
+        if (!form) return;
+        const existing = validationFailures.get(form.dataset.itemId);
+        if (docType && existing && Array.isArray(existing.documents)) {
+            const targetDoc = existing.documents.find(function(doc) { return doc.type === docType; });
+            if (targetDoc) {
+                targetDoc.errors = [];
+                delete targetDoc.mismatches;
+            }
+            const hasOtherErrors = (existing.generalErrors && existing.generalErrors.length > 0)
+                || existing.documents.some(function(doc) { return doc.type !== docType && doc.errors && doc.errors.length > 0; });
+            const targetInput = documentInput(form, docType);
+            if (targetInput) {
+                targetInput.removeAttribute('aria-invalid');
+                targetInput.closest('[data-registration-drop-zone]')?.classList.remove('has-validation-error');
+            }
+            if (hasOtherErrors) {
+                return;
+            }
+        }
         validationFailures.delete(form.dataset.itemId);
         const summary = form.querySelector('[data-registration-validation-summary]');
         const details = form.querySelector('[data-registration-validation-details]');
@@ -908,7 +986,8 @@
                 return { type: input.dataset.docType, filename: file ? file.name : (savedFilename || '') };
             }),
             errors: result && result.errors,
-            message: (result && result.message) || fallbackMessage
+            message: (result && result.message) || fallbackMessage,
+            mismatches: result && result.mismatches
         });
         validationFailures.set(form.dataset.itemId, entry);
         inputs.forEach(function(input) {
@@ -1105,7 +1184,7 @@
     async function undoStagedFile(input) {
         if (!input) return;
         const form = input.closest('form');
-        clearValidationFailure(form);
+        clearValidationFailure(form, input.dataset.docType);
         const zone = input.closest('[data-registration-drop-zone]');
         if (zone) {
             zone.classList.remove('has-document');
@@ -1223,7 +1302,7 @@
         select.required = false;
         const requestLocked = registrationRequestLocked(form);
         const transmittalFiled = question?.dataset.transmittalFiled === 'true';
-        const confirmationLocked = requestLocked && !transmittalFiled;
+        const confirmationLocked = false;
         const formSaving = form?.dataset.autoSaving === 'true'
             || form?.dataset.registrationSaving === 'true'
             || form?.dataset.requestStateSaving === 'true';
@@ -1251,8 +1330,8 @@
             }
         }
         if (undo) {
-            undo.hidden = !confirmed || requestLocked;
-            undo.disabled = requestLocked || formSaving || confirming || plateSaving;
+            undo.hidden = !confirmed;
+            undo.disabled = formSaving || confirming || plateSaving;
         }
     }
 
@@ -1260,12 +1339,10 @@
         const select = physicalPlateControl(input);
         const question = select?.closest('[data-physical-plate-question]');
         if (!question || question.dataset.plateSaving === 'true') return;
-        const requestLocked = registrationRequestLocked(form);
-        const transmittalFiled = question.dataset.transmittalFiled === 'true';
         const formSaving = form?.dataset.autoSaving === 'true'
             || form?.dataset.registrationSaving === 'true'
             || form?.dataset.requestStateSaving === 'true';
-        if ((requestLocked && (!available || !transmittalFiled)) || formSaving) return;
+        if (formSaving) return;
 
         question.dataset.plateSaving = 'true';
         updatePhysicalPlateQuestion(input, getSelectedFile(input));
@@ -1279,11 +1356,10 @@
                 })) return;
             }
 
-            const stillLocked = registrationRequestLocked(form);
             const stillSaving = form?.dataset.autoSaving === 'true'
                 || form?.dataset.registrationSaving === 'true'
                 || form?.dataset.requestStateSaving === 'true';
-            if ((stillLocked && (!available || !transmittalFiled)) || stillSaving) return;
+            if (stillSaving) return;
 
             const response = await fetch(question.dataset.updateUrl, {
                 method: 'PATCH',
@@ -1469,6 +1545,7 @@
                 pendingBanner.style.display = 'none';
             }
         }
+        window.GLSFloatingSaveAll?.syncStack?.();
     }
 
     async function restoreFilesFromIndexedDB() {
@@ -1514,18 +1591,34 @@
         }
 
         updatePendingBannerAndButtons();
-        await Promise.all(Array.from(registrationScope().querySelectorAll('form.rfp-registration-upload'), function(form) {
+        const formsToCheck = Array.from(registrationScope().querySelectorAll('form.rfp-registration-upload'));
+        await runWithConcurrency(formsToCheck, MAX_CONCURRENT_DOC_CHECKS, function(form) {
             return checkRegistrationDocuments(form);
-        }));
+        });
     }
 
     const MAX_REGISTRATION_FILE_BYTES = 10 * 1024 * 1024;
     const ALLOWED_REGISTRATION_FILE = /\.(pdf|jpe?g|png)$/i;
+    const MAX_CONCURRENT_RFP_UPLOADS = 4;
+    const MAX_CONCURRENT_DOC_CHECKS = 4;
     const autoSavesInFlight = new Set();
     let reloadAfterAutoSave = null;
     let uploadInProgress = false;
+    let mismatchModalPauses = 0;
     const uploadFiles = new Map();
     const uploadAttempts = new WeakMap();
+
+    async function runWithConcurrency(items, limit, worker) {
+        if (!items.length) return;
+        let nextIndex = 0;
+        const workerCount = Math.min(Math.max(1, limit), items.length);
+        await Promise.all(Array.from({ length: workerCount }, async function() {
+            while (nextIndex < items.length) {
+                const index = nextIndex++;
+                await worker(items[index], index);
+            }
+        }));
+    }
 
     const uploadProgressModal = document.getElementById('rfp-upload-progress-modal');
     const uploadProgressFiles = document.getElementById('rfp-upload-progress-files');
@@ -2180,7 +2273,7 @@
             if (!isCurrentDocumentCheck(form, check)) return;
             let finishReviewChecks = null;
             try {
-                clearValidationFailure(form);
+                clearValidationFailure(form, targetDocType);
                 const payload = registrationPayload(form, targetDocType);
                 payload.append('validation_only', '1');
                 const upload = await sendRegistrationUpload(form, payload, check);
@@ -2212,8 +2305,12 @@
                 if (exception.registrationResult?.cancelled !== true && !isCurrentDocumentCheck(form, check)) return;
                 check.status = exception.registrationResult?.cancelled ? 'cancelled' : 'failed';
                 if (exception.registrationResult?.cancelled) {
-                    inputs.forEach(function(input) { showZoneStatus(input, exception.message); });
                     const cancelledDocType = exception.registrationResult.cancelledDocType;
+                    inputs.forEach(function(input) {
+                        if (!cancelledDocType || input.dataset.docType === cancelledDocType) {
+                            showZoneStatus(input, exception.message);
+                        }
+                    });
                     const resMismatches = exception.registrationResult.mismatches || [];
                     const resErrors = exception.registrationResult.errors
                         ? Object.values(exception.registrationResult.errors).flat()
@@ -2256,7 +2353,7 @@
                     inputs.forEach(function(input) { showZoneStatus(input, conflictMsg); });
                     checkRfpConcurrency();
                 } else {
-                    window.GLSRegistrationValidation.open(recordValidationFailure(form, exception.registrationResult, exception.message));
+                    window.GLSRegistrationValidation.open(recordValidationFailure(form, exception.registrationResult, exception.message), { queueIfOpen: true });
                 }
             } finally {
                 finishReviewChecks?.();
@@ -2337,9 +2434,14 @@
                 check.status = 'review';
                 updatePendingBannerAndButtons();
             }
-            if (!check && uploadProgressModal.open) {
-                uploadProgressModal.close();
-                setUploadProgressMinimized(false);
+            let pausedProgressModal = false;
+            if (!check) {
+                pausedProgressModal = true;
+                mismatchModalPauses++;
+                if (uploadProgressModal.open) {
+                    uploadProgressModal.close();
+                    setUploadProgressMinimized(false);
+                }
             }
             let accepted;
             try {
@@ -2359,9 +2461,12 @@
                 accepted = await decision;
             } finally {
                 finishMismatchChecks();
-                if (!check && !uploadProgressModal.open) {
-                    setUploadProgressMinimized(false);
-                    uploadProgressModal.showModal();
+                if (pausedProgressModal) {
+                    mismatchModalPauses = Math.max(0, mismatchModalPauses - 1);
+                    if (mismatchModalPauses === 0 && uploadInProgress && !uploadProgressModal.open) {
+                        setUploadProgressMinimized(false);
+                        uploadProgressModal.showModal();
+                    }
                 }
             }
             const isAccepted = accepted === true || (accepted && accepted.accepted === true);
@@ -2506,8 +2611,12 @@
                 if (wasStopped) {
                     selected.forEach(function(input) { showZoneStatus(input, 'Upload was stopped.'); });
                 } else if (exception.registrationResult?.cancelled) {
-                    selected.forEach(function(input) { showZoneStatus(input, exception.message); });
                     const cancelledDocType = exception.registrationResult.cancelledDocType;
+                    selected.forEach(function(input) {
+                        if (!cancelledDocType || input.dataset.docType === cancelledDocType) {
+                            showZoneStatus(input, exception.message);
+                        }
+                    });
                     const resMismatches = exception.registrationResult.mismatches || [];
                     const resErrors = exception.registrationResult.errors
                         ? Object.values(exception.registrationResult.errors).flat()
@@ -2560,7 +2669,7 @@
                 updatePendingBannerAndButtons();
                 uploadInProgress = false;
                 closeUploadProgress();
-                if (failureEntry) window.GLSRegistrationValidation.open(failureEntry);
+                if (failureEntry) window.GLSRegistrationValidation.open(failureEntry, { queueIfOpen: true });
                 if (saved) reloadAfterAutoSave = itemId;
 
                 let restarted = false;
@@ -2591,7 +2700,7 @@
             return;
         }
 
-        clearValidationFailure(input.closest('form'));
+        clearValidationFailure(input.closest('form'), input.dataset.docType);
         clearDocumentChecks(input.closest('form'), input.dataset.docType);
         showZoneError(input, '');
 
@@ -2789,18 +2898,29 @@
 
         if (!document.documentElement.dataset.rfpCancelFileBound) {
             document.documentElement.dataset.rfpCancelFileBound = 'true';
+            const handledCancelEvents = new WeakSet();
             const handleCancelFile = async function(event) {
+                if (event && handledCancelEvents.has(event)) return;
+                if (event) handledCancelEvents.add(event);
                 const { docType, vehicleIndex, itemId } = event?.detail || {};
                 const forms = Array.from(registrationScope().querySelectorAll('form.rfp-registration-upload'));
-                const form = (itemId && registrationScope().querySelector('form.rfp-registration-upload[data-item-id="' + itemId + '"]'))
-                    || ((typeof vehicleIndex === 'number' && forms[vehicleIndex]) ? forms[vehicleIndex] : null);
-                const targetForms = form ? [form] : forms;
-                for (const f of targetForms) {
-                    const inputs = Array.from(f.querySelectorAll('input.rfp-registration-file-input'));
-                    for (const inp of inputs) {
-                        if ((!docType || inp.dataset.docType === docType) && inp.dataset.serverLocked !== 'true' && getSelectedFile(inp)) {
-                            await undoStagedFile(inp);
-                        }
+                let targetForm = null;
+                if (itemId && String(itemId) !== 'global') {
+                    targetForm = forms.find(function(form) {
+                        return String(form.dataset.itemId) === String(itemId);
+                    }) || null;
+                    // When cancelling a specific vehicle, never fall back to cancelling other vehicles.
+                    if (!targetForm) return;
+                } else if (typeof vehicleIndex === 'number' && forms[vehicleIndex]) {
+                    targetForm = forms[vehicleIndex];
+                } else if (forms.length === 1) {
+                    targetForm = forms[0];
+                }
+                if (!targetForm) return;
+                const inputs = Array.from(targetForm.querySelectorAll('input.rfp-registration-file-input'));
+                for (const inp of inputs) {
+                    if ((!docType || inp.dataset.docType === docType) && inp.dataset.serverLocked !== 'true' && getSelectedFile(inp)) {
+                        await undoStagedFile(inp);
                     }
                 }
                 updatePendingBannerAndButtons();
@@ -2948,26 +3068,59 @@
                 return;
             }
 
-            for (let i = 0; i < totalForms; i++) {
+            let completedCount = 0;
+            let inFlightCount = 0;
+            const updateBatchProgressMessage = function() {
                 if (currentUploadAbortController?.signal?.aborted) {
-                    break;
+                    setUploadProgressMessage('Stopping upload...');
+                    return;
                 }
-                const form = formsToUpload[i];
+                if (totalForms === 1) {
+                    setUploadProgressMessage('Saving 1 of 1: ' + (formsToUpload[0].dataset.vehicleCs || 'Vehicle') + '...');
+                    return;
+                }
+                if (inFlightCount > 0) {
+                    setUploadProgressMessage('Saving ' + inFlightCount + ' vehicle' + (inFlightCount === 1 ? '' : 's') + ' at once (' + completedCount + ' of ' + totalForms + ' done)...');
+                } else {
+                    setUploadProgressMessage('Saved ' + completedCount + ' of ' + totalForms + ' vehicles...');
+                }
+            };
+
+            await runWithConcurrency(formsToUpload, MAX_CONCURRENT_RFP_UPLOADS, async function(form) {
+                if (currentUploadAbortController?.signal?.aborted) {
+                    finishUploadFiles(form, 'cancelled');
+                    form.querySelectorAll('input.rfp-registration-file-input').forEach(function(input) { showZoneStatus(input, 'Upload was stopped.'); });
+                    return;
+                }
                 const itemId = form.dataset.itemId;
+                inFlightCount++;
                 setVehicleUploadBusy(form, true);
+                updateBatchProgressMessage();
+                const fileInputs = Array.from(form.querySelectorAll('input.rfp-registration-file-input'));
+                const selected = fileInputs.filter(function(input) {
+                    return input.dataset.serverLocked !== 'true' && Boolean(getSelectedFile(input));
+                });
+                const selectedFileNames = new Map(selected.map(function(inp) {
+                    const f = getSelectedFile(inp);
+                    return [inp.dataset.docType, f ? f.name : ''];
+                }));
                 try {
                     clearValidationFailure(form);
-                    setUploadProgressMessage('Saving ' + (i + 1) + ' of ' + totalForms + ': ' + (form.dataset.vehicleCs || 'Vehicle') + '...');
                     const formData = registrationPayload(form);
-                    const fileInputs = form.querySelectorAll('input.rfp-registration-file-input');
-                    const { response, result } = await sendRegistrationUpload(form, formData);
+                    formData.set('keep_activity_lock', '1');
+                    const { response, result, acceptedResult } = await sendRegistrationUpload(form, formData);
                     if (!response.ok || !result || !result.success) {
                         const failure = new Error((result && result.message) || 'Upload failed. Please try again.');
                         failure.registrationResult = result;
                         throw failure;
                     }
-                    await withTimeout(removeItemFilesFromIndexedDB(itemId), 3000);
-                    markDocumentsSaved(fileInputs);
+                    const savedInputs = (acceptedResult && acceptedResult.accepted && acceptedResult.docType)
+                        ? selected.filter(function(input) { return input.dataset.docType === acceptedResult.docType; })
+                        : selected;
+                    await withTimeout(Promise.all(savedInputs.map(function(input) {
+                        return removeFileFromIndexedDB(itemId, input.dataset.docType);
+                    })), 3000);
+                    markDocumentsSaved(savedInputs);
                     applyUploadedVehicleValues(form, result.values);
                     finishUploadFiles(form, 'saved');
                     successCount++;
@@ -2978,17 +3131,53 @@
                         || currentUploadAbortController?.signal?.aborted;
                     finishUploadFiles(form, wasStopped ? 'cancelled' : (exception.registrationResult?.cancelled ? 'cancelled' : 'error'));
                     if (wasStopped) {
-                        form.querySelectorAll('input.rfp-registration-file-input').forEach(function(input) { showZoneStatus(input, 'Upload was stopped.'); });
-                        break;
+                        selected.forEach(function(input) { showZoneStatus(input, 'Upload was stopped.'); });
                     } else if (exception.registrationResult?.cancelled) {
-                        form.querySelectorAll('input.rfp-registration-file-input').forEach(function(input) { showZoneStatus(input, exception.message); });
+                        const cancelledDocType = exception.registrationResult.cancelledDocType;
+                        selected.forEach(function(input) {
+                            if (!cancelledDocType || input.dataset.docType === cancelledDocType) {
+                                showZoneStatus(input, exception.message);
+                            }
+                        });
+                        const resMismatches = exception.registrationResult.mismatches || [];
+                        const resErrors = exception.registrationResult.errors
+                            ? Object.values(exception.registrationResult.errors).flat()
+                            : [];
+                        const docTypesToRecord = cancelledDocType
+                            ? [cancelledDocType]
+                            : [...selectedFileNames.keys()];
+                        docTypesToRecord.forEach(function(dt) {
+                            const origName = selectedFileNames.get(dt) || '';
+                            const docMismatches = resMismatches.filter(function(m) {
+                                return !m.document_type || m.document_type === dt;
+                            });
+                            if (window.GLSRegistrationValidation?.recordCancelledUpload) {
+                                window.GLSRegistrationValidation.recordCancelledUpload({
+                                    itemId: form.dataset.itemId,
+                                    vehicleLabel: 'Vehicle: ' + (form.dataset.vehicleCs || form.dataset.itemId),
+                                    docType: dt,
+                                    filename: origName,
+                                    mismatches: docMismatches.length ? docMismatches : resMismatches,
+                                    errors: resErrors,
+                                });
+                            }
+                        });
+                        for (const input of selected) {
+                            if (!cancelledDocType || input.dataset.docType === cancelledDocType) {
+                                if (getSelectedFile(input)) await undoStagedFile(input);
+                            }
+                        }
+                        updatePendingBannerAndButtons();
                     } else {
                         failedEntries.push(recordValidationFailure(form, exception.registrationResult, exception.message));
                     }
                 } finally {
+                    inFlightCount = Math.max(0, inFlightCount - 1);
+                    completedCount++;
                     setVehicleUploadBusy(form, false);
+                    updateBatchProgressMessage();
                 }
-            }
+            });
         } finally {
             try {
                 await fetch(rfpReleaseUrl, {
@@ -3014,7 +3203,9 @@
                 statusText.textContent = 'Upload completed: ' + successCount + ' succeeded, ' + failedEntries.length + ' failed.';
                 statusText.hidden = false;
             }
-            window.GLSRegistrationValidation.open(failedEntries);
+            failedEntries.forEach(function(entry) {
+                window.GLSRegistrationValidation.open(entry, { queueIfOpen: true });
+            });
         }
     }
 
@@ -3027,8 +3218,17 @@
         if (!rfpConcurrencyCheckStarted) {
             rfpConcurrencyCheckStarted = true;
             checkRfpConcurrency();
-            setInterval(checkRfpConcurrency, 12000);
-            window.addEventListener('focus', checkRfpConcurrency);
+            const rfpConcurrencyTimer = setInterval(function() {
+                if (!document.hidden) checkRfpConcurrency();
+            }, 12000);
+            const onFocusConcurrency = function() {
+                if (!document.hidden) checkRfpConcurrency();
+            };
+            window.addEventListener('focus', onFocusConcurrency);
+            window.addEventListener('pagehide', function() {
+                clearInterval(rfpConcurrencyTimer);
+                window.removeEventListener('focus', onFocusConcurrency);
+            }, { once: true });
         }
         const initialErrors = document.getElementById('rfp-registration-initial-errors');
         if (initialErrors && !initialErrorsShown) {
@@ -3045,13 +3245,14 @@
         }
     }
 
-    initRegistrationDraftStorage();
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', initRegistrationDraftStorage);
+        document.addEventListener('DOMContentLoaded', initRegistrationDraftStorage, { once: true });
+    } else {
+        initRegistrationDraftStorage();
     }
 })();
 </script>
-@elseif(in_array($rfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true) && $rfp->registrationDocumentFilesReadable())
+@elseif($registrationSectionIndex === 0 && in_array($rfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true) && $rfp->registrationDocumentFilesReadable())
 <script id="rfp-registration-draft-cleanup">
 (async function() {
     let db = null;
@@ -3078,11 +3279,11 @@
 </script>
 @endif
 
+@once
 <script id="rfp-registration-vehicle-navigation-script">
 (function() {
-    function initVehicleNavigation() {
-        const regRoot = document.getElementById('registration-documents') || document;
-        const toggleAllBtn = document.getElementById('rfp-toggle-all-identities-btn');
+    function initSectionVehicleNavigation(regRoot) {
+        const toggleAllBtn = regRoot.querySelector('[data-rfp-toggle-all-identities], #rfp-toggle-all-identities-btn');
         const vehicleArticles = Array.from(regRoot.querySelectorAll('.rfp-registration-vehicle'));
         if (vehicleArticles.length === 0) return;
 
@@ -3146,49 +3347,22 @@
                 }
             });
         });
+    }
 
-        const navRoot = (typeof regRoot.closest === 'function' && regRoot.closest('.rfp-registration-grid-container')) || document;
-        const navLinks = Array.from(navRoot.querySelectorAll('.rfp-vehicle-navigator-item'));
-        navLinks.forEach(function(link) {
-            link.addEventListener('click', function(e) {
-                const targetId = link.getAttribute('data-target-vehicle');
-                if (!targetId) return;
-                const targetEl = document.getElementById(targetId);
-                if (!targetEl) return;
-                e.preventDefault();
-
-                if (targetEl.classList.contains('is-minimized')) {
-                    targetEl.classList.remove('is-minimized');
-                    updateVehicleButtonState(targetEl, false);
-                    checkAllState();
-                }
-
-                try {
-                    history.replaceState(null, '', '#' + targetId);
-                } catch (ignore) {}
-
-                if (window.GLSViewSnap?.snap) {
-                    window.GLSViewSnap.snap(targetEl, { block: 'start' });
-                } else {
-                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    targetEl.classList.add('is-highlighted');
-                    setTimeout(function() {
-                        targetEl.classList.remove('is-highlighted');
-                    }, 2200);
-                }
-            });
-        });
+    function initVehicleNavigation() {
+        const sections = Array.from(document.querySelectorAll('section.rfp-registration'));
+        if (sections.length === 0) {
+            const fallback = document.getElementById('registration-documents');
+            if (fallback) initSectionVehicleNavigation(fallback);
+        } else {
+            sections.forEach(initSectionVehicleNavigation);
+        }
 
         if (window.location.hash && window.location.hash.startsWith('#vehicle-registration-')) {
             const hashId = window.location.hash.substring(1);
             const initialTarget = document.getElementById(hashId);
             if (initialTarget) {
-                if (initialTarget.classList.contains('is-minimized')) {
-                    initialTarget.classList.remove('is-minimized');
-                    updateVehicleButtonState(initialTarget, false);
-                    checkAllState();
-                }
-                setTimeout(function() {
+                const runTargetSnap = function() {
                     if (window.GLSViewSnap?.snap) {
                         window.GLSViewSnap.snap(initialTarget, { block: 'start' });
                     } else {
@@ -3198,7 +3372,12 @@
                             initialTarget.classList.remove('is-highlighted');
                         }, 2200);
                     }
-                }, 250);
+                };
+                if (typeof window.requestAnimationFrame === 'function') {
+                    window.requestAnimationFrame(runTargetSnap);
+                } else {
+                    setTimeout(runTargetSnap, 0);
+                }
             }
         }
     }
@@ -3210,5 +3389,6 @@
     }
 })();
 </script>
+@endonce
 
 @endif

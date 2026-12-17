@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Exceptions\RegistrationOverrideRequired;
+use App\Exceptions\RegistrationValidationFailed;
 use App\Models\VehicleRegistrationDocument;
 use App\Services\RegistrationDocumentText;
 use App\Services\RegistrationDocumentVerification;
@@ -62,7 +63,7 @@ class RegistrationDocumentOverrideTest extends TestCase
         $cases = [];
         foreach (['official_receipt', 'certificate_of_registration'] as $type) {
             foreach ([
-                'customer' => 'OTHER CUSTOMER', 'engine_no' => 'OTHERENGINE', 'chassis_no' => 'OTHERCHASSIS',
+                'engine_no' => 'OTHERENGINE', 'chassis_no' => 'OTHERCHASSIS',
                 'color' => 'BLUE',
             ] as $field => $value) {
                 $cases[$type.' '.$field] = [$type, $field, $value];
@@ -70,6 +71,37 @@ class RegistrationDocumentOverrideTest extends TestCase
         }
 
         return $cases;
+    }
+
+    #[DataProvider('customerMismatches')]
+    public function test_customer_name_mismatch_cannot_be_accepted_even_with_acknowledgement(string $type): void
+    {
+        $files = $this->pair();
+        $files[$type] = $this->file($type, ['customer' => 'OTHER CUSTOMER']);
+        try {
+            $this->verification()->validateFiles($files, self::VEHICLE, 'documents.');
+            $this->fail('A customer name mismatch was accepted without confirmation.');
+        } catch (RegistrationOverrideRequired $exception) {
+            $this->assertSame('customer', $exception->mismatches[0]['field']);
+            $this->assertSame('OTHER CUSTOMER', $exception->mismatches[0]['proposed']);
+        }
+
+        try {
+            $this->verification()->validateFiles($files, self::VEHICLE, 'documents.', mismatchAcknowledged: true);
+            $this->fail('A customer name mismatch was accepted after acknowledgement.');
+        } catch (RegistrationValidationFailed $exception) {
+            $this->assertNotInstanceOf(RegistrationOverrideRequired::class, $exception);
+            $this->assertArrayHasKey('documents.'.$type, $exception->errors());
+            $this->assertSame('customer', $exception->mismatches[0]['field']);
+        }
+    }
+
+    public static function customerMismatches(): array
+    {
+        return [
+            'official receipt' => ['official_receipt'],
+            'certificate of registration' => ['certificate_of_registration'],
+        ];
     }
 
     public function test_both_or_and_cr_differences_are_reported_without_preferring_the_cr(): void
@@ -153,13 +185,23 @@ class RegistrationDocumentOverrideTest extends TestCase
         }
     }
 
-    public function test_confirmation_cannot_bypass_filename_validation(): void
+    public function test_filename_is_ignored_while_customer_name_inside_file_is_still_validated(): void
     {
         $files = $this->pair();
         $files['official_receipt'] = UploadedFile::fake()->createWithContent('OTHER CUSTOMER OR.pdf', $this->text('official_receipt'));
-        $this->expectException(ValidationException::class);
-        $this->expectExceptionMessage('Filename not matched.');
-        $this->verification()->validateFiles($files, self::VEHICLE, mismatchAcknowledged: true);
+        $this->assertSame([], $this->verification()->validateFiles($files, self::VEHICLE));
+
+        $files['official_receipt'] = UploadedFile::fake()->createWithContent(
+            'OTHER CUSTOMER OR.pdf',
+            $this->text('official_receipt', ['customer' => 'OTHER CUSTOMER'])
+        );
+        try {
+            $this->verification()->validateFiles($files, self::VEHICLE);
+            $this->fail('A customer name mismatch inside the file was accepted without confirmation.');
+        } catch (RegistrationOverrideRequired $exception) {
+            $this->assertSame('customer', $exception->mismatches[0]['field']);
+            $this->assertSame('OTHER CUSTOMER', $exception->mismatches[0]['proposed']);
+        }
     }
 
     public function test_saved_or_is_checked_with_a_replacement_cr(): void
@@ -193,6 +235,70 @@ class RegistrationDocumentOverrideTest extends TestCase
         $exception = new RegistrationOverrideRequired(['official_receipt' => ['Color not matched.']], []);
         $this->assertNull($exception->render(Request::create('/registration')));
         $this->assertNull($exception->response);
+    }
+
+    public function test_non_overridable_customer_name_errors_include_system_and_document_comparison_without_allowing_override(): void
+    {
+        // Lowercase customer name on OR must remain non-overridable while exposing System vs OR values.
+        $orFiles = [
+            'official_receipt' => $this->rawFile(
+                'official_receipt',
+                str_replace('NAME: SAMPLE CUSTOMER', 'NAME: Sample Customer', $this->text('official_receipt'))
+            ),
+        ];
+        try {
+            $this->verification()->validateFiles($orFiles, self::VEHICLE, mismatchAcknowledged: true);
+            $this->fail('A lowercase customer name was accepted.');
+        } catch (RegistrationValidationFailed $exception) {
+            $this->assertNotInstanceOf(RegistrationOverrideRequired::class, $exception);
+            $this->assertSame(['Customer name not matched.'], $exception->errors()['official_receipt']);
+            $this->assertSame([[
+                'field' => 'customer',
+                'label' => 'Customer name',
+                'current' => 'SAMPLE CUSTOMER',
+                'proposed' => 'Sample Customer',
+                'document_type' => 'official_receipt',
+            ]], $exception->mismatches);
+
+            $json = $exception->render(Request::create('/registration', server: ['HTTP_ACCEPT' => 'application/json']))->getData(true);
+            $this->assertFalse($json['mismatch_required']);
+            $this->assertSame($exception->mismatches, $json['mismatches']);
+            $this->assertNull($exception->render(Request::create('/registration')));
+        }
+
+        // Missing customer name on CR reports "Not found on document" alongside the system value.
+        $crFiles = [
+            'certificate_of_registration' => $this->rawFile(
+                'certificate_of_registration',
+                str_replace('NAME: SAMPLE CUSTOMER', 'NAME:', $this->text('certificate_of_registration'))
+            ),
+        ];
+        try {
+            $this->verification()->validateFiles($crFiles, self::VEHICLE);
+            $this->fail('A blank customer name was accepted.');
+        } catch (RegistrationValidationFailed $exception) {
+            $this->assertSame([[
+                'field' => 'customer',
+                'label' => 'Customer name',
+                'current' => 'SAMPLE CUSTOMER',
+                'proposed' => 'Not found on document',
+                'document_type' => 'certificate_of_registration',
+            ]], $exception->mismatches);
+        }
+
+        // Conflicting printed customer names on OR report every extracted value.
+        $conflictFiles = [
+            'official_receipt' => $this->rawFile(
+                'official_receipt',
+                str_replace('NAME: SAMPLE CUSTOMER', "NAME: SAMPLE CUSTOMER\nNAME: OTHER PERSON", $this->text('official_receipt'))
+            ),
+        ];
+        try {
+            $this->verification()->validateFiles($conflictFiles, self::VEHICLE);
+            $this->fail('Conflicting customer names were accepted.');
+        } catch (RegistrationValidationFailed $exception) {
+            $this->assertSame('SAMPLE CUSTOMER / OTHER PERSON', $exception->mismatches[0]['proposed']);
+        }
     }
 
     public function test_table_model_color_and_model_homes_address_are_extracted_separately(): void

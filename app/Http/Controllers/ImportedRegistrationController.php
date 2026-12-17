@@ -35,11 +35,42 @@ class ImportedRegistrationController extends Controller
             $files = array_intersect_key($request->allFiles(), ImportedRegistrationDocument::TYPES);
             app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'uploading registration documents', function () use ($record, $files, $request) {
                 if ($request->boolean('validation_only')) {
+                    \App\Services\UserActivityLogger::skipRequest($request);
                     $this->workflow->checkDocuments($record, $files, $request->user(), $request->boolean('mismatch_acknowledged'));
 
                     return;
                 }
+                $uploadedTypes = array_keys($files);
+                $previousDocs = [];
+                foreach ($record->importedRegistrationDocuments()->whereIn('document_type', $uploadedTypes)->get() as $existingDoc) {
+                    $previousDocs[] = [
+                        'row' => $existingDoc->getAttributes(),
+                        'archive' => \App\Services\UserActivityLogger::archiveFile($existingDoc->disk, $existingDoc->path),
+                    ];
+                }
+                $recordBefore = $record->only(['status', 'has_physical_plate', 'model', 'color', 'address', 'mv_file_no', 'plate_assignment', 'updated_by']);
                 $this->workflow->replace($record, $files, $request->user(), $request->boolean('mismatch_acknowledged'));
+
+                $savedDocs = $record->importedRegistrationDocuments()->whereIn('document_type', $uploadedTypes)->get();
+                $docNames = $savedDocs->map(fn ($d) => (ImportedRegistrationDocument::TYPES[$d->document_type] ?? $d->document_type)." ({$d->original_name})")->implode(' & ');
+                \App\Services\UserActivityLogger::record(
+                    module: 'Registration',
+                    action: 'imported_registration.uploaded',
+                    description: "Uploaded imported registration document(s) {$docNames} for vehicle CS #{$record->cs_no}.",
+                    subject: $record,
+                    subjectLabel: (string) $record->cs_no,
+                    beforeState: $previousDocs !== [] ? ['replaced' => count($previousDocs)] : null,
+                    afterState: ['documents' => $savedDocs->pluck('original_name', 'document_type')->all()],
+                    undoHandler: 'undo_imported_document_uploaded',
+                    undoPayload: [
+                        'document_ids' => $savedDocs->pluck('id')->all(),
+                        'previous_documents' => $previousDocs,
+                        'record_id' => $record->id,
+                        'record_before' => $recordBefore,
+                    ],
+                    actor: $request->user(),
+                    request: $request,
+                );
             });
         } catch (ValidationException $exception) {
             if ($request->expectsJson()) {
@@ -83,7 +114,23 @@ class ImportedRegistrationController extends Controller
 
         try {
             app(RequestActivityLock::class)->runWithRecordLock($record, $request->user(), 'removing registration document', function () use ($record, $document, $request) {
+                $docRow = $document->getAttributes();
+                $archive = \App\Services\UserActivityLogger::archiveFile($document->disk, $document->path);
+                $recordBefore = $record->only(['status', 'has_physical_plate']);
                 $this->workflow->undo($record, $document, $request->user());
+                \App\Services\UserActivityLogger::record(
+                    module: 'Registration',
+                    action: 'imported_registration.undone',
+                    description: "Removed imported registration document ({$docRow['original_name']}) for vehicle CS #{$record->cs_no}.",
+                    subject: $record,
+                    subjectLabel: (string) $record->cs_no,
+                    beforeState: ['document_type' => $docRow['document_type'], 'original_name' => $docRow['original_name']],
+                    afterState: null,
+                    undoHandler: 'undo_imported_document_undone',
+                    undoPayload: ['document_row' => $docRow, 'archive' => $archive, 'record_id' => $record->id, 'record_before' => $recordBefore],
+                    actor: $request->user(),
+                    request: $request,
+                );
             });
         } catch (ValidationException $exception) {
             if ($request->expectsJson()) {

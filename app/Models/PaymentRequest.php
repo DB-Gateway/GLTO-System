@@ -37,6 +37,7 @@ class PaymentRequest extends Model
         'from_region',
         'brand',
         'request_series_code',
+        'request_series_code_canonical',
         'batch_no',
         'payment_mode',
         'check_pay_to',
@@ -90,6 +91,10 @@ class PaymentRequest extends Model
 
     protected static function booted(): void
     {
+        static::saving(function (self $request): void {
+            $request->request_series_code_canonical = RfpSeries::canonicalCode($request->request_series_code);
+        });
+
         static::saved(function (self $request): void {
             $request->computed_display_status = null;
             $request->computed_display_status_viewer = null;
@@ -277,8 +282,12 @@ class PaymentRequest extends Model
             }
         }
 
-        if ($this->request_type === 'LTO Fees - Short Payment' && in_array($this->status, ['Paid', 'Accomplished'], true)) {
-            return 'Accomplished';
+        if ($this->request_type === 'LTO Fees - Short Payment') {
+            if (in_array($this->status, ['Cancelled', 'Rejected'], true)) {
+                return $this->status;
+            }
+
+            return 'RFP Short Payment';
         }
 
         if (($this->request_type === 'LTO Registration Fees' && $this->isFinished())
@@ -348,12 +357,62 @@ class PaymentRequest extends Model
             && ! $this->isAwaitingTransfer();
     }
 
+    public function hasActiveOrSettledShortPayment(): bool
+    {
+        $this->loadMissing('shortPaymentRfps');
+
+        return $this->shortPaymentRfps->contains(
+            fn (self $sp) => ! in_array(strtoupper(trim((string) $sp->status)), ['CANCELLED', 'REJECTED'], true)
+        );
+    }
+
+    public function isExpectingShortPayment(): bool
+    {
+        return $this->request_type === 'LTO Registration Fees'
+            && $this->short_payment_decision === 'allowed'
+            && ! in_array($this->status, ['Cancelled', 'Rejected'], true)
+            && ! $this->hasActiveOrSettledShortPayment();
+    }
+
     public function isAwaitingTransfer(): bool
     {
-        return in_array($this->transfer_status, [AreaTransferRequest::STATUS_AWAITING_APPROVAL, AreaTransferRequest::STATUS_REJECTED], true)
-            || $this->activeTransferRequest()->exists()
-            || $this->latestTransferRequest?->isRejected()
-            || $this->records()->where(fn (Builder $records) => $records->awaitingTransfer())->exists();
+        if (in_array($this->transfer_status, [AreaTransferRequest::STATUS_AWAITING_APPROVAL, AreaTransferRequest::STATUS_REJECTED], true)) {
+            return true;
+        }
+
+        $hasActive = $this->relationLoaded('activeTransferRequest')
+            ? $this->activeTransferRequest !== null
+            : $this->activeTransferRequest()->exists();
+        if ($hasActive) {
+            return true;
+        }
+
+        if ($this->latestTransferRequest?->isRejected()) {
+            return true;
+        }
+
+        if ($this->relationLoaded('records')) {
+            foreach ($this->records as $record) {
+                if (in_array($record->transfer_status, [AreaTransferRequest::STATUS_AWAITING_APPROVAL, AreaTransferRequest::STATUS_REJECTED], true)) {
+                    return true;
+                }
+                if ($record->relationLoaded('activeTransferRequest') && $record->activeTransferRequest !== null) {
+                    return true;
+                }
+                if ($record->relationLoaded('latestTransferRequest') && $record->latestTransferRequest?->isRejected()) {
+                    return true;
+                }
+            }
+            // If every loaded record also has its transfer relations eager-loaded, no fallback query is needed.
+            $allTransfersLoaded = $this->records->every(
+                fn (LtoRecord $r): bool => $r->relationLoaded('activeTransferRequest') && $r->relationLoaded('latestTransferRequest')
+            );
+            if ($allTransfersLoaded) {
+                return false;
+            }
+        }
+
+        return $this->records()->where(fn (Builder $records) => $records->awaitingTransfer())->exists();
     }
 
     public function ownUnresolvedTransferRequest(): ?AreaTransferRequest
@@ -387,17 +446,9 @@ class PaymentRequest extends Model
         return $this->belongsTo(User::class, 'short_payment_decided_by');
     }
 
-    public function unpaidShortPayments()
-    {
-        $paidOrDoneStatuses = ['Paid', 'Released', 'Processing', 'To be verified', 'Closed', 'Completed', 'Registered', 'Finished', 'Cancelled', 'Rejected'];
-        $this->loadMissing('shortPaymentRfps');
-
-        return $this->shortPaymentRfps->filter(fn ($sp) => ! in_array($sp->status, $paidOrDoneStatuses, true));
-    }
-
     public function hasUnpaidShortPayments(): bool
     {
-        return $this->unpaidShortPayments()->isNotEmpty();
+        return false;
     }
 
     public function allRfpsPaid(): bool
@@ -422,7 +473,7 @@ class PaymentRequest extends Model
         }
 
         if ($this->request_type === 'LTO Fees - Short Payment') {
-            return $user->isLTOStaff() || $user->isLTOSupervisor() || $user->isITAdmin();
+            return false;
         }
 
         return ! in_array($this->status, ['Cancelled', 'Rejected'], true)

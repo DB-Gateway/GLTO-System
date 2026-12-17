@@ -179,8 +179,7 @@ class RegionalNotificationsTest extends TestCase
         $staff = $this->user(User::ROLE_LTO_STAFF, 'NCR');
         $dealer = $this->user(User::ROLE_DEALERS, 'NCR', ['branch' => 'HONDA MAKATI']);
         $otherDealer = $this->user(User::ROLE_DEALERS, 'NCR', ['branch' => 'HONDA ALABANG']);
-        $central = $this->user(User::ROLE_CENTRAL_ADMIN, 'NCR', ['brand' => 'HONDA']);
-        $otherBrand = $this->user(User::ROLE_CENTRAL_ADMIN, 'NCR', ['brand' => 'KIA']);
+        $central = $this->user(User::ROLE_CENTRAL_ADMIN, null);
         $cnc = $this->user(User::ROLE_CNC, User::CNC_LUZON);
 
         $record = LtoRecord::create([
@@ -210,7 +209,7 @@ class RegionalNotificationsTest extends TestCase
             ->assertJsonPath('notifications.0.kind', 'dealer_receipt_ready')->assertJsonPath('notifications.0.region', 'NCR');
         $this->actingAs($central)->getJson(route('notifications.index'))
             ->assertJsonPath('notifications.0.kind', 'transmitted')->assertJsonPath('notifications.0.region', 'NCR');
-        foreach ([$otherDealer, $otherBrand, $cnc] as $viewer) {
+        foreach ([$otherDealer, $cnc] as $viewer) {
             $this->actingAs($viewer)->getJson(route('notifications.index'))->assertJsonCount(0, 'notifications');
         }
     }
@@ -268,7 +267,7 @@ class RegionalNotificationsTest extends TestCase
         $this->assertDatabaseEmpty('web_push_subscriptions');
     }
 
-    private function user(string $role, string $region, array $overrides = []): User
+    private function user(string $role, ?string $region = null, array $overrides = []): User
     {
         return User::factory()->create(array_merge(['role' => $role, 'region' => $region], $overrides));
     }

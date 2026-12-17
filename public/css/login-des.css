@@ -161,6 +161,30 @@ input {
     text-align: center;
 }
 
+.brand-orb {
+    display: block;
+    width: 82px;
+    height: 82px;
+    margin: 0 auto 19px;
+    overflow: hidden;
+    border: 3px solid var(--gateway-red-500);
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 0 20px rgba(227, 28, 61, 0.25);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.brand-orb:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 0 25px rgba(227, 28, 61, 0.35);
+}
+
+.brand-orb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
 .brand-wordmark {
     display: block;
     width: min(210px, 74%);
@@ -180,6 +204,7 @@ input {
     height: auto;
     aspect-ratio: 6 / 1;
     object-fit: cover;
+    filter: brightness(0) invert(1);
 }
 
 .brand-kicker {
@@ -406,6 +431,7 @@ input {
 }
 
 .form-options a:focus-visible,
+.brand-orb:focus-visible,
 .brand-wordmark:focus-visible {
     outline: 2px solid var(--gateway-red-500);
     outline-offset: 3px;
@@ -457,6 +483,12 @@ input {
         padding: 27px 21px 22px;
     }
 
+    .brand-orb {
+        width: 72px;
+        height: 72px;
+        margin-bottom: 16px;
+    }
+
     .brand-wordmark {
         width: min(186px, 76%);
         margin-bottom: 12px;
@@ -478,6 +510,12 @@ input {
         padding-block: 24px 20px;
     }
 
+    .brand-orb {
+        width: 68px;
+        height: 68px;
+        margin-bottom: 13px;
+    }
+
     .brand-wordmark {
         width: min(176px, 70%);
         margin-bottom: 10px;
@@ -491,6 +529,12 @@ input {
 
     .login-card {
         padding: 14px 18px 12px;
+    }
+
+    .brand-orb {
+        width: 46px;
+        height: 46px;
+        margin-bottom: 6px;
     }
 
     .brand-wordmark {

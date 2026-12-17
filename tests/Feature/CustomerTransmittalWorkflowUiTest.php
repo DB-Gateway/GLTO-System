@@ -160,7 +160,7 @@ class CustomerTransmittalWorkflowUiTest extends TestCase
         ]))->assertOk();
 
         $previewPage->assertSee('data-rfp-mode="preview"', false)
-            ->assertSee('Transmittal OR/CR & Plate - Dealer')
+            ->assertSee('Transmittal to Dealer')
             ->assertSee('CS-GRP-01')
             ->assertSee('CS-GRP-02')
             ->assertSee('Edit details')
@@ -412,7 +412,7 @@ class CustomerTransmittalWorkflowUiTest extends TestCase
             $unsignedInitial->id => ['Pending Transmittal (LTO)', 'Awaiting signed scan'],
             $awaitingPlateConfirm->id => ['Pending Transmittal (Dealer)', 'Awaiting Physical Plate confirmation'],
             $awaitingDealerReceipt->id => ['Pending Transmittal (Dealer)', 'Awaiting Dealer Step 1 receipt'],
-            $plateReady->id => ['Pending Transmittal (LTO)', 'TRANSMITTAL OR/CR & Plate - Dealer'],
+            $plateReady->id => ['Pending Transmittal (LTO)', 'Transmittal to Dealer'],
             $unsignedPlate->id => ['Pending Transmittal (LTO)', 'Physical Plate · Awaiting signed scan'],
             $awaitingOriginalCr->id => ['Pending Transmittal (Dealer)', 'Awaiting Original CR confirmation'],
             $awaitingDealerCompletion->id => ['Pending Transmittal (Dealer)', 'Awaiting Dealer customer receiving'],
@@ -788,6 +788,41 @@ class CustomerTransmittalWorkflowUiTest extends TestCase
             ->assertSee('SCOPE-DEALER-LINKED')
             ->assertSee('SCOPE-CNC-UNLINKED')
             ->assertSee('SCOPE-CNC-LINKED');
+    }
+
+    public function test_lto_transmittal_section_renders_save_all_banner_and_upload_supports_json(): void
+    {
+        $staff = User::factory()->create(['role' => User::ROLE_LTO_STAFF, 'status' => 'active', 'region' => 'NCR']);
+        $record = $this->readyRecord($staff, ['transmittal_type' => 'Cash', 'cs_no' => 'CS-SAVE-ALL-1']);
+        $form = app(CustomerTransmittalWorkflow::class)->create($staff, [$record->id]);
+
+        $response = $this->actingAs($staff)->get(route('lto.show', [
+            'record' => $record,
+            'section' => 'transmittal',
+            'transmittal_id' => $form->id,
+            'from' => 'transmittals',
+        ]))->assertOk();
+
+        $xpath = $this->xpath($response);
+        $this->assertSame(1, $xpath->query('//div[@id="transmittal-pending-uploads-bar" and @data-transmittal-pending-bar]')->length);
+        $this->assertSame(1, $xpath->query('//button[@id="transmittal-banner-save-all-btn" and @data-transmittal-save-all-btn]')->length);
+        $this->assertSame(1, $xpath->query('//button[@id="transmittal-clear-all-drafts-btn" and @data-transmittal-clear-all-btn]')->length);
+
+        $file = UploadedFile::fake()->create('signed-transmittal.pdf', 100, 'application/pdf');
+        $uploadResponse = $this->actingAs($staff)
+            ->postJson(route('customer-transmittals.upload', $form), [
+                'document' => $file,
+                'return_record_id' => $record->id,
+                'from' => 'transmittals',
+            ])
+            ->assertOk()
+            ->assertJson([
+                'success' => true,
+            ])
+            ->assertJsonStructure(['success', 'message', 'redirect_url']);
+
+        $this->assertStringContainsString('/lto/'.$record->id, (string) $uploadResponse->json('redirect_url'));
+        $this->assertTrue($form->fresh()->isTransmitted());
     }
 
     private function readyRecord(User $user, array $overrides = []): LtoRecord

@@ -72,7 +72,7 @@ class RequestActivityLock
      * Run a callback while holding an activity lock on the payment request.
      * Throws ValidationException if another user is currently active.
      */
-    public function runWithRequestLock(PaymentRequest $rfp, User $user, string $action, Closure $callback, int $ttl = self::DEFAULT_TTL)
+    public function runWithRequestLock(PaymentRequest $rfp, User $user, string $action, Closure $callback, int $ttl = self::DEFAULT_TTL, bool $releaseOnFinish = true)
     {
         $conflict = $this->acquireRequest($rfp, $user, $action, $ttl);
         if ($conflict) {
@@ -86,7 +86,9 @@ class RequestActivityLock
         try {
             return $callback();
         } finally {
-            $this->releaseRequest($rfp, $user);
+            if ($releaseOnFinish) {
+                $this->releaseRequest($rfp, $user);
+            }
         }
     }
 
@@ -154,62 +156,96 @@ class RequestActivityLock
 
     /**
      * Check if another user in the same area is currently importing/uploading vehicle records.
+     *
+     * @param  list<string>|null  $areas
      */
-    public function checkAreaImport(User $user): ?array
+    public function checkAreaImport(User $user, ?array $areas = null): ?array
     {
-        $area = $this->userArea($user);
-        $payload = Cache::get($this->areaImportKey($area));
-        if (! is_array($payload)) {
-            return null;
+        $targetAreas = $areas !== null && $areas !== [] ? $areas : $this->userAreas($user);
+        $keysToCheck = array_values(array_unique([...$targetAreas, 'ALL']));
+
+        foreach ($keysToCheck as $area) {
+            $payload = Cache::get($this->areaImportKey($area));
+            if (! is_array($payload)) {
+                continue;
+            }
+            if ((int) ($payload['user_id'] ?? 0) === (int) $user->id) {
+                continue;
+            }
+
+            return $payload;
         }
 
-        if ((int) ($payload['user_id'] ?? 0) === (int) $user->id) {
-            return null;
-        }
-
-        return $payload;
+        return null;
     }
 
     /**
      * Run a callback while holding an area-level import lock.
+     *
+     * @param  list<string>|null  $areas
      */
-    public function runWithAreaImportLock(User $user, string $action, Closure $callback, int $ttl = 180)
+    public function runWithAreaImportLock(User $user, string $action, Closure $callback, int $ttl = 180, ?array $areas = null)
     {
-        $conflict = $this->checkAreaImport($user);
+        $targetAreas = $areas !== null && $areas !== [] ? $areas : $this->userAreas($user);
+        $conflict = $this->checkAreaImport($user, $targetAreas);
         if ($conflict) {
             $otherUser = $conflict['user_name'] ?? 'Another user';
             $otherAction = $conflict['action'] ?? 'importing';
-            $area = $this->userArea($user);
+            $area = $conflict['area'] ?? $this->userArea($user);
             throw ValidationException::withMessages([
                 'file' => "Another user ({$otherUser}) in the {$area} area is currently {$otherAction} vehicle records. Please wait until they finish.",
                 'token' => "Another user ({$otherUser}) in the {$area} area is currently {$otherAction} vehicle records. Please wait until they finish.",
             ]);
         }
 
-        $area = $this->userArea($user);
+        $displayArea = count($targetAreas) === 1 ? $targetAreas[0] : implode(', ', $targetAreas);
         $payload = [
             'user_id' => $user->id,
             'user_name' => $user->name,
             'action' => $action,
-            'area' => $area,
+            'area' => $displayArea,
             'started_at' => now()->timestamp,
             'expires_at' => now()->addSeconds($ttl)->timestamp,
         ];
-        Cache::put($this->areaImportKey($area), $payload, $ttl);
+        foreach ($targetAreas as $area) {
+            Cache::put($this->areaImportKey($area), $payload, $ttl);
+        }
 
         try {
             return $callback();
         } finally {
-            $stored = Cache::get($this->areaImportKey($area));
-            if (is_array($stored) && (int) ($stored['user_id'] ?? 0) === (int) $user->id) {
-                Cache::forget($this->areaImportKey($area));
+            foreach ($targetAreas as $area) {
+                $stored = Cache::get($this->areaImportKey($area));
+                if (is_array($stored) && (int) ($stored['user_id'] ?? 0) === (int) $user->id) {
+                    Cache::forget($this->areaImportKey($area));
+                }
             }
         }
     }
 
+    /** @return list<string> */
+    public function userAreas(User $user): array
+    {
+        if ($user->usesAreaCheckboxes()) {
+            if ($user->hasAllAreaAccess()) {
+                return ['ALL'];
+            }
+            $areas = $user->accessibleAreas();
+            if ($areas !== []) {
+                return $areas;
+            }
+        }
+
+        $single = $user->assignedArea() ?: RfpRates::canonicalArea((string) $user->region);
+
+        return $single !== '' ? [$single] : ['ALL'];
+    }
+
     public function userArea(User $user): string
     {
-        return $user->assignedArea() ?? RfpRates::canonicalArea((string) $user->region) ?? 'ALL';
+        $areas = $this->userAreas($user);
+
+        return count($areas) === 1 ? $areas[0] : implode(', ', $areas);
     }
 
     public function requestKey(int|string $rfpId): string

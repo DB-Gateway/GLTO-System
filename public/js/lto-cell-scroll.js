@@ -123,87 +123,142 @@
         header.dataset.sortField, header.querySelector('.unified-sort-link > span')?.textContent.trim() || 'Cell',
     ]));
 
+    let refreshFrame = null;
     function refreshKeyboardAccess() {
-        cells.forEach(cell => {
-            const overflowing = hasOverflow(scrollBounds(cell));
+        // Batch all layout reads before DOM attribute mutations to prevent layout thrashing.
+        const states = cells.map(cell => ({
+            cell,
+            overflowing: hasOverflow(scrollBounds(cell)),
+        }));
+        for (let i = 0; i < states.length; i++) {
+            const { cell, overflowing } = states[i];
             if (overflowing) {
-                cell.setAttribute('tabindex', '0');
-                cell.setAttribute('role', 'group');
-                cell.setAttribute('aria-label', `${headers.get(cell.parentElement.dataset.vehicleField) || 'Cell'} details. Scroll to view more.`);
-            } else {
+                if (cell.getAttribute('tabindex') !== '0') cell.setAttribute('tabindex', '0');
+                if (cell.getAttribute('role') !== 'group') cell.setAttribute('role', 'group');
+                const label = `${headers.get(cell.parentElement.dataset.vehicleField) || 'Cell'} details. Scroll to view more.`;
+                if (cell.getAttribute('aria-label') !== label) cell.setAttribute('aria-label', label);
+            } else if (cell.hasAttribute('tabindex')) {
                 cell.removeAttribute('tabindex');
                 cell.removeAttribute('role');
                 cell.removeAttribute('aria-label');
             }
-        });
+        }
         resumeHover();
     }
 
+    function scheduleKeyboardRefresh() {
+        if (refreshFrame !== null) return;
+        refreshFrame = window.requestAnimationFrame(() => {
+            refreshFrame = null;
+            refreshKeyboardAccess();
+        });
+    }
+
+    const cellByTd = new WeakMap();
     cells.forEach(cell => {
-        const box = cell.parentElement;
-        // Listen on the TD so hovering its padding or any nested control also works.
-        box.addEventListener('mouseenter', event => {
-            if (event.sourceCapabilities?.firesTouchEvents) return;
-            hovered = cell;
-            keyboardNavigation = false;
-            keyboardPaused = false;
-            manualPaused = false;
-            resumeHover();
-            resizeObserver?.observe(cell);
-        });
-        box.addEventListener('mouseleave', () => {
-            if (hovered !== cell) return;
+        if (cell.parentElement) cellByTd.set(cell.parentElement, cell);
+    });
+
+    function resolveCell(target) {
+        const td = target?.closest?.('td');
+        return td ? (cellByTd.get(td) || null) : null;
+    }
+
+    // Event delegation on the table replaces ~9 listeners per cell (~11,000+ listeners on large tables).
+    table.addEventListener('mouseover', event => {
+        if (event.sourceCapabilities?.firesTouchEvents) return;
+        const cell = resolveCell(event.target);
+        if (!cell || cell === hovered) return;
+        if (hovered) {
             stopAnimation();
-            hovered = null;
-            keyboardPaused = false;
-            manualPaused = false;
-            resizeObserver?.unobserve(cell);
-            if (!keyboardNavigation || !cell.contains(document.activeElement)) {
-                cell.scrollLeft = 0;
-                cell.scrollTop = 0;
+            resizeObserver?.unobserve(hovered);
+            if (!keyboardNavigation || !hovered.contains(document.activeElement)) {
+                hovered.scrollLeft = 0;
+                hovered.scrollTop = 0;
             }
-        });
-        box.addEventListener('mousedown', () => {
-            if (hovered !== cell) return;
-            pointerHeld = true;
-            keyboardPaused = false;
-            manualPaused = false;
-            stopAnimation();
-        });
-        box.addEventListener('focusin', () => {
-            if (hovered === cell && keyboardNavigation) {
-                keyboardPaused = true;
-                stopAnimation();
-            }
-        });
-        box.addEventListener('focusout', event => {
-            if (hovered === cell && !box.contains(event.relatedTarget)) {
-                keyboardPaused = false;
-                resumeAfterInteraction(200);
-            }
-        });
-        box.addEventListener('mousemove', () => {
-            if (hovered === cell && keyboardPaused && !pointerHeld) {
-                keyboardNavigation = false;
-                keyboardPaused = false;
-                resumeHover();
-            }
-        });
-        box.addEventListener('wheel', () => {
-            if (hovered !== cell) return;
-            manualPaused = true;
-            stopAnimation();
-        }, { passive: true });
-        box.addEventListener('touchstart', () => {
-            if (hovered !== cell) return;
-            manualPaused = true;
-            stopAnimation();
-        }, { passive: true });
-        box.addEventListener('keydown', () => {
-            if (hovered !== cell) return;
+        }
+        hovered = cell;
+        keyboardNavigation = false;
+        keyboardPaused = false;
+        manualPaused = false;
+        resumeHover();
+        resizeObserver?.observe(cell);
+    });
+
+    table.addEventListener('mouseout', event => {
+        if (!hovered) return;
+        const fromCell = resolveCell(event.target);
+        if (fromCell !== hovered) return;
+        const toCell = resolveCell(event.relatedTarget);
+        if (toCell === hovered) return;
+        const leaving = hovered;
+        stopAnimation();
+        hovered = null;
+        keyboardPaused = false;
+        manualPaused = false;
+        resizeObserver?.unobserve(leaving);
+        if (!keyboardNavigation || !leaving.contains(document.activeElement)) {
+            leaving.scrollLeft = 0;
+            leaving.scrollTop = 0;
+        }
+    });
+
+    table.addEventListener('mousedown', event => {
+        const cell = resolveCell(event.target);
+        if (!cell || hovered !== cell) return;
+        pointerHeld = true;
+        keyboardPaused = false;
+        manualPaused = false;
+        stopAnimation();
+    });
+
+    table.addEventListener('focusin', event => {
+        const cell = resolveCell(event.target);
+        if (cell && hovered === cell && keyboardNavigation) {
             keyboardPaused = true;
             stopAnimation();
-        });
+        }
+    });
+
+    table.addEventListener('focusout', event => {
+        const cell = resolveCell(event.target);
+        if (cell && hovered === cell && !cell.parentElement?.contains(event.relatedTarget)) {
+            keyboardPaused = false;
+            resumeAfterInteraction(200);
+        }
+    });
+
+    table.addEventListener('mousemove', event => {
+        const cell = resolveCell(event.target);
+        if (cell && hovered === cell && keyboardPaused && !pointerHeld) {
+            keyboardNavigation = false;
+            keyboardPaused = false;
+            resumeHover();
+        }
+    }, { passive: true });
+
+    table.addEventListener('wheel', event => {
+        const cell = resolveCell(event.target);
+        if (cell && hovered === cell) {
+            manualPaused = true;
+            stopAnimation();
+        }
+    }, { passive: true });
+
+    table.addEventListener('touchstart', event => {
+        const cell = resolveCell(event.target);
+        if (cell && hovered === cell) {
+            manualPaused = true;
+            stopAnimation();
+        }
+    }, { passive: true });
+
+    table.addEventListener('keydown', event => {
+        const cell = resolveCell(event.target);
+        if (cell && hovered === cell) {
+            keyboardPaused = true;
+            stopAnimation();
+        }
     });
 
     document.addEventListener('mousedown', () => { keyboardNavigation = false; }, true);
@@ -230,8 +285,8 @@
     });
     window.addEventListener('focus', () => resumeAfterInteraction(200));
     window.addEventListener('pagehide', stopAnimation);
-    const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(refreshKeyboardAccess) : null;
+    const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(scheduleKeyboardRefresh) : null;
     resizeObserver?.observe(table);
-    document.fonts?.ready.then(refreshKeyboardAccess);
-    refreshKeyboardAccess();
+    document.fonts?.ready.then(scheduleKeyboardRefresh);
+    scheduleKeyboardRefresh();
 })();

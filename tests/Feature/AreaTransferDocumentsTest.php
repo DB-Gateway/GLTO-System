@@ -197,7 +197,7 @@ class AreaTransferDocumentsTest extends TestCase
             return ++$attempts === 1 ? $storage->putFileAs(...$arguments) : false;
         });
         $failingStorage->shouldReceive('delete')->twice()->andReturnUsing(fn ($path) => $storage->delete($path));
-        Storage::shouldReceive('disk')->with('local')->andReturn($failingStorage);
+        Storage::set('local', $failingStorage);
 
         $this->actingAs($user)->post(route('transfers.store'), [
             'target_type' => 'vehicle', 'target_id' => $vehicle->id, 'to_area' => 'CEBU',

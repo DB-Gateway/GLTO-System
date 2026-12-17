@@ -126,9 +126,94 @@
 }
 
 /* Vehicle Show Layout: Main Column on Left & Sticky Processing Lifecycle on Right */
-.vehicle-show-actions .btn {
+.vehicle-show-header-bar {
+    margin-bottom: clamp(12px, 2vh, 20px);
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.vehicle-show-actions.rfp-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: clamp(6px, 0.6vw, 8px);
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.vehicle-show-actions.rfp-actions > * {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.vehicle-show-actions.rfp-actions > form {
+    display: flex;
+    margin: 0;
+    flex: 0 1 auto;
+}
+
+.vehicle-show-actions.rfp-actions > .btn,
+.vehicle-show-actions.rfp-actions > form > .btn {
     font-family: inherit;
-    line-height: 1.2;
+    line-height: 1.25;
+    white-space: nowrap;
+    justify-content: center;
+    text-align: center;
+    font-size: clamp(11px, 0.8vw, 12.5px);
+    padding: clamp(5px, 0.75vh, 8px) clamp(8px, 0.85vw, 12px);
+    min-height: clamp(30px, 4vh, 36px);
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+@media (max-width: 1200px) {
+    .vehicle-show-actions.rfp-actions {
+        justify-content: flex-start;
+    }
+
+    .vehicle-show-actions.rfp-actions > .btn,
+    .vehicle-show-actions.rfp-actions > form {
+        flex: 1 1 calc(33.333% - 8px);
+        min-width: 0;
+    }
+
+    .vehicle-show-actions.rfp-actions > form > .btn {
+        width: 100%;
+    }
+}
+
+@media (max-width: 768px) {
+    .vehicle-show-actions.rfp-actions > .btn,
+    .vehicle-show-actions.rfp-actions > form {
+        flex: 1 1 calc(50% - 8px);
+        min-width: 0;
+    }
+
+    .vehicle-show-actions.rfp-actions > .btn,
+    .vehicle-show-actions.rfp-actions > form > .btn {
+        white-space: normal;
+        font-size: clamp(11.5px, 2.8vw, 13px);
+        padding: clamp(6px, 0.8vh, 8px) 10px;
+    }
+}
+
+@media (max-height: 760px) {
+    .vehicle-show-header-bar {
+        margin-bottom: 12px;
+    }
+
+    .vehicle-show-actions.rfp-actions > .btn,
+    .vehicle-show-actions.rfp-actions > form > .btn {
+        min-height: 30px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+    }
 }
 
 .vehicle-show-grid-container {
@@ -144,6 +229,11 @@
     max-width: 1300px;
     margin-inline: auto;
     grid-template-columns: minmax(0, 1fr) clamp(300px, 28%, 360px);
+}
+
+.vehicle-show-grid-container--no-lifecycle,
+.unified-show-page.vehicle-show-grid-container--no-lifecycle {
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .vehicle-timeline-column {

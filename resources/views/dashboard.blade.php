@@ -582,6 +582,49 @@
         line-height: 1.4;
     }
 
+    /* LTO users: keep every dashboard card strictly in one row on all screen sizes. */
+    .dashboard-processing-overview--single-row.unified-stats {
+        grid-template-columns: none;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+        overflow: hidden;
+        padding-bottom: 6px;
+    }
+
+    .dashboard-processing-overview--single-row.unified-stats > * {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .dashboard-processing-overview--single-row .dashboard-ongoing-card {
+        padding: clamp(5px, 0.8vw, 10px);
+    }
+
+    .dashboard-processing-overview--single-row .dashboard-ongoing-heading {
+        gap: clamp(4px, 0.6vw, 8px);
+        font-size: clamp(10px, 1vw, 12px);
+    }
+
+    .dashboard-processing-overview--single-row .dashboard-ongoing-heading-copy,
+    .dashboard-processing-overview--single-row .dashboard-ongoing-status-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .dashboard-processing-overview--single-row .dashboard-ongoing-status {
+        gap: clamp(3px, 0.5vw, 7px);
+        padding: 3px clamp(3px, 0.5vw, 7px);
+        font-size: clamp(9px, 0.9vw, 11px);
+    }
+
+    @media (max-width: 760px) {
+        .dashboard-processing-overview--single-row .dashboard-ongoing-heading-icon,
+        .dashboard-processing-overview--single-row .dashboard-ongoing-subtext,
+        .dashboard-processing-overview--single-row .dashboard-ongoing-status-icon {
+            display: none;
+        }
+    }
+
     @media (max-width: 520px) {
         .dashboard-vehicle-options {
             grid-template-columns: 1fr;
@@ -664,7 +707,7 @@
             ],
             [
                 'type' => 'customer_transmittal_statuses',
-                'label' => 'Bank Transmittals',
+                'label' => 'Bank/Company Transmittals',
                 'statuses' => [
                     [
                         'label' => 'Pending',
@@ -720,7 +763,7 @@
                         'count' => $ltoTransmittalPendingCount,
                         'route' => 'customer-transmittals.index',
                         'params' => ['transmittal_status' => 'lto_pending'],
-                        'hint' => 'Awaiting the next signed transmittal from LTO',
+                        'hint' => 'Awaiting complete LTO confirmation and signed transmittals for all documents',
                         'tone' => '#d97706',
                         'icon' => 'clock',
                     ],
@@ -729,7 +772,7 @@
                         'count' => $ltoTransmittalCompletedCount,
                         'route' => 'customer-transmittals.index',
                         'params' => ['transmittal_status' => 'lto_transmitted'],
-                        'hint' => 'LTO uploaded the signed transmittal for the current step',
+                        'hint' => 'All registration documents confirmed and transmitted by LTO',
                         'tone' => '#0284c7',
                         'icon' => 'check-circle',
                     ],
@@ -792,7 +835,7 @@
                         'label' => 'For RFP Registration',
                         'count' => $forRequestCount,
                         'value' => 'for_request',
-                        'hint' => 'Ready to request registration RFP',
+                        'hint' => 'Ready to request RFP Registration',
                         'tone' => '#0d9488',
                         'icon' => 'plus-circle',
                     ],
@@ -800,7 +843,7 @@
                         'label' => 'For RFP Short Payment',
                         'count' => $forShortPaymentCount,
                         'value' => 'short_payment',
-                        'hint' => 'Vehicles with short payment request',
+                        'hint' => 'Drafted RFP Short Payments awaiting preview',
                         'tone' => '#d97706',
                         'icon' => 'alert-circle',
                     ],
@@ -838,8 +881,8 @@
                         'route' => 'customer-transmittals.index',
                         'params' => ['transmittal_status' => 'pending_transit'],
                         'hint' => $dashboardUser->isLtoUser()
-                            ? 'Awaiting LTO transmittal action (excludes vehicles on Dealer or CNC turn)'
-                            : 'Awaiting transmittal or receipt confirmation for the current step',
+                            ? 'Awaiting confirmation or signed transmittal for all registration documents'
+                            : 'Awaiting transmittal or receipt confirmation for all documents',
                         'tone' => '#d97706',
                         'icon' => 'clock',
                     ],
@@ -850,7 +893,7 @@
                         'params' => ['transmittal_status' => 'transmitted'],
                         'hint' => $dashboardUser->isLtoUser()
                             ? 'All registration documents transmitted by LTO'
-                            : 'Transmittals completed on Dealer customer receiving or CNC Bank Transmittal',
+                            : 'Transmittals completed on Dealer customer receiving or CNC Bank/Company Transmittal',
                         'tone' => '#0d9488',
                         'icon' => 'send',
                     ],
@@ -858,7 +901,7 @@
             ],
         ];
         if ($dashboardUser->can('view-area-transfers')) {
-            $isGlobalTransferAdmin = $dashboardUser->isITAdmin() || $dashboardUser->isLTOAdmin();
+            $isGlobalTransferAdmin = ($dashboardUser->isITAdmin() || $dashboardUser->isLTOAdmin()) && $dashboardUser->hasAllAreaAccess();
             $dashboardCards[] = [
                 'type' => 'transfer_statuses',
                 'label' => 'Registration Transfers',
@@ -866,29 +909,29 @@
                     [
                         'label' => 'Transfer out',
                         'count' => $transferOutCount,
-                        'hint' => 'Outgoing registration transfers',
+                        'hint' => 'Outgoing registration transfers awaiting acceptance',
                         'tone' => '#7c3aed',
                         'icon' => 'send',
                         'route' => 'transfers.index',
-                        'params' => ['transfer_type' => 'out'],
+                        'params' => ['transfer_type' => 'out', 'status' => 'awaiting-approval'],
                     ],
                     [
                         'label' => 'Transfer in',
                         'count' => $transferInCount,
-                        'hint' => 'Incoming registration transfers',
+                        'hint' => $isGlobalTransferAdmin
+                            ? 'Registration transfers awaiting acceptance'
+                            : 'Incoming transfer requests and returned transfers awaiting acceptance',
                         'tone' => '#0284c7',
                         'icon' => 'download',
                         'route' => 'transfers.index',
-                        'params' => $isGlobalTransferAdmin
-                            ? ['transfer_type' => 'in', 'status' => 'awaiting-approval']
-                            : ['transfer_type' => 'in'],
+                        'params' => ['transfer_type' => 'in', 'status' => 'awaiting-approval'],
                     ],
                 ],
             ];
         }
     }
 @endphp
-<section class="dashboard-processing-overview unified-stats-section stats-grid unified-stats unified-stats--requests" aria-label="Vehicle status summary">
+<section class="dashboard-processing-overview unified-stats-section stats-grid unified-stats unified-stats--requests {{ $dashboardUser->isLtoUser() ? 'dashboard-processing-overview--single-row' : '' }}" aria-label="Vehicle status summary">
     @foreach($dashboardCards as $card)
         @if(in_array(($card['type'] ?? null), ['vehicle_statuses', 'available_document_statuses', 'registration_statuses', 'transmittal_from_lto_statuses', 'original_cr_statuses', 'request_payment_statuses', 'transfer_statuses', 'customer_received_statuses', 'customer_transmittal_statuses'], true))
             @php
@@ -997,7 +1040,11 @@
                     <th scope="col" data-column-key="branch-region" data-default-width="200" data-min-width="170">Branch / Region</th>
                     <th scope="col" data-column-key="customer" data-default-width="240" data-min-width="180">Customer</th>
                     <th scope="col" data-column-key="release-date" data-default-width="150" data-min-width="130">Release Date</th>
-                    <th scope="col" data-column-key="total-initial-fee" data-default-width="180" data-min-width="150">Total Initial Fee</th>
+                    @if($cncDashboard)
+                        <th scope="col" data-column-key="outstanding-balance" data-default-width="180" data-min-width="150">Outstanding Balance</th>
+                    @else
+                        <th scope="col" data-column-key="total-initial-fee" data-default-width="180" data-min-width="150">Total Initial Fee</th>
+                    @endif
                 </tr>
             </thead>
             <tbody>
@@ -1054,7 +1101,11 @@
                         </td>
                         <td>{{ $rec->customer }}</td>
                         <td>{{ $rec->release_date?->format('M d, Y') ?: '-' }}</td>
-                        <td><strong>₱{{ number_format($rec->total_fee, 2) }}</strong></td>
+                        @if($cncDashboard)
+                            <td><strong>₱{{ number_format((float) ($rec->outstanding_balance ?? 0), 2) }}</strong></td>
+                        @else
+                            <td><strong>₱{{ number_format($rec->total_fee, 2) }}</strong></td>
+                        @endif
                     </tr>
                 @empty
                     <tr>
@@ -1064,6 +1115,11 @@
             </tbody>
         </table>
     </div>
+    @include('lto._table-pagination', [
+        'rows' => $recentRecords,
+        'actionRoute' => route('dashboard'),
+        'pageSizeId' => 'dashboardRecentPageSize',
+    ])
 </div>
 
 @can('manage-vehicle-records')

@@ -59,9 +59,9 @@
                     </div>
 
                     <div>
-                        <label for="email" class="profile-label">Company Email *</label>
+                        <label for="email" class="profile-label">Company Email</label>
                         <input id="email" name="email" type="email" class="profile-input"
-                            value="{{ old('email', $user->email) }}" required autocomplete="username">
+                            value="{{ old('email', $user->email) }}" autocomplete="username">
                         @error('email')
                         <p class="profile-error">{{ $message }}</p>
                         @enderror
@@ -81,19 +81,15 @@
                     <div>
                         <label class="profile-label">System Role</label>
                         <div class="profile-readonly">
-                            {{ $user->role }}
+                            {{ $user->roleLabel() }}
                         </div>
                     </div>
 
                     <div>
-                        <label class="profile-label">{{ $user->isCNC() ? 'Assigned Region' : 'Branch' }}</label>
+                        <label class="profile-label">{{ $user->isCNC() ? 'Assigned Region' : ($user->usesAreaCheckboxes() ? 'Area Access' : 'Branch') }}</label>
                         <div class="profile-readonly">
-                            @if($user->isCNC())
-                                {{ match ($user->cncGroup()) {
-                                    \App\Models\User::CNC_LUZON => 'Luzon',
-                                    \App\Models\User::CNC_VISMIN => 'VisMin',
-                                    default => 'Unassigned',
-                                } }}
+                            @if($user->usesAreaCheckboxes())
+                                {{ $user->areaAccessSummary() }}
                             @else
                                 {{ $user->branch ?: 'Not Set' }}
                             @endif

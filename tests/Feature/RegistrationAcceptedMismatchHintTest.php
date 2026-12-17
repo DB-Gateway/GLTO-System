@@ -220,6 +220,121 @@ class RegistrationAcceptedMismatchHintTest extends TestCase
         return [$rfp, $item];
     }
 
+    public function test_ignoring_an_accepted_mismatch_removes_only_that_fields_hint(): void
+    {
+        [$rfp, $item] = $this->registrationRequest();
+        $this->postJson(route('rfp.registration.upload', [$rfp, $item]), [
+            ...$this->pair(['color' => 'BLUE', 'engine_no' => 'OTHER-ENGINE']),
+            'physical_plate_confirmed' => '1',
+            'mismatch_acknowledged' => '1',
+        ])->assertOk();
+
+        $ignoreUrl = route('lto.accepted-mismatch.ignore', $item->record);
+        $this->get(route('lto.show', $item->record))->assertOk()
+            ->assertSee('data-accepted-mismatch="color"', false)
+            ->assertSee('data-accepted-mismatch="engine_no"', false)
+            ->assertSee('data-ignore-url="'.$ignoreUrl.'"', false)
+            ->assertSee('data-accepted-mismatch-ignore', false)
+            ->assertSee('>Ignore mismatch</button>', false);
+
+        $this->postJson($ignoreUrl, ['field' => 'color'])
+            ->assertOk()
+            ->assertJson([
+                'ignored' => true,
+                'field' => 'color',
+                'saved_value' => 'White',
+            ]);
+
+        $this->assertSame('White', $item->record->fresh()->color);
+        $this->assertSame('White', $item->fresh()->unit_snapshot['color']);
+
+        $this->get(route('lto.show', $item->record))->assertOk()
+            ->assertDontSee('data-accepted-mismatch="color"', false)
+            ->assertSee('data-accepted-mismatch="engine_no"', false)
+            ->assertSeeText('White');
+    }
+
+    public function test_ignoring_mismatch_keeps_saved_system_value_in_per_request_and_group_views(): void
+    {
+        [$rfp, $firstItem] = $this->registrationRequest();
+        $secondVehicle = [
+            ...$this->vehicle(),
+            'cs_no' => 'HINT-002',
+            'customer' => 'SECOND CUSTOMER',
+            'engine_no' => 'ENGINE-002',
+            'chassis_no' => 'MRHRV5899TT020449',
+            'mv_file_no' => '00987654321',
+            'plate_assignment' => 'NQV 9662',
+        ];
+        $secondRecord = LtoRecord::create([
+            ...$secondVehicle,
+            'status' => 'Under Registration',
+            'created_by' => $this->staff->id,
+        ]);
+        $secondItem = $rfp->items()->create([
+            'lto_record_id' => $secondRecord->id,
+            'unit_snapshot' => $secondVehicle,
+            'item_description' => 'Vehicle registration fees',
+            'amount' => 1000,
+        ]);
+
+        // Upload mismatched CRs for both vehicles in the same group RFP.
+        $this->postJson(route('rfp.registration.upload', [$rfp, $firstItem]), [
+            ...$this->pair(['chassis_no' => 'CHASSIS-WRONG-1']),
+            'mismatch_acknowledged' => '1',
+        ])->assertOk();
+
+        $secondCr = $this->pdfForVehicle($secondVehicle, 'certificate_of_registration', [
+            'chassis_no' => 'MRHRV5899TT0204',
+        ]);
+        $secondOr = $this->pdfForVehicle($secondVehicle, 'official_receipt');
+        $this->postJson(route('rfp.registration.upload', [$rfp, $secondItem]), [
+            'official_receipt' => $secondOr,
+            'certificate_of_registration' => $secondCr,
+            'has_physical_plate' => '1',
+            'physical_plate_confirmed' => '1',
+            'mismatch_acknowledged' => '1',
+        ])->assertOk();
+
+        $ignoreUrl = route('lto.accepted-mismatch.ignore', $secondRecord);
+
+        // Per-request view (?section=vehicle) and group view (?section=request&group_view=1) both expose the hint + ignore URL.
+        $this->get(route('lto.show', ['record' => $secondRecord, 'section' => 'vehicle']))->assertOk()
+            ->assertSee('data-accepted-mismatch="chassis_no"', false)
+            ->assertSee('data-ignore-url="'.$ignoreUrl.'"', false)
+            ->assertSeeText('MRHRV5899TT020449');
+
+        $this->get(route('lto.show', ['record' => $secondRecord, 'section' => 'request', 'group_view' => 1]))->assertOk()
+            ->assertSee('data-accepted-mismatch="chassis_no"', false)
+            ->assertSee('data-ignore-url="'.$ignoreUrl.'"', false)
+            ->assertSeeText('MRHRV5899TT020449');
+
+        // Ignore the mismatch on the second vehicle.
+        $this->postJson($ignoreUrl, ['field' => 'chassis_no'])
+            ->assertOk()
+            ->assertJson([
+                'ignored' => true,
+                'field' => 'chassis_no',
+                'saved_value' => 'MRHRV5899TT020449',
+            ]);
+
+        // Saved system value must be preserved identically on the record and snapshot (never replaced with proposed document value).
+        $this->assertSame('MRHRV5899TT020449', $secondRecord->fresh()->chassis_no);
+        $this->assertSame('MRHRV5899TT020449', $secondItem->fresh()->unit_snapshot['chassis_no']);
+
+        // Per-request view keeps the saved system value and removes the hint.
+        $this->get(route('lto.show', ['record' => $secondRecord, 'section' => 'vehicle']))->assertOk()
+            ->assertDontSee('data-accepted-mismatch="chassis_no"', false)
+            ->assertSeeText('MRHRV5899TT020449');
+
+        // Group view keeps the saved system value, removes the second vehicle's hint, and leaves the first vehicle's hint intact.
+        $firstIgnoreUrl = route('lto.accepted-mismatch.ignore', $firstItem->record);
+        $this->get(route('lto.show', ['record' => $secondRecord, 'section' => 'request', 'group_view' => 1]))->assertOk()
+            ->assertDontSee('data-ignore-url="'.$ignoreUrl.'"', false)
+            ->assertSee('data-ignore-url="'.$firstIgnoreUrl.'"', false)
+            ->assertSeeText('MRHRV5899TT020449');
+    }
+
     private function vehicle(): array
     {
         return [
@@ -237,12 +352,18 @@ class RegistrationAcceptedMismatchHintTest extends TestCase
             'official_receipt' => $this->pdf('official_receipt'),
             'certificate_of_registration' => $this->pdf('certificate_of_registration', $certificateChanges),
             'has_physical_plate' => '1',
+            'physical_plate_confirmed' => '1',
         ];
     }
 
     private function pdf(string $type, array $changes = []): UploadedFile
     {
-        $vehicle = [...$this->vehicle(), ...$changes];
+        return $this->pdfForVehicle($this->vehicle(), $type, $changes);
+    }
+
+    private function pdfForVehicle(array $baseVehicle, string $type, array $changes = []): UploadedFile
+    {
+        $vehicle = [...$baseVehicle, ...$changes];
         $text = ($type === 'official_receipt' ? "OFFICIAL RECEIPT\nRECEIVED FROM: " : "CERTIFICATE OF REGISTRATION\nOWNER'S NAME: ").
             $vehicle['customer']."\nADDRESS: ".$vehicle['address']."\nCOLOR: ".$vehicle['color'].
             "\nPLATE NO.: ".$vehicle['plate_assignment']."\nFILE NO.: ".$vehicle['mv_file_no'];
@@ -253,6 +374,6 @@ class RegistrationAcceptedMismatchHintTest extends TestCase
         file_put_contents($path, "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n%TEST-TEXT\n".$text);
         $this->beforeApplicationDestroyed(fn () => @unlink($path));
 
-        return new UploadedFile($path, 'SAMPLE CUSTOMER '.($type === 'official_receipt' ? 'OR' : 'CR').'.pdf', 'application/pdf', null, true);
+        return new UploadedFile($path, $vehicle['customer'].' '.($type === 'official_receipt' ? 'OR' : 'CR').'.pdf', 'application/pdf', null, true);
     }
 }

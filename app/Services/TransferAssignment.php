@@ -11,22 +11,22 @@ use Illuminate\Validation\ValidationException;
 
 class TransferAssignment
 {
-    public function assignees(User $supervisor): Collection
+    public function assignees(User $supervisor, ?string $targetArea = null): Collection
     {
         return User::query()->whereRaw('LOWER(TRIM(status)) = ?', ['active'])
             ->where(fn ($query) => $query->where('role', User::ROLE_LTO_STAFF)->orWhere('id', $supervisor->id))
             ->orderBy('name')->get()
-            ->filter(fn (User $user) => $this->isEligible($user, $supervisor))->values();
+            ->filter(fn (User $user) => $this->isEligible($user, $supervisor, $targetArea))->values();
     }
 
-    public function validateAssignee(?int $id, User $supervisor): void
+    public function validateAssignee(?int $id, User $supervisor, ?string $targetArea = null): void
     {
         if ($id === null) {
             return;
         }
 
         $assignee = User::find($id);
-        if (! $assignee || ! $this->isEligible($assignee, $supervisor)) {
+        if (! $assignee || ! $this->isEligible($assignee, $supervisor, $targetArea)) {
             throw ValidationException::withMessages([
                 'assigned_to' => 'Choose an active LTO Staff member in your area or assign the transfer to yourself.',
             ]);
@@ -58,7 +58,7 @@ class TransferAssignment
                 }
                 $history[] = ['assigned_to' => $current->assigned_to];
             }
-            $this->validateAssignee($assigneeId, $supervisor);
+            $this->validateAssignee($assigneeId, $supervisor, $current->to_area);
 
             $current->update([
                 'assigned_to' => $assigneeId,
@@ -70,11 +70,21 @@ class TransferAssignment
         });
     }
 
-    private function isEligible(User $user, User $supervisor): bool
+    private function isEligible(User $user, User $supervisor, ?string $targetArea = null): bool
     {
-        return strtolower(trim((string) $user->status)) === 'active'
-            && ($user->isLTOStaff() || $user->id === $supervisor->id)
-            && $supervisor->assignedArea() !== null
-            && $user->assignedArea() === $supervisor->assignedArea();
+        $supervisorAreas = $supervisor->accessibleAreas();
+        $userAreas = $user->accessibleAreas();
+
+        if (strtolower(trim((string) $user->status)) !== 'active'
+            || (! $user->isLTOStaff() && $user->id !== $supervisor->id)
+            || $supervisorAreas === []) {
+            return false;
+        }
+
+        if ($targetArea !== null && trim($targetArea) !== '') {
+            return $supervisor->canAccessArea($targetArea) && $user->canAccessArea($targetArea);
+        }
+
+        return array_intersect($supervisorAreas, $userAreas) !== [];
     }
 }

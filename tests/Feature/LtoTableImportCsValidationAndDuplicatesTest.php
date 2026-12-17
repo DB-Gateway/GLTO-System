@@ -6,6 +6,7 @@ use App\Models\FeeModelAlias;
 use App\Models\LtoRecord;
 use App\Models\PaymentRequest;
 use App\Models\User;
+use App\Services\EmergencyUploadBackup;
 use App\Services\RfpRates;
 use App\Services\VehicleFeeCatalog;
 use App\Services\VehicleSpreadsheet;
@@ -45,6 +46,28 @@ class LtoTableImportCsValidationAndDuplicatesTest extends TestCase
             }
         }
         parent::tearDown();
+    }
+
+    public function test_valid_import_keeps_a_private_copy_of_the_original_workbook(): void
+    {
+        $rows = $this->yanaRows();
+        foreach (range(1, 5) as $row) {
+            $rows[$row][5] = sprintf('YANA%03d', $row);
+        }
+        $file = $this->workbook($rows);
+
+        $this->actingAs($this->staff('CAMARINES SUR', 'Maria Santos'))->post(route('lto.import'), [
+            'file' => $file,
+            'save_as_draft' => 1,
+        ])->assertOk()->assertViewIs('lto.import-review');
+
+        $disk = Storage::disk('recovery_backups');
+        $copies = iterator_to_array(app(EmergencyUploadBackup::class)->pending($disk));
+        $this->assertCount(1, $copies);
+        $directory = array_key_first($copies);
+        $this->assertSame('vehicle-imports', $copies[$directory]['area']);
+        $this->assertSame($file->getClientOriginalName(), $copies[$directory]['original_name']);
+        $this->assertSame($file->getContent(), $disk->get($directory.'/file'));
     }
 
     public static function csNumbersWithSpaces(): array

@@ -13,6 +13,7 @@ use App\Services\LtoRequestWorkflow;
 use App\Services\ProcessingNotifications;
 use App\Services\RfpRates;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Auth;
 use Throwable;
 
 class LtoWorkflowObserver
@@ -51,7 +52,7 @@ class LtoWorkflowObserver
     private function publishAfterCommit(Model $subject, array $changes): void
     {
         $previousStatus = $subject->getRawOriginal('status');
-        $actor = auth()->id();
+        $actor = Auth::id();
 
         // The workflow may still be linking vehicles or documents when the model fires its event.
         $subject->getConnection()->afterCommit(function () use ($subject, $changes, $previousStatus, $actor) {
@@ -78,11 +79,11 @@ class LtoWorkflowObserver
         $area = RfpRates::canonicalArea((string) $request->from_region);
         $reference = $request->request_series_code ?: $request->rfp_number;
         $short = $request->request_type === LtoRequestWorkflow::SHORT_PAYMENT;
-        $label = $short ? 'Short payment request' : 'Payment request';
-        $processor = fn (User $user) => $user->assignedArea() === $area && $user->can('finish-lto-requests');
-        $approver = fn (User $user) => ($user->isITAdmin() || $user->assignedArea() === $area)
+        $label = $short ? 'RFP Short Payment' : 'RFP Registration';
+        $processor = fn (User $user) => $user->canAccessArea($area) && $user->can('finish-lto-requests');
+        $approver = fn (User $user) => ($user->isITAdmin() || $user->canAccessArea($area))
             && $user->can('approve-payment-requests');
-        $payer = fn (User $user) => ($user->isITAdmin() || $user->assignedArea() === $area)
+        $payer = fn (User $user) => ($user->isITAdmin() || $user->canAccessArea($area))
             && $request->canBeMarkedPaidBy($user);
         $registrationViewer = fn (User $user) => $processor($user) || $user->isDealerPortalViewer();
 
@@ -96,9 +97,9 @@ class LtoWorkflowObserver
         $status = $changes['status'] ?? null;
         $notice = match ($status) {
             PaymentRequest::STATUS_FOR_APPROVAL => ['new_request', "{$label} awaiting approval", 'is ready for approval', $approver],
-            'Approved' => ['rfp_approved', "{$label} approved", $short ? 'is ready to be marked Accomplished' : 'is ready for payment', $payer],
+            'Approved' => ['rfp_approved', "{$label} approved", $short ? 'has an RFP Short Payment' : 'is ready for payment', $short ? $processor : $payer],
             'Paid' => $short
-                ? ['stage_completed', 'Short payment accomplished', 'has been marked Accomplished', $processor]
+                ? ['stage_completed', 'RFP Short Payment requested', 'has an RFP Short Payment', $processor]
                 : ['rfp_paid', 'Payment recorded', 'has been paid. Registration can continue', $processor],
             'To be verified' => ['registration_review', 'Registration documents ready for review', 'has documents ready to verify', $processor],
             'Registered', 'Closed', 'Completed' => $short ? null
@@ -129,9 +130,9 @@ class LtoWorkflowObserver
         $to = RfpRates::canonicalArea($transfer->to_area);
         $reference = $transfer->request_series_code ?: 'Transfer #'.$transfer->id;
         $message = "{$reference} from {$from} to {$to}";
-        $origin = fn (User $user) => $user->assignedArea() === $from && $user->can('request-area-transfers')
+        $origin = fn (User $user) => $user->canAccessArea($from) && $user->can('request-area-transfers')
             && ($user->isLTOSupervisor() || (int) $transfer->requested_by === $user->id || (int) $transfer->vehicle?->created_by === $user->id);
-        $destination = fn (User $user) => $user->assignedArea() === $to && $user->can('transfer-area-requests');
+        $destination = fn (User $user) => $user->canAccessArea($to) && $user->can('transfer-area-requests');
 
         if (array_key_exists('status', $changes) || array_key_exists('assigned_to', $changes)) {
             $this->notifications->retireReminders($transfer, $transfer->isAwaitingApproval() ? [] : ['transfer_review']);
@@ -159,7 +160,7 @@ class LtoWorkflowObserver
         if ((($changes['status'] ?? null) === AreaTransferRequest::STATUS_ACCEPTED || array_key_exists('assigned_to', $changes))
             && $transfer->isAccepted() && $transfer->assigned_to) {
             $this->notifications->send($transfer, 'transfer_assigned', 'Area transfer assigned to you', "{$message} is ready for you to process.", $to,
-                fn (User $user) => $user->id === $transfer->assigned_to && $user->assignedArea() === $to
+                fn (User $user) => $user->id === $transfer->assigned_to && $user->canAccessArea($to)
                     && $user->can('manage-vehicle-records'), $actor);
         }
     }
@@ -182,11 +183,13 @@ class LtoWorkflowObserver
         }
 
         $eligibleDealerReceiptIds = [];
-        if ($transmitted && ! $transmittal->isOriginalCr()) {
+        if ($transmitted && ! $transmittal->isOriginalCr() && ! $transmittal->isTransferred()) {
             $candidateIds = $records
-                ->filter(fn (LtoRecord $vehicle) => $transmittal->isPhysicalPlate()
-                    ? $vehicle->dealer_received_plate_at === null
-                    : ! $vehicle->dealerReceiptSaved())
+                ->filter(fn (LtoRecord $vehicle) => match (true) {
+                    $transmittal->isMixedFollowUp() => ! $vehicle->transmittalReceiptConfirmed($transmittal),
+                    $transmittal->isPhysicalPlate() => $vehicle->dealer_received_plate_at === null,
+                    default => ! $vehicle->dealerReceiptSaved(),
+                })
                 ->modelKeys();
             if ($candidateIds !== []) {
                 $eligibleDealerReceiptIds = array_flip(
@@ -198,12 +201,33 @@ class LtoWorkflowObserver
             }
         }
 
-        foreach ($records->groupBy(fn (LtoRecord $record) => RfpRates::canonicalArea((string) $record->region)) as $area => $vehicles) {
+        if ($transmittal->isTransferred()) {
+            if ($transmitted) {
+                $toArea = RfpRates::canonicalArea((string) ($transmittal->document_plan['to_area'] ?? ''));
+                $fromArea = RfpRates::canonicalArea((string) ($transmittal->document_plan['from_area'] ?? ''));
+                if ($toArea !== '') {
+                    $this->notifications->send(
+                        $transmittal,
+                        'transfer_returned',
+                        'Returned transfer ready in Area Transfers',
+                        "{$reference} from {$fromArea} LTO is ready to Transmit in Area Transfers.",
+                        $toArea,
+                        fn (User $user) => $user->canAccessArea($toArea) && $user->can('view-area-transfers'),
+                        $actor
+                    );
+                }
+            }
+
+            return;
+        }
+
+        $originArea = $transmittal->document_plan['origin_area'] ?? null;
+        foreach ($records->groupBy(fn (LtoRecord $record) => $originArea ?? RfpRates::canonicalArea((string) $record->region)) as $area => $vehicles) {
             $isCncTransmittal = $transmittal->isCncDestination();
             $this->notifications->send($transmittal, $transmitted ? 'transmitted' : 'transmittal_pending',
                 $transmitted ? 'Signed transmittal uploaded' : 'Transmittal awaiting signed copy',
                 $transmitted ? "{$reference} has a signed transmittal on file." : "{$reference} needs a signed copy.",
-                $area, fn (User $user) => ($user->assignedArea() === $area && $user->can('finish-lto-requests'))
+                $area, fn (User $user) => ($user->canAccessArea($area) && $user->can('finish-lto-requests'))
                     || ($transmitted && $isCncTransmittal && $user->isCNC() && in_array($area, $user->cncAreas(), true))
                     || ($transmitted && ! $isCncTransmittal && ($user->isCentralAdmin() || $user->isGM())), $actor);
 
@@ -231,7 +255,7 @@ class LtoWorkflowObserver
     {
         $area = RfpRates::canonicalArea((string) $vehicle->region);
         $reference = 'CS #'.$vehicle->cs_no;
-        $processor = fn (User $user) => $user->assignedArea() === $area && $user->can('finish-lto-requests');
+        $processor = fn (User $user) => $user->canAccessArea($area) && $user->can('finish-lto-requests');
         if (array_key_exists('dealer_receipt_completed_at', $changes)
             || array_key_exists('dealer_receipt_saved_at', $changes)
             || array_key_exists('dealer_received_plate_at', $changes)) {
@@ -251,10 +275,10 @@ class LtoWorkflowObserver
         if (array_key_exists('bank_transmittal_completed_at', $changes)) {
             $confirmed = $vehicle->bank_transmittal_completed_at !== null;
             $this->notifications->send($vehicle, 'bank_transmittal_changed',
-                $confirmed ? 'Bank transmittal confirmed by CNC' : 'Bank transmittal confirmation undone',
+                $confirmed ? 'Bank/Company transmittal confirmed by CNC' : 'Bank/Company transmittal confirmation undone',
                 $confirmed
-                    ? "{$reference} bank transmittal was confirmed by CNC."
-                    : "{$reference} bank transmittal confirmation was undone.",
+                    ? "{$reference} bank/company transmittal was confirmed by CNC."
+                    : "{$reference} bank/company transmittal confirmation was undone.",
                 $area, $processor, $actor);
 
             return;

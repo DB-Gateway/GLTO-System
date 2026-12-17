@@ -21,6 +21,7 @@ Updated on 2026-11-04 from `Active_Business_Units_110426.xlsx`. The active deale
 - **CNC - Luzon (6 areas, 53 dealers)**: `NCR` (26), `SOUTH LUZON` (16), `NORTH LUZON` (6), `CAMARINES SUR` (3), `ISABELA` (1), `PALAWAN` (1)
 - **CNC - VisMin (4 areas, 42 dealers)**: `CEBU` (21), `DAVAO` (9), `CAGAYAN DE ORO` (8), `NEGROS` (4)
 - Each dealer's designated LTO office is `LTO {AREA} Department` (`LTO Supervisor` + `LTO Staff` assigned to the dealer's area).
+- Every branch's isolated account circle consists of its branch-specific `Dealers` and `GM` accounts (95 each), linked to that branch's designated `LTO {AREA} Department` and `CNC` group (`Luzon` or `VisMin`). `Central Admin` is a single view-only account (`centraladmin`) with access across all branches.
 
 ## Counts
 

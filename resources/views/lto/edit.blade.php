@@ -1,5 +1,9 @@
 @extends('layouts.app')
 
+@push('styles')
+    <link rel="stylesheet" href="{{ asset('css/rfp.css') }}?v={{ filemtime(public_path('css/rfp.css')) }}">
+@endpush
+
 @section('content')
 @php
     $composerReturnUrl = !empty($composerReturnParams) ? route('lto.index', $composerReturnParams) : null;
@@ -33,7 +37,7 @@
                 <div class="table-card" style="margin-bottom: 20px; padding: 18px;" data-physical-plate-editor
                      data-saved-value="{{ $record->has_physical_plate ? '1' : '0' }}"
                      data-cs-no="{{ $record->cs_no }}">
-                    <label style="font-size: 13px; font-weight: 700; color: #1e293b; display: block; margin-bottom: 8px;">Physical Plate Available</label>
+                    <label style="font-size: 13px; font-weight: 700; color: #1e293b; display: block; margin-bottom: 8px;">Physical Plate Available <x-vehicle-field-edit-history field="has_physical_plate" :history-details="$fieldEditHistories['has_physical_plate'] ?? []" /></label>
                     <input type="hidden" name="physical_plate_confirmed" value="0" data-physical-plate-confirmed>
                     <div style="display: flex; align-items: center; gap: 10px;">
                         <input type="checkbox" name="has_physical_plate" value="1" id="has_physical_plate_checkbox" data-physical-plate-checkbox @checked(old('has_physical_plate', $record->has_physical_plate))>
@@ -59,4 +63,5 @@
         @include('lto._imported-registration-replacement')
     @endcan
 </div>
+@include('components.vehicle-field-edit-history-modal')
 @endsection

@@ -55,13 +55,13 @@ test('Step 1 keeps OR and CR Copy and routes each allowed combination of optiona
 
     // Zero balance: always Dealer (CNC option hidden/disabled), 1-step when both Original CR + Plate checked
     assert.equal(destSelect.querySelector('option[value="cnc"]').disabled, true);
-    assert.equal(find('h1').textContent, 'Transmittal OR + CR Copy - Dealer');
+    assert.equal(find('h1').textContent, 'Transmittal to Dealer');
     change(original, true);
-    assert.equal(find('h1').textContent, 'Transmittal OR + CR Copy + Original CR - Dealer');
+    assert.equal(find('h1').textContent, 'Transmittal to Dealer');
     assert.equal(find('input[name="type"]').value, 'cash');
     assert.match(find('[data-transmittal-document-routing]').textContent, /2-step transmittal/);
     change(plate, true);
-    assert.equal(find('h1').textContent, 'Transmittal OR + CR Copy + Original CR + Physical Plate - Dealer');
+    assert.equal(find('h1').textContent, 'Transmittal to Dealer');
     assert.match(find('[data-transmittal-document-routing]').textContent, /1-step transmittal/);
     assert.equal(find('[data-preview-doc="received_cr"]').textContent, 'Yes');
     assert.equal(find('[data-preview-doc="received_or"]').textContent, 'Yes');
@@ -72,14 +72,14 @@ test('Step 1 keeps OR and CR Copy and routes each allowed combination of optiona
     change(paid, false);
     assert.equal(original.disabled, true);
     assert.equal(destSelect.querySelector('option[value="cnc"]').disabled, true);
-    assert.equal(find('h1').textContent, 'Transmittal OR + CR Copy + Physical Plate - Dealer');
+    assert.equal(find('h1').textContent, 'Transmittal to Dealer');
     assert.equal(find('[data-preview-doc="received_cr"]').textContent, 'No');
     assert.equal(find('[data-preview-doc="received_plate"]').textContent, 'Yes');
     assert.match(find('[data-transmittal-document-routing]').textContent, /2-step transmittal.*Step 2 \(final\) sends Original CR to CNC/);
 
     // Unchecking Physical Plate on outstanding balance yields 3-step: Dealer OR+CR -> Dealer Physical Plate -> CNC Original CR (final)
     change(plate, false);
-    assert.equal(find('h1').textContent, 'Transmittal OR + CR Copy - Dealer');
+    assert.equal(find('h1').textContent, 'Transmittal to Dealer');
     assert.match(find('[data-transmittal-document-routing]').textContent, /3-step transmittal.*Step 2 sends Physical Plate to Dealer.*Step 3 \(final\) sends Original CR to CNC/);
 });
 
@@ -271,7 +271,7 @@ test('keeps all document columns visible and toggles Yes/No values on transmitta
             </form>
             <div id="rfpLivePreview">
                 <article class="transmittal-paper" data-customer-transmittal data-paper-type="financing">
-                    <h1>Transmittal OR/CR - CNC</h1>
+                    <h1>Transmittal to C&amp;C</h1>
                     <p class="transmittal-subtitle"></p>
                     <table class="transmittal-vehicles">
                         <thead><tr>

@@ -1,5 +1,4 @@
-.rfp-page{max-width:100%;width:100%;margin:0;color:#182230}.rfp-page-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;margin-bottom:22px}.rfp-page-heading h1{font-size:23px;font-weight:800;letter-spacing:-.6px;margin:0}.rfp-page-heading p{font-size:13px;color:#64748b;margin:6px 0 0}.rfp-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.rfp-section{background:#fff;border:1px solid var(--line,#e2e8f0);border-radius:12px;margin-bottom:20px;overflow:hidden}.rfp-section-body{padding:22px}.rfp-section-title{font-size:15px;font-weight:800;margin:0 0 17px}.rfp-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:17px}.rfp-fields label,.rfp-field-label{display:block;font-size:12px;font-weight:700;margin-bottom:7px;color:#334155}.rfp-fields .form-control{width:100%;box-sizing:border-box}.rfp-fields .span-2{grid-column:span 2}.rfp-fields .span-all{grid-column:1/-1}.rfp-hint{font-size:11px;color:#64748b;line-height:1.6;margin:6px 0 0}.rfp-muted-field{background:#f8fafc!important;color:#475569}.rfp-switch-bar{padding:17px 22px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;background:#171b24;color:white;border-radius:12px;margin-bottom:20px}.rfp-switch-bar strong{font-size:14px}.rfp-switch-bar p{font-size:12px;color:#cbd5e1;margin:5px 0 0}.rfp-switch-label{display:flex;align-items:center;gap:10px;font-size:13px;cursor:pointer}.rfp-switch{position:relative;display:inline-block;width:45px;height:25px;flex-shrink:0}.rfp-switch input{opacity:0;width:0;height:0}.rfp-switch-track{position:absolute;inset:0;background:#64748b;border-radius:20px;transition:.2s}.rfp-switch-track:before{content:"";position:absolute;width:19px;height:19px;top:3px;left:3px;border-radius:50%;background:white;transition:.2s}.rfp-switch input:checked+.rfp-switch-track{background:var(--red,#c41721)}.rfp-switch input:checked+.rfp-switch-track:before{transform:translateX(20px)}.rfp-switch input:focus-visible+.rfp-switch-track{outline:3px solid #94a3b8;outline-offset:3px}.rfp-rate-card{padding:20px 22px;background:#fbfcfe;border-top:1px solid #e2e8f0}.rfp-rate-heading{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:13px}.rfp-rate-heading strong{font-size:13px}.rfp-rate-chips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.rfp-rate-chips div{background:white;padding:11px 13px;border:1px solid #e2e8f0;border-radius:7px}.rfp-rate-chips small{display:block;font-size:10px;color:#64748b;margin-bottom:5px}.rfp-rate-chips b{font-size:14px}.rfp-rate-chips .total{border-color:#fecaca;background:#fff5f5;color:var(--red,#b91c1c)}.rfp-total-bar{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:20px 22px;border-top:1px solid #e2e8f0;background:#fffafa}.rfp-total-bar strong{font-size:24px;color:var(--red,#b91c1c)}.rfp-amount-words{font-size:12px;color:#475569;margin:7px 0 0;max-width:650px;line-height:1.6}.rfp-tabs{display:flex;gap:6px;margin-bottom:16px;border-bottom:1px solid #e2e8f0}.rfp-tabs button,.rfp-tabs a{border:0;border-bottom:3px solid transparent;background:none;font:600 13px Inter,sans-serif;color:#64748b;padding:12px 16px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}.rfp-tabs button[aria-selected=true],.rfp-tabs a[aria-selected=true],.rfp-tabs a.is-active{color:var(--red,#b91c1c);border-color:var(--red,#b91c1c)}.rfp-reference th,.rfp-reference td{white-space:normal;min-width:100px;vertical-align:top}.rfp-reference td:first-child{font-weight:800}.rfp-reference .rate-total{font-weight:800;color:var(--red,#b91c1c)}.rfp-reference .wide{min-width:210px}.rfp-notice{border:1px solid #fde68a;background:#fffbeb;color:#92400e;padding:13px 16px;border-radius:8px;font-size:12px;line-height:1.7;margin-bottom:18px}.rfp-upload{border:2px dashed #d7dce4;background:#fafbfc;border-radius:10px;padding:26px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:20px}.rfp-upload h3{font-size:15px;margin:0 0 7px}.rfp-upload p{font-size:12px;color:#64748b;margin:0 0 14px}.rfp-accounts input{min-width:90px;width:100%;box-sizing:border-box}.rfp-accounts .description{min-width:240px}.rfp-remove{background:white;border:1px solid #fecaca;border-radius:5px;padding:8px;color:#b91c1c;cursor:pointer;font:600 11px Inter,sans-serif}.rfp-document{position:relative;isolation:isolate;max-width:980px;background:white;border:1px solid #cbd5e1;padding:35px;margin:0 auto;color:#171717;font-family:Arial,sans-serif;overflow:hidden}.rfp-document-header{display:grid;grid-template-columns:130px 1fr 130px;align-items:center;gap:20px;text-align:center;margin-bottom:28px}.rfp-document-header img{width:130px;max-height:85px;object-fit:contain}.rfp-document-header h2{font-size:17px;margin:0 0 5px}.rfp-document-header p{font-size:13px;font-weight:700;margin:0}.rfp-document-meta{display:grid;grid-template-columns:1.1fr 1fr;gap:24px;font-size:12px}.rfp-document dl{margin:0}.rfp-document dt{font-weight:700;font-size:11px;color:#525252;margin-top:12px}.rfp-document dd{margin:5px 0 0;line-height:1.6}.rfp-document-amount{padding:15px 0 20px;border-bottom:1px solid #777;font-size:12px}.rfp-document-amount strong{font-size:18px}.rfp-document-amount p{line-height:1.6;margin:7px 0 0;text-transform:uppercase}.rfp-preapproval{display:grid;grid-template-columns:210px 1fr;gap:22px;margin-top:25px}.rfp-preapproval h3{font-size:12px;border:1px solid #666;padding:7px;margin:0}.rfp-signature{margin-top:55px;border-top:1px solid #666;padding-top:7px;font-size:11px;min-height:25px}.rfp-signature strong{display:block;margin-top:5px}.rfp-approval-table{width:100%;border-collapse:collapse;font-size:11px}.rfp-approval-table td,.rfp-approval-table th{border:1px solid #666;padding:8px;text-align:left;vertical-align:top}.rfp-approval-table .amount{text-align:right;white-space:nowrap}.rfp-prepared{display:grid;grid-template-columns:1fr 1fr;gap:50px;margin-top:5px}.rfp-details-row{font-size:11px;line-height:1.8;margin-top:15px;color:#525252}.rfp-vehicle-details{margin-top:22px}.rfp-empty{text-align:center;padding:36px!important;color:#64748b}.rfp-unit-scroll{max-height:450px;overflow:auto}.rfp-unit-scroll thead{position:sticky;top:0;z-index:1}.rfp-fields textarea{resize:vertical;min-height:76px}@media(max-width:900px){.rfp-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.rfp-rate-chips{grid-template-columns:repeat(3,minmax(0,1fr))}.rfp-fields .span-2{grid-column:1/-1}.rfp-document{padding:22px}.rfp-document-header{grid-template-columns:100px 1fr}.rfp-document-header img{width:100px}.rfp-document-header>span{display:none}}@media(max-width:600px){.rfp-fields,.rfp-document-meta,.rfp-preapproval{grid-template-columns:1fr}.rfp-rate-chips{grid-template-columns:repeat(2,minmax(0,1fr))}.rfp-page-heading h1{font-size:20px}.rfp-section-body{padding:18px}.rfp-document-header{display:block}.rfp-document-header img{margin-bottom:15px}.rfp-document-header h2{font-size:15px}.rfp-preapproval{gap:20px}.rfp-switch-bar{align-items:flex-start}.rfp-tabs button{padding:12px;font-size:12px}}
-.rfp-tab-count{display:inline-block;margin-left:5px;padding:2px 6px;border-radius:10px;background:#f1f5f9;font-size:10px;color:#475569}.rfp-selection-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;padding:17px 20px;border-bottom:1px solid #e2e8f0;background:#fbfcfe}.rfp-selection-bar strong{font-size:13px}.rfp-selection-message{padding:12px 20px;margin:0;background:#fffbeb;color:#92400e;font-size:12px;line-height:1.6;border-bottom:1px solid #fde68a}.rfp-processing-filters{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:17px}.rfp-processing-filters>div:first-child{flex:1 1 280px}.rfp-processing-filters>div:nth-child(2){flex:0 1 220px}.rfp-processing-filters .form-control{width:100%;box-sizing:border-box}.rfp-unavailable-row{background:#f8fafc;color:#64748b}.rfp-unavailable-badge{background:#e2e8f0;color:#475569}.rfp-selected-row{background:#fff5f5!important}.rfp-unit-link{font-family:monospace;font-weight:700;color:#0284c7}.rfp-refresh-hint{margin:-7px 0 17px}.rfp-page input[type=checkbox]:disabled{cursor:not-allowed}.rfp-page .btn:disabled{opacity:.5;cursor:not-allowed}.rfp-tabs{overflow-x:auto}.rfp-tabs button,.rfp-tabs a{white-space:nowrap}.rfp-selection-message[hidden]{display:none}
+.rfp-page{max-width:100%;width:100%;margin:0;color:#182230}.rfp-page-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;margin-bottom:22px}.rfp-page-heading h1{font-size:23px;font-weight:800;letter-spacing:-.6px;margin:0}.rfp-page-heading p{font-size:13px;color:#64748b;margin:6px 0 0}.rfp-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.rfp-section{background:#fff;border:1px solid var(--line,#e2e8f0);border-radius:12px;margin-bottom:20px;overflow:hidden}.rfp-section-body{padding:22px}.rfp-section-title{font-size:15px;font-weight:800;margin:0 0 17px}.rfp-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:17px}.rfp-fields label,.rfp-field-label{display:block;font-size:12px;font-weight:700;margin-bottom:7px;color:#334155}.rfp-fields .form-control{width:100%;box-sizing:border-box}.rfp-fields .span-2{grid-column:span 2}.rfp-fields .span-all{grid-column:1/-1}.rfp-hint{font-size:11px;color:#64748b;line-height:1.6;margin:6px 0 0}.rfp-muted-field{background:#f8fafc!important;color:#475569}.rfp-switch-bar{padding:17px 22px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;background:#171b24;color:white;border-radius:12px;margin-bottom:20px}.rfp-switch-bar strong{font-size:14px}.rfp-switch-bar p{font-size:12px;color:#cbd5e1;margin:5px 0 0}.rfp-switch-label{display:flex;align-items:center;gap:10px;font-size:13px;cursor:pointer}.rfp-switch{position:relative;display:inline-block;width:45px;height:25px;flex-shrink:0}.rfp-switch input{opacity:0;width:0;height:0}.rfp-switch-track{position:absolute;inset:0;background:#64748b;border-radius:20px;transition:.2s}.rfp-switch-track:before{content:"";position:absolute;width:19px;height:19px;top:3px;left:3px;border-radius:50%;background:white;transition:.2s}.rfp-switch input:checked+.rfp-switch-track{background:var(--red,#c41721)}.rfp-switch input:checked+.rfp-switch-track:before{transform:translateX(20px)}.rfp-switch input:focus-visible+.rfp-switch-track{outline:3px solid #94a3b8;outline-offset:3px}.rfp-rate-card{padding:20px 22px;background:#fbfcfe;border-top:1px solid #e2e8f0}.rfp-rate-heading{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:13px}.rfp-rate-heading strong{font-size:13px}.rfp-rate-chips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.rfp-rate-chips div{background:white;padding:11px 13px;border:1px solid #e2e8f0;border-radius:7px}.rfp-rate-chips small{display:block;font-size:10px;color:#64748b;margin-bottom:5px}.rfp-rate-chips b{font-size:14px}.rfp-rate-chips .total{border-color:#fecaca;background:#fff5f5;color:var(--red,#b91c1c)}.rfp-total-bar{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:20px 22px;border-top:1px solid #e2e8f0;background:#fffafa}.rfp-total-bar strong{font-size:24px;color:var(--red,#b91c1c)}.rfp-amount-words{font-size:12px;color:#475569;margin:7px 0 0;max-width:650px;line-height:1.6}.rfp-notice{border:1px solid #fde68a;background:#fffbeb;color:#92400e;padding:13px 16px;border-radius:8px;font-size:12px;line-height:1.7;margin-bottom:18px}.rfp-upload{border:2px dashed #d7dce4;background:#fafbfc;border-radius:10px;padding:26px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:20px}.rfp-upload h3{font-size:15px;margin:0 0 7px}.rfp-upload p{font-size:12px;color:#64748b;margin:0 0 14px}.rfp-accounts input{min-width:90px;width:100%;box-sizing:border-box}.rfp-accounts .description{min-width:240px}.rfp-remove{background:white;border:1px solid #fecaca;border-radius:5px;padding:8px;color:#b91c1c;cursor:pointer;font:600 11px Inter,sans-serif}.rfp-document{position:relative;isolation:isolate;max-width:980px;background:white;border:1px solid #cbd5e1;padding:35px;margin:0 auto;color:#171717;font-family:Arial,sans-serif;overflow:hidden}.rfp-document-header{display:grid;grid-template-columns:130px 1fr 130px;align-items:center;gap:20px;text-align:center;margin-bottom:28px}.rfp-document-header img{width:130px;max-height:85px;object-fit:contain}.rfp-document-header h2{font-size:17px;margin:0 0 5px}.rfp-document-header p{font-size:13px;font-weight:700;margin:0}.rfp-document-meta{display:grid;grid-template-columns:1.1fr 1fr;gap:24px;font-size:12px}.rfp-document dl{margin:0}.rfp-document dt{font-weight:700;font-size:11px;color:#525252;margin-top:12px}.rfp-document dd{margin:5px 0 0;line-height:1.6}.rfp-approval-table{width:100%;border-collapse:collapse;font-size:11px}.rfp-approval-table td,.rfp-approval-table th{border:1px solid #666;padding:8px;text-align:left;vertical-align:top}.rfp-approval-table .amount{text-align:right;white-space:nowrap}.rfp-details-row{font-size:11px;line-height:1.8;margin-top:15px;color:#525252}.rfp-vehicle-details{margin-top:22px}.rfp-empty{text-align:center;padding:36px!important;color:#64748b}.rfp-unit-scroll{max-height:450px;overflow:auto}.rfp-unit-scroll thead{position:sticky;top:0;z-index:1}.rfp-fields textarea{resize:vertical;min-height:76px}@media(max-width:900px){.rfp-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.rfp-rate-chips{grid-template-columns:repeat(3,minmax(0,1fr))}.rfp-fields .span-2{grid-column:1/-1}.rfp-document{padding:22px}.rfp-document-header{grid-template-columns:100px 1fr}.rfp-document-header img{width:100px}.rfp-document-header>span{display:none}}@media(max-width:600px){.rfp-fields,.rfp-document-meta{grid-template-columns:1fr}.rfp-rate-chips{grid-template-columns:repeat(2,minmax(0,1fr))}.rfp-page-heading h1{font-size:20px}.rfp-section-body{padding:18px}.rfp-document-header{display:block}.rfp-document-header img{margin-bottom:15px}.rfp-document-header h2{font-size:15px}.rfp-switch-bar{align-items:flex-start}}.rfp-unavailable-row{background:#f8fafc;color:#64748b}.rfp-selected-row{background:#fff5f5!important}.rfp-page input[type=checkbox]:disabled{cursor:not-allowed}.rfp-page .btn:disabled{opacity:.5;cursor:not-allowed}
 
 /* Vehicle OR / CR collection and supervisor review. */
 .rfp-page{min-width:0;width:100%}
@@ -20,20 +19,8 @@
 .rfp-status-cancelled{background:#f1f5f9;color:#475569}
 .rfp-status-rejected{background:#fee2e2;color:#991b1b}
 .rfp-status-correction{background:#fee2e2;color:#991b1b}
-.rfp-queue-document-link{color:#334155;font-size:12px;font-weight:700;white-space:nowrap;text-underline-offset:3px}
 .rfp-registration-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;padding-bottom:14px}
 .rfp-registration-heading .rfp-section-title{margin-bottom:7px}
-.rfp-registration-summary{flex-shrink:0;padding:8px 10px;border-radius:7px;background:#f1f5f9;font-size:12px;font-weight:700;color:#334155}
-.rfp-registration-progress{display:flex;align-items:center;gap:16px;padding:0 22px 18px}
-.rfp-registration-progress progress{height:9px;flex:1;max-width:420px;min-width:80px;border:0;border-radius:20px;overflow:hidden;accent-color:#15803d;background:#e2e8f0}
-.rfp-registration-progress progress::-webkit-progress-bar{background:#e2e8f0;border-radius:20px}
-.rfp-registration-progress progress::-webkit-progress-value{background:#15803d;border-radius:20px}
-.rfp-registration-progress progress::-moz-progress-bar{background:#15803d;border-radius:20px}
-.rfp-registration-progress>span{font-size:11px;color:#64748b}
-.rfp-registration-message{padding:14px 22px;border-top:1px solid #e0e7ff;border-bottom:1px solid #e0e7ff;background:#f5f7ff;color:#3730a3;font-size:12px;line-height:1.6}
-.rfp-registration-message strong{font-size:13px}
-.rfp-registration-message p{margin:3px 0 0}
-.rfp-registration-message.is-success{background:#f0fdf4;border-color:#bbf7d0;color:#166534}
 .rfp-registration-vehicles{padding:20px;display:grid;gap:18px}
 .rfp-registration-vehicle{border:1px solid #dce2ea;border-radius:10px;overflow:hidden;scroll-margin-top:20px;min-width:0;box-shadow:0 1px 3px rgba(0,0,0,0.03);transition:box-shadow .5s ease-out,border-color .5s ease-out}
 .rfp-registration-vehicle-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex-wrap:wrap}
@@ -62,15 +49,19 @@
 .rfp-registration-download,.rfp-registration-filename{font-size:12px;line-height:1.7;overflow-wrap:anywhere;color:#334155}
 .rfp-registration-download{text-decoration:underline;text-underline-offset:3px;font-weight:700;color:#0284c7}
 .rfp-registration-filename{font-weight:600}
-.rfp-registration-file-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:4px;min-width:0;max-width:100%}
+.rfp-registration-file-row{display:flex;align-items:center;justify-content:flex-start;flex-wrap:nowrap;gap:8px;margin-bottom:4px;min-width:0;max-width:100%}
+.rfp-registration-file-row>.rfp-registration-download,.rfp-registration-file-row>.rfp-registration-filename{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto}
+.rfp-registration-file-row>.rfp-direct-download-icon{margin-left:auto;flex-shrink:0}
 .rfp-registration-saved-file{margin:2px 0 8px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc}
 .rfp-registration-saved-file .attachment-file-label{display:inline-flex;align-items:center;gap:7px;min-width:0;max-width:100%;color:#334155;font-size:12px;line-height:1.5}
 .rfp-registration-saved-file .attachment-file-label strong{min-width:0;overflow-wrap:anywhere;font-weight:700}
 .rfp-registration-saved-file-icon{display:inline-block;flex:0 0 18px;vertical-align:middle}
-.rfp-doc-preview-trigger{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;text-decoration:none;cursor:pointer;background:none;border:none;padding:0;text-align:left;font-family:inherit}
+.rfp-doc-preview-trigger:not(.btn){display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;text-decoration:none;cursor:pointer;background:none;border:none;padding:0;text-align:left;font-family:inherit}
+/* Button-styled preview triggers (e.g. CNC "Transmittal to Bank/Company") keep their .btn look in every state. */
+.btn.rfp-doc-preview-trigger{text-decoration:none;cursor:pointer}
 .rfp-doc-preview-trigger:hover .rfp-doc-filename-text{color:#0369a1;text-decoration:underline}
 .rfp-doc-filename-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;color:#0284c7;text-decoration:underline;text-underline-offset:3px}
-.rfp-direct-download-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;color:#64748b;text-decoration:none;flex-shrink:0;border:1px solid #e2e8f0;background:#fff;transition:all .15s ease}
+.rfp-direct-download-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;color:#64748b;text-decoration:none;flex-shrink:0;border:1px solid #e2e8f0;background:#fff;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
 .rfp-direct-download-icon:hover{color:#0284c7;border-color:#93c5fd;background:#f0f9ff}
 .rfp-registration-file .rfp-field-label{margin:14px 0 7px;font-size:11px;font-weight:700;color:#334155}
 .rfp-registration-file [data-registration-file-picker]{min-width:0;max-width:100%;overflow:hidden}
@@ -138,28 +129,15 @@
 .rfp-registration-feedback strong{font-size:12.5px;font-weight:700;color:#92400e;display:block;margin-bottom:2px}
 .rfp-registration-feedback p{margin:4px 0;font-size:12px;color:#78350f;white-space:pre-wrap;overflow-wrap:anywhere}
 .rfp-registration-feedback>span{font-size:10.5px;color:#b45309}
-.rfp-registration-verified{margin:0;padding:0 18px 17px;font-size:11.5px;color:#166534;line-height:1.7;font-weight:600}
 .rfp-registration-review{display:grid;gap:13px;padding:16px 18px;background:#fafbff;border-top:1px solid #e2e8f0}
 .rfp-registration-review p{margin:0 0 4px;font-size:12.5px;color:#475569;line-height:1.5}
 .rfp-registration-review>.rfp-hint{margin:0}
 .rfp-registration-review form{margin:0}
-.rfp-registration-correction summary{font-size:12px;font-weight:700;color:#9a3412;cursor:pointer;padding:3px 0}
-.rfp-registration-correction form{max-width:700px;padding-top:12px}
-.rfp-registration-correction textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:85px;margin-bottom:10px;font-family:inherit}
-.rfp-registration-error{color:#b91c1c;font-size:11px;line-height:1.6;margin:7px 0 0}
 .rfp-registration :focus-visible{outline:3px solid #93c5fd;outline-offset:3px}
 @media(max-width:900px){.rfp-registration-heading{flex-wrap:wrap;gap:12px}}
-@media(max-width:600px){.rfp-registration-files{grid-template-columns:1fr;padding:0 12px 14px}.rfp-registration-vehicles{padding:12px;gap:14px}.rfp-registration-vehicle-heading{padding:14px 12px}.rfp-registration-identity{padding:14px 12px;gap:12px}.rfp-registration-upload-actions{padding:0 12px 14px}.rfp-registration-upload-actions .btn{width:100%;box-sizing:border-box}.rfp-registration-review{padding:14px 12px}.rfp-registration-review .btn{white-space:normal;text-align:left}.rfp-registration-feedback{margin:0 12px 14px}.rfp-registration-progress{padding:0 18px 16px;gap:10px;flex-wrap:wrap}.rfp-registration-message{padding:13px 18px}.rfp-registration-summary{font-size:11px}}
+@media(max-width:600px){.rfp-registration-files{grid-template-columns:1fr;padding:0 12px 14px}.rfp-registration-vehicles{padding:12px;gap:14px}.rfp-registration-vehicle-heading{padding:14px 12px}.rfp-registration-identity{padding:14px 12px;gap:12px}.rfp-registration-upload-actions{padding:0 12px 14px}.rfp-registration-upload-actions .btn{width:100%;box-sizing:border-box}.rfp-registration-review{padding:14px 12px}.rfp-registration-review .btn{white-space:normal;text-align:left}.rfp-registration-feedback{margin:0 12px 14px}}
 
 /* Compact summary cards on the RFP queue and processing views. */
-.rfp-queue-stats,.rfp-processing-stats{gap:8px;margin-bottom:16px}
-.rfp-queue-stats{grid-template-columns:repeat(4,minmax(138px,1fr));grid-auto-flow:row;overflow-x:auto}
-.rfp-queue-stats .stat-card,.rfp-processing-stats .stat-card{min-height:64px;padding:8px 10px;gap:7px;border-radius:9px}
-.rfp-queue-stats .stat-label,.rfp-processing-stats .stat-label{font-size:9.5px;line-height:1.25;margin-bottom:2px}
-.rfp-queue-stats .stat-value,.rfp-processing-stats .stat-value{font-size:16px!important;line-height:1.1}
-.rfp-queue-stats .stat-card .stat-icon,.rfp-processing-stats .stat-card .stat-icon{width:27px!important;height:27px!important;flex:0 0 27px}
-.rfp-queue-stats .stat-card .stat-icon svg,.rfp-processing-stats .stat-card .stat-icon svg{width:15px;height:15px}
-.rfp-queue-stats .stat-card-indicator,.rfp-processing-stats .stat-card-indicator{font-size:8px;padding:1px 5px;margin-top:2px}
 
 
 /* Document Header & Logo Badge */
@@ -172,10 +150,6 @@
     margin-bottom: 24px !important;
     position: relative;
     z-index: 1;
-}
-
-.rfp-brand-badge {
-    display: none !important;
 }
 
 .rfp-header-center {
@@ -238,6 +212,8 @@
     letter-spacing: .15px;
     font-style: italic;
     max-width: 520px;
+    margin-left: auto;
+    align-self: flex-end;
     text-align: right;
 }
 
@@ -249,15 +225,22 @@
         display: none;
     }
     .rfp-document-system-notice {
-        text-align: left;
+        margin-left: auto;
+        align-self: flex-end;
+        text-align: right;
     }
 }
 
 @media (max-width: 768px) {
     .rfp-details-row {
         flex-direction: column;
-        align-items: flex-start;
+        align-items: stretch;
         gap: 8px;
+    }
+    .rfp-details-row > .rfp-document-system-notice {
+        margin-left: auto;
+        align-self: flex-end;
+        text-align: right;
     }
 }
 
@@ -267,10 +250,6 @@
         flex-direction: column;
         align-items: center;
         text-align: center;
-    }
-    .rfp-brand-badge {
-        justify-self: center;
-        margin: 0 auto 12px;
     }
 }
 
@@ -283,90 +262,10 @@
 }
 
 /* Two Column Grid */
-.timeline-grid-container {
-    display: grid;
-    grid-template-columns: 380px 1fr;
-    gap: 20px;
-    align-items: start;
-}
-@media (max-width: 960px) {
-    .timeline-grid-container {
-        grid-template-columns: 1fr;
-    }
-}
 
 /* Left Column: Request List */
-.timeline-left-column {
-    background: #ffffff;
-    border: 1px solid var(--line, #e2e8f0);
-    border-radius: 10px;
-    overflow: hidden;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
-}
-.timeline-search-box {
-    padding: 12px 14px;
-    background: #f8fafc;
-    border-bottom: 1px solid var(--line, #e2e8f0);
-}
-.timeline-cards-list {
-    max-height: 720px;
-    overflow-y: auto;
-    padding: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-.timeline-request-card {
-    padding: 9px 11px;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    background: #ffffff;
-    cursor: pointer;
-    transition: all 0.15s ease;
-    border-left: 3px solid transparent;
-}
-.timeline-request-card:hover {
-    border-color: #cbd5e1;
-    background: #fafbfc;
-}
-.timeline-request-card:focus-visible {
-    outline: 2px solid var(--red, #c41721);
-    outline-offset: 1px;
-}
-.timeline-request-card.is-active {
-    border-color: #fca5a5;
-    border-left-color: var(--red, #c41721);
-    background: #fff8f8;
-    box-shadow: 0 2px 5px rgba(196, 23, 33, 0.08);
-}
-.timeline-card-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 8px;
-}
-.timeline-card-title {
-    font-weight: 800;
-    font-size: 12px;
-    color: #0f172a;
-}
-.timeline-card-meta {
-    display: flex;
-    justify-content: space-between;
-    font-size: 10px;
-    color: #64748b;
-    margin-top: 5px;
-}
 
 /* Right Column: Timeline Detail */
-.timeline-detail-column {
-    background: #ffffff;
-    border: 1px solid var(--line, #e2e8f0);
-    border-radius: 10px;
-    padding: 22px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
-    min-height: 480px;
-}
 .timeline-summary-header {
     display: flex;
     justify-content: space-between;
@@ -663,13 +562,6 @@
     box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
     border-radius: 0 0 8px 8px;
 }
-.rfp-create-preview-column .rfp-preapproval {
-    grid-template-columns: 165px 1fr;
-    gap: 16px;
-}
-.rfp-create-preview-column .rfp-prepared {
-    gap: 28px;
-}
 @media (max-width: 1200px) {
     .rfp-create-grid-container {
         grid-template-columns: 1fr;
@@ -720,26 +612,6 @@
         border-radius: 0 !important;
         overflow: visible !important;
     }
-    .rfp-brand-badge {
-        width: 92px !important;
-        height: 92px !important;
-        border: 2.5px solid #f21f3a !important;
-        border-radius: 50% !important;
-        overflow: hidden !important;
-        justify-self: end !important;
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-    }
-    .rfp-brand-badge img {
-        width: 100% !important;
-        height: 100% !important;
-        max-width: 100% !important;
-        max-height: 100% !important;
-        object-fit: cover !important;
-        border-radius: 50% !important;
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-    }
     .rfp-header-wordmark {
         height: 26px !important;
         max-width: 250px !important;
@@ -758,6 +630,10 @@
         top: -10mm;
         left: -12mm;
         width: 210mm;
+        height: 297mm;
+    }
+    .rfp-document.is-landscape > .rfp-security-watermark {
+        width: 297mm;
         height: 297mm;
     }
     .rfp-page-1 > .rfp-security-watermark,
@@ -784,11 +660,6 @@
     font-weight: 700;
     text-decoration: underline;
 }
-.sp-items-section {
-    margin-top: 18px;
-    border-top: 1px solid #e2e8f0;
-    padding-top: 18px;
-}
 .sp-item-card {
     background: #f8fafc;
     border: 1px solid #e2e8f0;
@@ -803,8 +674,7 @@
 #shortPaymentItemsList {
     container-type: inline-size;
 }
-.sp-item-card > *,
-.sp-item-card .sp-desc-row {
+.sp-item-card > * {
     min-width: 0;
 }
 .sp-item-card .form-control {
@@ -832,21 +702,6 @@
     text-transform: uppercase;
     letter-spacing: 0.03em;
 }
-.sp-pct-wrapper {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-.sp-calc-tag {
-    display: inline-block;
-    font-size: 11px;
-    color: #0369a1;
-    background: #e0f2fe;
-    padding: 2px 7px;
-    border-radius: 4px;
-    margin-top: 4px;
-    font-weight: 500;
-}
 .sp-remove-btn {
     align-self: center;
     height: 38px;
@@ -861,17 +716,11 @@
     background: #fff;
     border-radius: 6px;
     cursor: pointer;
-    transition: all 0.15s;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .sp-remove-btn:hover {
     background: #fee2e2;
     color: #b91c1c;
-}
-.sp-desc-row {
-    grid-column: 1 / -1;
-    margin-top: -2px;
-    padding-top: 6px;
-    border-top: 1px dashed #e2e8f0;
 }
 .sp-empty-notice {
     text-align: center;
@@ -884,66 +733,8 @@
 }
 
 /* Short Payment Dropdown in Request Queue Table */
-.sp-dropdown-toggle-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 10px;
-    font-size: 11px;
-    font-weight: 700;
-    color: #92400e;
-    background: #fef3c7;
-    border: 1px solid #fde68a;
-    border-radius: 9999px;
-    cursor: pointer;
-    line-height: 1.4;
-    transition: all 0.15s ease-in-out;
-}
-.sp-dropdown-toggle-btn:hover {
-    background: #fde68a;
-    border-color: #fcd34d;
-    color: #78350f;
-    box-shadow: 0 1px 2px rgba(0,0,0,0.05);
-}
-.sp-dropdown-toggle-btn .sp-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #d97706;
-    display: inline-block;
-    flex-shrink: 0;
-}
-.sp-dropdown-toggle-btn .sp-arrow {
-    transition: transform 0.2s ease;
-    flex-shrink: 0;
-}
-.sp-dropdown-toggle-btn.is-open {
-    background: #fde68a;
-    border-color: #f59e0b;
-    color: #78350f;
-}
-.sp-dropdown-toggle-btn.is-open .sp-arrow {
-    transform: rotate(180deg);
-}
-.sp-indication-badge {
-    background: #fef3c7 !important;
-    color: #92400e !important;
-    border: 1px solid #fde68a !important;
-    font-weight: 700 !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    gap: 4px !important;
-}
 .has-short-payments td:first-child {
     border-left: 3px solid #f59e0b;
-}
-.sp-expanded-row td {
-    border-top: 1px dashed #fcd34d !important;
-    border-bottom: 2px solid #f59e0b !important;
-    background: #fffdf5 !important;
-}
-.sp-expanded-content {
-    animation: spFadeDown 0.2s ease;
 }
 @keyframes spFadeDown {
     from {
@@ -954,18 +745,6 @@
         opacity: 1;
         transform: translateY(0);
     }
-}
-.sp-inner-table th {
-    background: #f8fafc !important;
-    font-size: 11px !important;
-    font-weight: 700 !important;
-    color: #475569 !important;
-    text-transform: uppercase !important;
-    letter-spacing: 0.03em !important;
-}
-.sp-inner-table td {
-    vertical-align: middle !important;
-    border-color: #f1f5f9 !important;
 }
 
 /* Request queue and timeline filter toolbars. */
@@ -1008,38 +787,13 @@
 .timeline-filter-toolbar {
     margin-bottom: 20px;
 }
-.rfp-processing-toolbar {
-    padding: 16px 20px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-}
-.rfp-processing-toolbar .rfp-processing-filters {
-    margin-top: 14px;
-}
-.rfp-processing-toolbar .rfp-processing-filters .rfp-filter-toolbar-search {
-    flex: 1 1 300px;
-}
-.rfp-processing-toolbar .rfp-processing-filters .rfp-filter-toolbar-branch {
-    flex: 0 1 240px;
-}
 @media (max-width: 600px) {
-    .rfp-filter-toolbar,
-    .rfp-processing-toolbar {
+    .rfp-filter-toolbar {
         padding: 16px;
     }
     .rfp-filter-toolbar-field,
     .rfp-filter-toolbar-search {
         flex: 1 1 100%;
-        min-width: 0;
-    }
-    .rfp-processing-toolbar .rfp-processing-filters .rfp-filter-toolbar-search,
-    .rfp-processing-toolbar .rfp-processing-filters .rfp-filter-toolbar-branch {
-        flex: 1 1 100%;
-        min-width: 0;
-    }
-    .rfp-processing-filters > div:first-child,
-    .rfp-processing-filters > div:nth-child(2) {
-        flex: 1 1 100%;
-        width: 100%;
         min-width: 0;
     }
     .rfp-filter-toolbar-actions {
@@ -1177,74 +931,6 @@
 }
 
 /* Quick Actions Three-Dot Dropdown & Selection */
-.rfp-dropdown-wrapper {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-}
-.rfp-actions-dropdown {
-    display: none;
-    position: fixed;
-    z-index: 10000;
-    min-width: 160px;
-    background: #ffffff;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
-    padding: 6px;
-    font-size: 13px;
-    text-align: left;
-}
-.rfp-actions-dropdown.is-open {
-    display: block;
-}
-.rfp-dropdown-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 8px 12px;
-    background: none;
-    border: none;
-    border-radius: 6px;
-    font-size: 13px;
-    font-weight: 500;
-    color: #1e293b;
-    cursor: pointer;
-    text-align: left;
-    transition: background-color 0.15s ease, color 0.15s ease;
-}
-.rfp-dropdown-item:hover {
-    background-color: #f1f5f9;
-}
-.rfp-dropdown-item-approve {
-    color: #166534;
-}
-.rfp-dropdown-item-approve:hover {
-    background-color: #dcfce7;
-    color: #14532d;
-}
-.rfp-dropdown-item-reject {
-    color: #dc2626;
-}
-.rfp-dropdown-item-reject:hover {
-    background-color: #fee2e2;
-    color: #991b1b;
-}
-.rfp-dropdown-hint {
-    padding: 8px 12px;
-    font-size: 11px;
-    color: #94a3b8;
-    font-style: italic;
-}
-.rfp-dots-btn {
-    color: #64748b;
-    cursor: pointer;
-}
-.rfp-dots-btn:hover, .rfp-dots-btn.is-active {
-    background-color: #e2e8f0;
-    color: #0f172a;
-}
 
 /* Registration Staged Files & Upload All Styles */
 .rfp-pending-bar {
@@ -1320,13 +1006,6 @@
     display: block !important;
     background: transparent !important;
     backdrop-filter: none !important;
-}
-.rfp-upload-progress-modal.lto-import-upload-progress {
-    inset: 0 !important;
-    margin: auto !important;
-}
-.lto-import-upload-progress .rfp-upload-file-name {
-    margin-bottom: 8px;
 }
 .rfp-upload-progress-modal .closed-import-upload-card {
     pointer-events: auto;
@@ -1423,23 +1102,6 @@
 @keyframes upload-dock-spin {
     to { transform: rotate(360deg); }
 }
-.rfp-upload-progress-modal .closed-import-upload-dock-close {
-    background: none;
-    border: none;
-    font-size: 20px;
-    line-height: 1;
-    color: #64748b;
-    cursor: pointer;
-    padding: 2px 6px;
-    border-radius: 4px;
-}
-.rfp-upload-progress-modal .closed-import-upload-dock-close:hover {
-    color: #0f172a;
-    background: #f1f5f9;
-}
-.rfp-upload-progress-modal .closed-import-upload-dock-close[hidden] {
-    display: none !important;
-}
 .rfp-upload-progress-modal h2 {
     margin: 0 0 8px;
     font-size: 16px;
@@ -1471,27 +1133,12 @@
 .rfp-upload-file[data-upload-state="error"] .rfp-upload-file-status { color: #b91c1c; }
 @media (prefers-reduced-motion: reduce) { .rfp-upload-file-progress::-webkit-progress-value { transition: none; } }
 
-details.timeline-sp-details-dropdown > summary {
-    list-style: none;
-}
-details.timeline-sp-details-dropdown > summary::-webkit-details-marker {
-    display: none;
-}
-details.timeline-sp-details-dropdown[open] summary svg.timeline-sp-chevron {
-    transform: rotate(90deg);
-}
-details.timeline-sp-details-dropdown summary:hover {
-    background: #e2e8f0 !important;
-}
-
-.rfp-page .btn,
-.rfp-unified-page .btn {
+.rfp-page .btn {
     font-family: inherit;
     line-height: 1.2;
 }
 
-.rfp-page .btn-secondary:not(.btn-sm),
-.rfp-unified-page .btn-secondary:not(.btn-sm) {
+.rfp-page .btn-secondary:not(.btn-sm) {
     padding: 8px 16px;
 }
 
@@ -1503,6 +1150,28 @@ details.timeline-sp-details-dropdown summary:hover {
     width: min(1200px, 96vw);
     max-width: 1200px;
     max-height: calc(100vh - 32px);
+}
+.rfp-document-modal-card.is-landscape {
+    width: min(1380px, 98vw);
+    max-width: 1380px;
+}
+.rfp-document.is-landscape {
+    max-width: 1280px;
+}
+.rfp-document.is-landscape > .rfp-page-1 {
+    max-width: 910px;
+    margin: 0 auto;
+}
+.rfp-orientation-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.rfp-orientation-toggle-btn.is-landscape-active,
+.rfp-orientation-toggle-btn[aria-pressed="true"] {
+    background: #102b46;
+    border-color: #102b46;
+    color: #ffffff;
 }
 .rfp-document-modal-body {
     flex: 1;
@@ -1552,6 +1221,30 @@ details.timeline-sp-details-dropdown summary:hover {
 .registration-accepted-hint:focus-visible { outline: 2px solid var(--red, #c41721); outline-offset: 2px; border-radius: 2px; }
 @media print { .registration-accepted-hint { display: none !important; } }
 
+.vehicle-edit-history-hint {
+    display: inline-block;
+    margin-left: 6px;
+    color: #2563eb;
+    font-family: Inter, sans-serif;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: normal;
+    text-transform: none;
+    vertical-align: baseline;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.vehicle-edit-history-hint::before { content: '\00b7'; margin-right: 4px; color: #64748b; }
+.vehicle-edit-history-hint:hover { color: #1d4ed8; text-decoration-thickness: 2px; }
+.vehicle-edit-history-hint:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; border-radius: 2px; }
+@media print { .vehicle-edit-history-hint { display: none !important; } }
+
 .accepted-document-mismatch-modal {
     box-sizing: border-box;
     width: min(560px, calc(100vw - 32px));
@@ -1565,7 +1258,7 @@ details.timeline-sp-details-dropdown summary:hover {
     background: #fff;
     box-shadow: 0 24px 70px rgba(15, 23, 42, .3);
 }
-.accepted-document-mismatch-modal::backdrop { background: rgba(15, 23, 42, .65); backdrop-filter: blur(3px); }
+.accepted-document-mismatch-modal::backdrop { background: rgba(15, 23, 42, .62); }
 .accepted-document-mismatch-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 22px; border-bottom: 1px solid #e2e8f0; }
 .accepted-document-mismatch-header h2 { margin: 0; color: #0f172a; font-size: 18px; font-weight: 800; }
 .accepted-document-mismatch-header p { margin: 7px 0 0; color: #64748b; font-size: 12px; line-height: 1.55; }
@@ -1576,7 +1269,8 @@ details.timeline-sp-details-dropdown summary:hover {
 .accepted-document-mismatch-card dl { display: grid; gap: 10px; margin: 0; }
 .accepted-document-mismatch-value dt { margin: 0 0 3px; color: #64748b; font-size: 10px; font-weight: 700; text-transform: uppercase; }
 .accepted-document-mismatch-value dd { margin: 0; color: #0f172a; font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
-.accepted-document-mismatch-footer { display: flex; justify-content: flex-end; padding: 14px 22px; border-top: 1px solid #e2e8f0; }
+.accepted-document-mismatch-footer { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px; border-top: 1px solid #e2e8f0; }
+.accepted-document-mismatch-modal [hidden] { display: none; }
 @media(max-width:600px) {
     .accepted-document-mismatch-header, .accepted-document-mismatch-body, .accepted-document-mismatch-footer { padding-left: 16px; padding-right: 16px; }
     .accepted-document-mismatch-header h2 { font-size: 16px; }
@@ -1634,7 +1328,7 @@ details.timeline-sp-details-dropdown summary:hover {
     background: #ffffff;
     color: #475569;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
     flex-shrink: 0;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
@@ -1662,142 +1356,12 @@ details.timeline-sp-details-dropdown summary:hover {
     transition: box-shadow 0.35s ease, border-color 0.35s ease;
 }
 
-/* Vehicle Navigator Card */
-.rfp-vehicle-navigator-card {
-    background: #ffffff;
-    border: 1px solid var(--line, #e2e8f0);
-    border-top: 3px solid #0284c7;
-    border-radius: 10px;
-    padding: 13px 15px;
-    margin-bottom: 14px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-}
-
-.rfp-vehicle-navigator-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding-bottom: 8px;
-    border-bottom: 1px solid #f1f5f9;
-}
-
-.rfp-vehicle-navigator-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 240px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding-right: 2px;
-}
-
-.rfp-registration-grid-container--embedded > .rfp-vehicle-navigator-card {
-    margin-bottom: 0;
-}
-
-.rfp-registration-grid-container--embedded .rfp-vehicle-navigator-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
-}
-
-.rfp-vehicle-navigator-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 6px;
-    text-decoration: none;
-    color: #1e293b;
-    font-size: 12px;
-    transition: all 0.15s ease;
-    cursor: pointer;
-}
-
-.rfp-vehicle-navigator-item:hover {
-    background: #f0f9ff;
-    border-color: #bae6fd;
-    color: #0369a1;
-    transform: translateX(2px);
-}
-
-.rfp-vehicle-navigator-item:focus-visible {
-    outline: 2px solid #0284c7;
-    outline-offset: 1px;
-}
-
-.rfp-nav-vehicle-index {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 22px;
-    height: 20px;
-    padding: 0 4px;
-    background: #e2e8f0;
-    color: #475569;
-    border-radius: 4px;
-    font-size: 10.5px;
-    font-weight: 700;
-}
-
-.rfp-vehicle-navigator-item:hover .rfp-nav-vehicle-index {
-    background: #0284c7;
-    color: #ffffff;
-}
-
-.rfp-nav-vehicle-cs {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: baseline;
-    gap: 4px;
-    overflow: hidden;
-}
-
-.rfp-nav-cs-label {
-    font-size: 10px;
-    font-weight: 700;
-    color: #64748b;
-    text-transform: uppercase;
-    letter-spacing: 0.3px;
-}
-
-.rfp-nav-cs-number {
-    font-family: monospace;
-    font-size: 12px;
-    font-weight: 700;
-    color: #0f172a;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.rfp-vehicle-navigator-item:hover .rfp-nav-cs-number {
-    color: #0284c7;
-    text-decoration: underline;
-}
-
-.rfp-nav-status-indicator {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    flex-shrink: 0;
-}
-
-.rfp-nav-status-indicator.is-complete {
-    background: #16a34a;
-    box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.2);
-}
-
-.rfp-nav-status-indicator.is-correction {
-    background: #f59e0b;
-    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
-}
-
-.rfp-nav-status-indicator.is-pending {
-    background: #94a3b8;
+.rfp-registration-vehicle.is-process-marked {
+    outline: 2.5px solid #0284c7;
+    outline-offset: 2px;
+    border-color: #0284c7;
+    box-shadow: 0 0 0 4px rgba(2, 132, 199, 0.14);
+    transition: outline-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .rfp-registration [hidden] {

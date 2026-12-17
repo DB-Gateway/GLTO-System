@@ -97,3 +97,62 @@ test('accepted document mismatch details remain open after clicking the backdrop
     state.click(state.modal);
     assert.equal(state.modal.open, true);
 });
+
+for (const [name, path, firstId, secondId, openAttr, modalAttr, closeAttr] of [
+    ['payment request multiple buttons', 'resources/views/rfp/_show-content.blade.php', 'rfp-document-modal', 'rfp-document-modal-42', 'data-rfp-document-open', 'data-rfp-document-modal', 'data-rfp-document-close'],
+    ['customer transmittal multiple buttons', 'resources/views/customer-transmittals/_show-content.blade.php', 'transmittal-document-modal', 'transmittal-document-modal-99', 'data-transmittal-document-open', 'data-transmittal-document-modal', 'data-transmittal-document-close'],
+]) {
+    test(`${name} each open and close their own independent modal`, () => {
+        const doc = new EventTarget();
+        const makeEl = (id = '') => {
+            const node = new EventTarget();
+            const classes = new Set();
+            Object.assign(node, {
+                id,
+                dataset: {},
+                attributes: {},
+                classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) },
+                setAttribute(k, v) { this.attributes[k] = String(v); },
+                getAttribute(k) { return this.attributes[k] ?? null; },
+                focus() { doc.activeElement = this; },
+            });
+            return node;
+        };
+
+        const modal1 = makeEl(firstId), btn1 = makeEl(), close1 = makeEl();
+        const modal2 = makeEl(secondId), btn2 = makeEl(), close2 = makeEl();
+        modal1.querySelector = sel => (sel.includes(closeAttr) ? close1 : null);
+        modal1.querySelectorAll = sel => (sel.includes(closeAttr) ? [close1] : []);
+        modal2.querySelector = sel => (sel.includes(closeAttr) ? close2 : null);
+        modal2.querySelectorAll = sel => (sel.includes(closeAttr) ? [close2] : []);
+
+        doc.getElementById = id => (id === firstId ? modal1 : id === secondId ? modal2 : null);
+        doc.querySelectorAll = sel => {
+            if (sel === `[${modalAttr}]`) return [modal1, modal2];
+            if (sel === `[${openAttr}="${firstId}"]`) return [btn1];
+            if (sel === `[${openAttr}="${secondId}"]`) return [btn2];
+            return [];
+        };
+        doc.querySelector = sel => (doc.querySelectorAll(sel)[0] || null);
+
+        vm.runInNewContext(inlineModal(path, firstId), { document: doc });
+
+        btn1.dispatchEvent(new Event('click'));
+        assert.equal(modal1.classList.contains('open'), true);
+        assert.equal(modal2.classList.contains('open'), false);
+        assert.equal(btn1.attributes['aria-expanded'], 'true');
+
+        close1.dispatchEvent(new Event('click'));
+        assert.equal(modal1.classList.contains('open'), false);
+        assert.equal(doc.activeElement, btn1);
+
+        btn2.dispatchEvent(new Event('click'));
+        assert.equal(modal1.classList.contains('open'), false);
+        assert.equal(modal2.classList.contains('open'), true);
+        assert.equal(btn2.attributes['aria-expanded'], 'true');
+
+        doc.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+        assert.equal(modal2.classList.contains('open'), false);
+        assert.equal(doc.activeElement, btn2);
+    });
+}

@@ -37,7 +37,7 @@
                     throw new Error(Object.values(data?.errors || {}).flat()[0] || data?.message || 'Unable to save physical plate availability. Please try again.');
                 }
                 confirmed = data.has_physical_plate;
-                value.textContent = confirmed ? '' : '';
+                value.textContent = '';
                 status.textContent = 'Saved.';
                 // Refresh the lifecycle, document counts and receipt eligibility together.
                 const snapHost = control.closest?.('.rfp-registration-vehicle');

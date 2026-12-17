@@ -10,6 +10,10 @@
     const reviewErrors = form.querySelector('[data-registration-validation-details]');
     const identityToggle = document.querySelector('[data-imported-identity-toggle]');
     const identity = identityToggle ? document.getElementById(identityToggle.getAttribute('aria-controls')) : null;
+    const pendingBar = document.querySelector('[data-imported-edit-pending-bar]');
+    const pendingTitle = pendingBar?.querySelector('[data-imported-edit-pending-title]') || null;
+    const saveAllBtn = pendingBar?.querySelector('[data-imported-edit-save-all-btn]') || null;
+    const clearAllBtn = pendingBar?.querySelector('[data-imported-edit-clear-all-btn]') || null;
     const uploadProgressModal = document.getElementById('imported-registration-upload-progress-modal');
     const uploadProgressMessage = document.getElementById('imported-registration-upload-progress-message');
     const uploadProgressFiles = document.getElementById('imported-registration-upload-progress-files');
@@ -33,6 +37,14 @@
         saved: zone.dataset.saved === 'true',
         file: null,
     }));
+    const uploadDrafts = typeof window !== 'undefined' ? window.GLSUploadDrafts : null;
+    const draftKeyFor = doc => (uploadDrafts?.formKey ? uploadDrafts.formKey(form, doc.input, 'imported-edit') : '');
+    documents.forEach(doc => {
+        if (doc.saved) {
+            const key = draftKeyFor(doc);
+            if (key) void uploadDrafts.remove(key);
+        }
+    });
 
     function message(element, text) {
         element.textContent = text;
@@ -311,7 +323,7 @@
         });
     }
 
-    function showError(message, errors = {}, selectedDocument = null, file = null) {
+    function showError(message, errors = {}, selectedDocument = null, file = null, mismatches = []) {
         const entry = window.GLSRegistrationValidation.buildEntry({
             vehicleLabel: form.dataset.vehicleLabel,
             documents: documents.map(document => ({
@@ -321,6 +333,7 @@
             })),
             errors,
             message,
+            mismatches,
         });
         markErrors(entry);
         reviewErrors.hidden = false;
@@ -347,6 +360,23 @@
         const hasSelectedFiles = documents.some(document => document.file);
         save.hidden = false;
         save.disabled = busy || !hasSelectedFiles || !documents.every(document => document.saved || document.file);
+        if (pendingBar) {
+            const unlockedDocs = documents.filter(doc => !doc.saved);
+            const stagedDocs = unlockedDocs.filter(doc => Boolean(doc.file));
+            const count = stagedDocs.length;
+            const showFloating = unlockedDocs.length > 1 && count > 0;
+            if (pendingTitle) {
+                const word = count === 1 ? '1 document' : `${count} documents`;
+                pendingTitle.innerHTML = `${word} selected for upload (<span data-imported-edit-pending-count>${count}</span>)`;
+            }
+            pendingBar.querySelectorAll('[data-imported-edit-pending-count]').forEach(span => {
+                span.textContent = String(count);
+            });
+            if (saveAllBtn) saveAllBtn.disabled = !showFloating || save.disabled;
+            if (clearAllBtn) clearAllBtn.disabled = !showFloating || busy;
+            pendingBar.style.display = showFloating ? 'flex' : 'none';
+            window.GLSFloatingSaveAll?.syncStack?.();
+        }
         if (registrationStatus) {
             const plateCheckbox = document.querySelector('[data-physical-plate-checkbox]');
             const hasPlate = plateCheckbox && typeof plateCheckbox.checked === 'boolean'
@@ -381,6 +411,8 @@
         document.file = file;
         validatedSelection = null;
         clearError();
+        const key = draftKeyFor(document);
+        if (key) void uploadDrafts.save(key, file);
         message(status, documents.every(document => document.saved || document.file)
             ? 'OR and CR ready. Choose Upload documents to check and upload.'
             : 'Choose both an Official Receipt and Certificate of Registration to check the documents.');
@@ -414,12 +446,16 @@
             throw new Error('The change could not be saved. Check your connection and try again.');
         }
         if (!response.ok || !result?.success) {
-            if (canAcknowledge) markErrors(window.GLSRegistrationValidation.buildEntry({ errors: result?.errors || {}, message: result?.message }));
+            if (canAcknowledge) markErrors(window.GLSRegistrationValidation.buildEntry({ errors: result?.errors || {}, message: result?.message, mismatches: result?.mismatches }));
             if (canAcknowledge && !acknowledged && result?.mismatch_required === true
                 && Array.isArray(result.mismatches) && typeof window.GLSRegistrationValidation.requestMismatchConfirmation === 'function') {
                 const reopenProgress = trackProgress && Boolean(uploadProgressModal?.open || globalUploadSession);
                 if (reopenProgress) closeUploadProgress();
-                const accepted = await window.GLSRegistrationValidation.requestMismatchConfirmation(result.mismatches);
+                const accepted = await window.GLSRegistrationValidation.requestMismatchConfirmation(result.mismatches, {
+                    itemId: form.dataset.itemId || form.dataset.recordId || '',
+                    vehicleLabel: form.dataset.vehicleLabel || 'Vehicle',
+                    filenames: Object.fromEntries(documents.map(doc => [doc.input.name, doc.file?.name || (doc.saved ? doc.currentName.textContent : '')])),
+                });
                 const isAccepted = accepted === true || (accepted && accepted.accepted === true);
                 if (isAccepted) {
                     payload.set('mismatch_acknowledged', '1');
@@ -432,6 +468,7 @@
             }
             const failure = new Error(result?.message || 'The change could not be saved. Please try again.');
             failure.errors = result?.errors;
+            failure.mismatches = result?.mismatches;
             failure.mismatchRequired = result?.mismatch_required === true;
             throw failure;
         }
@@ -483,7 +520,7 @@
                 clearError();
                 message(status, 'Document differences found. Choose Upload documents to review them before saving.');
             } else {
-                showError(exception.message || 'The documents could not be checked. Please try again.', exception.errors);
+                showError(exception.message || 'The documents could not be checked. Please try again.', exception.errors, null, null, exception.mismatches);
                 message(status, '');
             }
         } finally {
@@ -500,6 +537,8 @@
             document.file = null;
             validatedSelection = null;
             document.input.value = '';
+            const key = draftKeyFor(document);
+            if (key) void uploadDrafts.remove(key);
             clearError();
             message(status, 'Selected document cleared. You can choose a replacement.');
             update();
@@ -621,6 +660,8 @@
                 document.undo.form.action = saved.undo_url;
                 document.file = null;
                 document.input.value = '';
+                const key = draftKeyFor(document);
+                if (key) void uploadDrafts.remove(key);
             });
             message(status, result.message);
             await bgWait(700);
@@ -632,7 +673,7 @@
                 clearError();
                 message(status, exception.message);
             } else {
-                showError(exception.message || 'The documents could not be saved. Please try again.', exception.errors);
+                showError(exception.message || 'The documents could not be saved. Please try again.', exception.errors, null, null, exception.mismatches);
                 message(status, '');
             }
         } finally {
@@ -654,7 +695,73 @@
         });
     }
 
+    if (saveAllBtn) {
+        saveAllBtn.addEventListener('click', () => {
+            if (busy || save.disabled) return;
+            if (typeof form.requestSubmit === 'function') {
+                form.requestSubmit();
+            } else {
+                form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+            }
+        });
+    }
+
+    if (clearAllBtn) {
+        clearAllBtn.addEventListener('click', async () => {
+            if (busy) return;
+            const stagedDocs = documents.filter(doc => !doc.saved && Boolean(doc.file));
+            if (!stagedDocs.length) return;
+            if (window.GLSDialog?.confirm) {
+                const confirmed = await window.GLSDialog.confirm(
+                    'Are you sure you want to clear all staged registration documents?',
+                    { title: 'Clear staged files', confirmText: 'Clear files', tone: 'danger' }
+                );
+                if (!confirmed) return;
+            }
+            validatedSelection = null;
+            for (const doc of stagedDocs) {
+                doc.file = null;
+                try {
+                    doc.input.value = '';
+                } catch {
+                    // Ignore in synthetic DOMs.
+                }
+                const key = draftKeyFor(doc);
+                if (key && uploadDrafts?.remove) {
+                    await uploadDrafts.remove(key);
+                }
+            }
+            message(status, '');
+            update();
+        });
+    }
+
     update();
+    if (uploadDrafts?.load) {
+        void Promise.all(documents.map(async doc => {
+            if (doc.saved || doc.file) return false;
+            const key = draftKeyFor(doc);
+            if (!key) return false;
+            const draft = await uploadDrafts.load(key);
+            if (!draft?.file || doc.saved || doc.file || busy) return false;
+            const file = draft.file;
+            if (!/\.(pdf|jpe?g|png)$/i.test(file.name)
+                || (file.type && !['application/pdf', 'image/jpeg', 'image/png'].includes(file.type))
+                || file.size > 10 * 1024 * 1024) {
+                void uploadDrafts.remove(key);
+                return false;
+            }
+            doc.file = file;
+            uploadDrafts.assignFiles(doc.input, [file]);
+            return true;
+        })).then(restored => {
+            if (!restored.some(Boolean)) return;
+            message(status, documents.every(item => item.saved || item.file)
+                ? 'OR and CR ready. Choose Upload documents to check and upload.'
+                : 'Choose both an Official Receipt and Certificate of Registration to check the documents.');
+            update();
+        });
+    }
     const initialErrors = document.getElementById('imported-registration-initial-errors');
     if (initialErrors) showError('The documents could not be saved.', JSON.parse(initialErrors.textContent));
 })();

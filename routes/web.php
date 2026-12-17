@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AdminActivityLogController;
 use App\Http\Controllers\AdminImportedTimelineController;
 use App\Http\Controllers\AdminRecordMaintenanceController;
 use App\Http\Controllers\AreaTransferController;
@@ -27,14 +28,13 @@ use App\Http\Controllers\VehicleRegistrationController;
 use App\Http\Controllers\WebPushController;
 use App\Http\Middleware\CompletedActionNavigation;
 use App\Http\Middleware\EnforceRolePermissions;
+use App\Http\Middleware\LogUserActivity;
 use App\Http\Middleware\RestrictGmAccess;
 use App\Http\Middleware\SerializeVehicleImport;
 use App\Http\Middleware\VerifyNotificationAccount;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', function () {
-    return auth()->check() ? redirect()->route('dashboard') : redirect()->route('login');
-});
+Route::redirect('/', '/dashboard');
 
 // These routes only read or update the signed-in account's own inbox and device.
 Route::middleware(['auth', VerifyNotificationAccount::class, 'throttle:120,1'])->prefix('notifications')->name('notifications.')->group(function () {
@@ -47,13 +47,13 @@ Route::middleware(['auth', VerifyNotificationAccount::class, 'throttle:120,1'])-
     Route::delete('/push/subscription', [WebPushController::class, 'destroy'])->name('push.destroy');
 });
 
-Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::class, CompletedActionNavigation::class])->group(function () {
+Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::class, LogUserActivity::class, CompletedActionNavigation::class])->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
 
     Route::get('/customer-transmittals', [CustomerTransmittalController::class, 'index'])->name('customer-transmittals.index');
     Route::get('/customer-transmittals/create', [CustomerTransmittalController::class, 'create'])->name('customer-transmittals.create');
     Route::post('/customer-transmittals', [CustomerTransmittalController::class, 'store'])->name('customer-transmittals.store');
-    Route::patch('/customer-transmittals/bank-transmittal', [LtoRecordController::class, 'batchUpdateBankTransmittal'])->name('customer-transmittals.bank-transmittal.batch');
+    Route::match(['post', 'patch'], '/customer-transmittals/bank-transmittal', [LtoRecordController::class, 'batchUpdateBankTransmittal'])->name('customer-transmittals.bank-transmittal.batch');
     Route::get('/customer-transmittals/{transmittal}', [CustomerTransmittalController::class, 'show'])->name('customer-transmittals.show');
     Route::get('/customer-transmittals/{transmittal}/export', [CustomerTransmittalController::class, 'export'])->name('customer-transmittals.export');
     Route::get('/customer-transmittals/{transmittal}/print', [CustomerTransmittalController::class, 'print'])->name('customer-transmittals.print');
@@ -61,6 +61,12 @@ Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::clas
     Route::post('/customer-transmittals/{transmittal}/signed-scan/undo', [CustomerTransmittalController::class, 'undo'])->name('customer-transmittals.undo');
     Route::post('/customer-transmittals/{transmittal}/refresh', [CustomerTransmittalController::class, 'refresh'])->name('customer-transmittals.refresh');
     Route::get('/customer-transmittals/{transmittal}/signed-scan', [CustomerTransmittalController::class, 'preview'])->name('customer-transmittals.preview');
+    Route::post('/customer-transmittals/{transmittal}/bank-receipt', [CustomerTransmittalController::class, 'uploadBankReceipt'])->name('customer-transmittals.bank-receipt.upload');
+    Route::post('/customer-transmittals/{transmittal}/bank-receipt/undo', [CustomerTransmittalController::class, 'undoBankReceipt'])->name('customer-transmittals.bank-receipt.undo');
+    Route::get('/customer-transmittals/{transmittal}/bank-receipt', [CustomerTransmittalController::class, 'previewBankReceipt'])->name('customer-transmittals.bank-receipt.preview');
+    Route::post('/customer-transmittals/{transmittal}/admin/undo-scan', [AdminRecordMaintenanceController::class, 'undoTransmittalScan'])->middleware('throttle:10,1')->name('customer-transmittals.admin.undo-scan');
+    Route::post('/customer-transmittals/{transmittal}/admin/undo-bank-receipt', [AdminRecordMaintenanceController::class, 'undoTransmittalBankReceipt'])->middleware('throttle:10,1')->name('customer-transmittals.admin.undo-bank-receipt');
+    Route::delete('/customer-transmittals/{transmittal}/admin', [AdminRecordMaintenanceController::class, 'destroyTransmittal'])->middleware('throttle:10,1')->name('customer-transmittals.admin.destroy');
 
     // LTO Records - shared viewing/export plus Staff-only encoding and import.
     Route::get('/lto/search', [UnifiedProcessingController::class, 'index'])->name('lto.search');
@@ -71,12 +77,12 @@ Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::clas
     Route::post('/lto/export/table', [UnifiedProcessingController::class, 'exportTable'])->name('lto.export.table');
     Route::get('/lto/import/activity', [LtoRecordController::class, 'importActivityStatus'])->name('lto.import.activity');
     Route::middleware(SerializeVehicleImport::class)->group(function () {
-        Route::get('/lto/import', [LtoRecordController::class, 'importReview'])->block(1800, 10)->name('lto.import.review');
-        Route::post('/lto/import', [LtoRecordController::class, 'import'])->block(1800, 10)->name('lto.import');
-        Route::post('/lto/import/remove-record', [LtoRecordController::class, 'removeImportRecord'])->block(1800, 10)->name('lto.import.remove');
-        Route::post('/lto/import/confirm', [LtoRecordController::class, 'confirmImport'])->block(1800, 10)->name('lto.import.confirm');
-        Route::post('/lto/import/minimize', [LtoRecordController::class, 'minimizeImport'])->block(1800, 10)->name('lto.import.minimize');
-        Route::post('/lto/import/cancel', [LtoRecordController::class, 'cancelImport'])->block(1800, 10)->name('lto.import.cancel');
+        Route::get('/lto/import', [LtoRecordController::class, 'importReview'])->block(300, 10)->name('lto.import.review');
+        Route::post('/lto/import', [LtoRecordController::class, 'import'])->block(300, 10)->name('lto.import');
+        Route::post('/lto/import/remove-record', [LtoRecordController::class, 'removeImportRecord'])->block(300, 10)->name('lto.import.remove');
+        Route::post('/lto/import/confirm', [LtoRecordController::class, 'confirmImport'])->block(300, 10)->name('lto.import.confirm');
+        Route::post('/lto/import/minimize', [LtoRecordController::class, 'minimizeImport'])->block(300, 10)->name('lto.import.minimize');
+        Route::post('/lto/import/cancel', [LtoRecordController::class, 'cancelImport'])->block(300, 10)->name('lto.import.cancel');
     });
     Route::post('/lto/{record}/imported-registration-documents', [ImportedRegistrationController::class, 'store'])->name('lto.imported-registration.upload');
     Route::post('/lto/{record}/imported-registration-undo', [AdminImportedTimelineController::class, 'undo'])->name('lto.imported-timeline.undo');
@@ -92,6 +98,9 @@ Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::clas
     Route::post('/lto/{record}/receipt-confirmation/undo', [DealerReceiptConfirmationController::class, 'undo'])->name('lto.receipt-confirmation.undo');
     Route::post('/lto/{record}/receipt-documents', [DealerReceiptDocumentController::class, 'store'])->name('lto.receipt-documents.upload');
     Route::post('/lto/{record}/receipt-documents/{document}/undo', [DealerReceiptDocumentController::class, 'undo'])->name('lto.receipt-documents.undo');
+    Route::post('/lto/{record}/admin/undo-dealer-receipt', [AdminRecordMaintenanceController::class, 'undoDealerReceiptConfirmation'])->middleware('throttle:15,1')->name('lto.admin.undo-dealer-receipt');
+    Route::post('/lto/{record}/admin/undo-dealer-receipt-document/{document}', [AdminRecordMaintenanceController::class, 'undoDealerReceiptDocument'])->middleware('throttle:15,1')->name('lto.admin.undo-dealer-receipt-document');
+    Route::post('/lto/{record}/admin/undo-bank-transmittal', [AdminRecordMaintenanceController::class, 'undoBankTransmittal'])->middleware('throttle:15,1')->name('lto.admin.undo-bank-transmittal');
     Route::get('/lto/{record}/receipt-documents/{document}', [DealerReceiptDocumentController::class, 'download'])->name('lto.receipt-documents.download');
     Route::get('/lto/{record}/receipt-documents/{document}/preview', [DealerReceiptDocumentController::class, 'preview'])->name('lto.receipt-documents.preview');
     // Retained legacy URLs are intentionally omitted from the permission map and return 403 for every role.
@@ -100,14 +109,18 @@ Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::clas
     Route::patch('/lto/{record}/physical-plate', [LtoRecordController::class, 'updatePhysicalPlate'])->name('lto.physical-plate.update');
     Route::patch('/lto/{record}/original-cr', [LtoRecordController::class, 'updateOriginalCr'])->name('lto.original-cr.update');
     Route::patch('/lto/{record}/bank-transmittal', [LtoRecordController::class, 'updateBankTransmittal'])->name('lto.bank-transmittal.update');
+    Route::post('/lto/{record}/accepted-mismatch/ignore', [LtoRecordController::class, 'ignoreAcceptedMismatch'])->name('lto.accepted-mismatch.ignore');
     Route::resource('lto', LtoRecordController::class)->parameters(['lto' => 'record']);
 
     // Request for Payment (RFP) Forms
     Route::post('/rfp/{rfp}/undo', [AdminRecordMaintenanceController::class, 'undo'])->middleware('throttle:10,1')->name('rfp.undo');
     Route::get('/rfp/{rfp}/admin-undo-archive/{audit}', [AdminRecordMaintenanceController::class, 'downloadArchivedDocument'])->whereNumber('audit')->name('rfp.admin-undo-archive.download');
-    Route::post('/rfp/{rfp}/vehicles/{item}/admin-undo/{action}', [AdminRecordMaintenanceController::class, 'undoRegistration'])->middleware('throttle:10,1')->whereIn('action', ['document', 'plate', 'verification'])->name('rfp.admin-registration.undo');
+    Route::post('/rfp/{rfp}/vehicles/{item}/admin-undo/{action}', [AdminRecordMaintenanceController::class, 'undoRegistration'])->middleware('throttle:10,1')->whereIn('action', ['document', 'plate', 'verification', 'original_cr'])->name('rfp.admin-registration.undo');
     Route::delete('/rfp/{rfp}', [AdminRecordMaintenanceController::class, 'destroy'])->name('rfp.destroy');
     Route::get('/rfp/series', [PaymentRequestController::class, 'series'])->name('rfp.series');
+    Route::post('/rfp/short-payment-draft', [PaymentRequestController::class, 'storeShortPaymentDraft'])->name('rfp.short-payment-draft.store');
+    Route::patch('/rfp/short-payment-draft/{draft}', [PaymentRequestController::class, 'updateShortPaymentDraft'])->where('draft', '[A-Za-z0-9-]+')->name('rfp.short-payment-draft.update');
+    Route::delete('/rfp/short-payment-draft/{draft}', [AdminRecordMaintenanceController::class, 'destroyShortPaymentDraft'])->middleware('throttle:10,1')->name('rfp.short-payment-draft.destroy');
     Route::post('/rfp/draft/preview', [PaymentRequestController::class, 'previewDraft'])->name('rfp.draft.preview');
     Route::get('/rfp/queue', [PaymentRequestController::class, 'queue'])->name('rfp.queue');
     Route::get('/rfp/timeline', [PaymentRequestController::class, 'timeline'])->name('rfp.timeline');
@@ -136,6 +149,7 @@ Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::clas
     Route::post('/rfp/{rfp}/registration/close', [VehicleRegistrationController::class, 'close'])->name('rfp.registration.close');
     Route::get('/registration/cancelled-history', [CancelledRegistrationUploadController::class, 'index'])->name('registration.cancelled-history.index');
     Route::post('/registration/cancelled-history', [CancelledRegistrationUploadController::class, 'store'])->name('registration.cancelled-history.store');
+    Route::delete('/registration/cancelled-history', [CancelledRegistrationUploadController::class, 'destroy'])->middleware('throttle:30,1')->name('registration.cancelled-history.destroy');
     Route::get('/rfp/{rfp}/activity', [VehicleRegistrationController::class, 'activityStatus'])->name('rfp.activity');
     Route::post('/rfp/{rfp}/activity/acquire', [VehicleRegistrationController::class, 'acquireActivity'])->name('rfp.activity.acquire');
     Route::post('/rfp/{rfp}/activity/release', [VehicleRegistrationController::class, 'releaseActivity'])->name('rfp.activity.release');
@@ -146,6 +160,7 @@ Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::clas
     Route::get('/transfers/export', [AreaTransferController::class, 'export'])->name('transfers.export');
     Route::get('/transfers/suggest-series', [AreaTransferController::class, 'suggestSeries'])->name('transfers.suggest-series');
     Route::post('/transfers/check-series', [AreaTransferController::class, 'checkSeries'])->name('transfers.check-series');
+    Route::post('/transfers/accept-return', [AreaTransferController::class, 'acceptReturn'])->name('transfers.accept-return');
     Route::post('/transfers', [AreaTransferController::class, 'store'])->name('transfers.store');
     Route::get('/transfers/{transfer}', [AreaTransferController::class, 'show'])->name('transfers.show');
     Route::get('/transfers/{transfer}/documents/{document}', [AreaTransferController::class, 'downloadDocument'])->name('transfers.documents.download');
@@ -156,6 +171,8 @@ Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::clas
     Route::post('/transfers/{transfer}/assign', [AreaTransferController::class, 'assign'])->name('transfers.assign');
     Route::post('/transfers/{transfer}/assignment/undo', [AreaTransferController::class, 'undoAssignment'])->name('transfers.assignment.undo');
     Route::post('/transfers/{transfer}/undo', [AdminRecordMaintenanceController::class, 'undoTransfer'])->middleware('throttle:10,1')->name('transfers.admin.undo');
+    Route::post('/transfers/{transfer}/admin/undo-document/{document}', [AdminRecordMaintenanceController::class, 'undoTransferDocument'])->middleware('throttle:15,1')->name('transfers.admin.undo-document');
+    Route::delete('/transfers/{transfer}/admin', [AdminRecordMaintenanceController::class, 'destroyTransfer'])->middleware('throttle:10,1')->name('transfers.admin.destroy');
     Route::post('/transfers/{transfer}/reject', [AreaTransferController::class, 'reject'])->name('transfers.reject');
     Route::post('/transfers/{transfer}/cancel', [AreaTransferController::class, 'cancel'])->name('transfers.cancel');
 
@@ -176,10 +193,20 @@ Route::middleware(['auth', RestrictGmAccess::class, EnforceRolePermissions::clas
         ->middleware('throttle:10,1')->name('users.password.reset');
     Route::resource('users', UserController::class)->except(['create', 'show', 'edit'])->parameters(['users' => 'targetUser']);
 
+    Route::middleware('can:administer-processing-records')->group(function () {
+        Route::get('/admin/activity-logs', [AdminActivityLogController::class, 'index'])->name('admin.activity-logs.index');
+        Route::post('/admin/activity-logs/{log}/undo', [AdminActivityLogController::class, 'undo'])
+            ->middleware('throttle:30,1')->name('admin.activity-logs.undo');
+    });
+
     Route::middleware('can:backup-database')->group(function () {
         Route::get('/admin/database-backup', [DatabaseBackupController::class, 'index'])->name('admin.database-backup.index');
         Route::post('/admin/database-backup', [DatabaseBackupController::class, 'download'])
             ->middleware('throttle:6,1')->name('admin.database-backup.download');
+        Route::post('/admin/database-backup/pending-uploads', [DatabaseBackupController::class, 'downloadRecovery'])
+            ->middleware('throttle:6,1')->name('admin.database-backup.pending-uploads');
+        Route::post('/admin/database-backup/snapshots/{snapshot}', [DatabaseBackupController::class, 'downloadRecovery'])
+            ->where('snapshot', '[A-Za-z0-9_-]+')->middleware('throttle:6,1')->name('admin.database-backup.snapshot');
     });
 
     Route::middleware('can:reset-lto-data')->group(function () {

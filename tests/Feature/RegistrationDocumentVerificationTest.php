@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Exceptions\RegistrationOverrideRequired;
 use App\Services\RegistrationDocumentText;
 use App\Services\RegistrationDocumentVerification;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -123,26 +125,30 @@ class RegistrationDocumentVerificationTest extends TestCase
             'official_receipt', self::VEHICLE['customer'].' OR.pdf');
     }
 
-    #[DataProvider('invalidFilenames')]
-    public function test_rejects_customer_and_filename_case_or_identity_errors(string $filename, ?string $name = null): void
+    #[DataProvider('arbitraryFilenames')]
+    public function test_allows_arbitrary_filenames_when_document_contents_match(string $filename): void
     {
-        $vehicle = self::VEHICLE;
-        if ($name !== null) {
-            $vehicle['customer'] = $name;
-        }
-        $this->expectException(ValidationException::class);
-        $this->verify(self::OR_TEXT, 'official_receipt', $filename, $vehicle);
+        $this->verify(self::OR_TEXT, 'official_receipt', $filename, self::VEHICLE);
+        $this->addToAssertionCount(1);
     }
 
-    public static function invalidFilenames(): array
+    public static function arbitraryFilenames(): array
     {
         return [
             'lowercase stem' => ['Abram Lance Pascual Cuvinar OR.pdf'],
             'missing middle name' => ['ABRAM LANCE CUVINAR OR.pdf'],
             'wrong document suffix' => [self::VEHICLE['customer'].' CR.pdf'],
             'different customer' => ['ANOTHER CUSTOMER OR.pdf'],
-            'lowercase entered name' => [self::VEHICLE['customer'].' OR.pdf', 'Abram Lance Pascual Cuvinar'],
+            'generic scan name' => ['scan_001.pdf'],
         ];
+    }
+
+    public function test_rejects_lowercase_system_customer_name(): void
+    {
+        $vehicle = self::VEHICLE;
+        $vehicle['customer'] = 'Abram Lance Pascual Cuvinar';
+        $this->expectException(ValidationException::class);
+        $this->verify(self::OR_TEXT, 'official_receipt', 'scan_001.pdf', $vehicle);
     }
 
     public function test_individual_document_validation_ignores_the_printed_model(): void
@@ -344,6 +350,288 @@ class RegistrationDocumentVerificationTest extends TestCase
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('OCR is unavailable.');
         app(RegistrationDocumentVerification::class)->validateDocument(__FILE__, 'application/pdf', self::VEHICLE['customer'].' OR.pdf', 'official_receipt', self::VEHICLE, 'closed_documents.2.official_receipt');
+    }
+
+    public function test_cr_chassis_mismatch_falls_back_to_matching_vin_and_passes(): void
+    {
+        // Only the CHASSIS NO. column is misread; VIN matches the system chassis number.
+        $text = preg_replace('/MRHGN2690ST062922/', 'MRHGN269OST062922', self::CR_TEXT, 1);
+
+        $this->verify($text, 'certificate_of_registration', self::VEHICLE['customer'].' CR.pdf');
+        $this->addToAssertionCount(1);
+    }
+
+    public function test_cr_inline_vin_acts_as_backup_when_chassis_mismatches_or_is_blank(): void
+    {
+        $mismatchedChassisText = "CERTIFICATE OF REGISTRATION\nPLATE NO.: NJG 7837\nENGINE NO.: L15ZB1645349\nCHASSIS NO.: MRHGN269OST062922\nVIN: MRHGN2690ST062922\nFILE NO.: 133626006547206\nOWNER'S NAME: ABRAM LANCE PASCUAL CUVINAR\nADDRESS: ".self::VEHICLE['address'];
+        $blankChassisText = "CERTIFICATE OF REGISTRATION\nPLATE NO.: NJG 7837\nENGINE NO.: L15ZB1645349\nCHASSIS NO.:\nVIN: MRHGN2690ST062922\nFILE NO.: 133626006547206\nOWNER'S NAME: ABRAM LANCE PASCUAL CUVINAR\nADDRESS: ".self::VEHICLE['address'];
+
+        $this->verify($mismatchedChassisText, 'certificate_of_registration', 'cr-1.pdf');
+        $this->verify($blankChassisText, 'certificate_of_registration', 'cr-2.pdf');
+        $this->addToAssertionCount(2);
+    }
+
+    public function test_import_validation_uses_vin_backup_for_chassis_and_prompts_when_both_mismatch(): void
+    {
+        $matchingVinCr = preg_replace('/MRHGN2690ST062922/', 'MRHGN269OST062922', self::CR_TEXT, 1);
+        $bothMismatchCr = str_replace('MRHGN2690ST062922', 'MRHGN2690ST062999', self::CR_TEXT);
+
+        $orPath = tempnam(sys_get_temp_dir(), 'vin-or-');
+        $crPassPath = tempnam(sys_get_temp_dir(), 'vin-cr-pass-');
+        $crFailPath = tempnam(sys_get_temp_dir(), 'vin-cr-fail-');
+        file_put_contents($orPath, "%PDF-1.4\n%OR\n");
+        file_put_contents($crPassPath, "%PDF-1.4\n%CR-PASS\n");
+        file_put_contents($crFailPath, "%PDF-1.4\n%CR-FAIL\n");
+
+        try {
+            $reader = $this->mock(RegistrationDocumentText::class);
+            $reader->shouldReceive('extract')->andReturnUsing(function (string $path) use ($orPath, $crPassPath, $matchingVinCr, $bothMismatchCr): string {
+                if (realpath($path) === realpath($orPath)) {
+                    return self::OR_TEXT;
+                }
+
+                return realpath($path) === realpath($crPassPath) ? $matchingVinCr : $bothMismatchCr;
+            });
+
+            $verifier = app(RegistrationDocumentVerification::class);
+
+            // When CHASSIS NO. mismatches but VIN matches the system value, validation passes without prompt.
+            $verifier->validateFiles(
+                [
+                    'official_receipt' => new UploadedFile($orPath, 'or.pdf', 'application/pdf', null, true),
+                    'certificate_of_registration' => new UploadedFile($crPassPath, 'cr.pdf', 'application/pdf', null, true),
+                ],
+                self::VEHICLE,
+                'closed_documents.2.'
+            );
+            $this->addToAssertionCount(1);
+
+            // When neither CHASSIS NO. nor VIN matches the system value, validation prompts with a mismatch.
+            try {
+                $verifier->validateFiles(
+                    [
+                        'official_receipt' => new UploadedFile($orPath, 'or.pdf', 'application/pdf', null, true),
+                        'certificate_of_registration' => new UploadedFile($crFailPath, 'cr.pdf', 'application/pdf', null, true),
+                    ],
+                    self::VEHICLE,
+                    'closed_documents.2.'
+                );
+                $this->fail('Expected RegistrationOverrideRequired when both CHASSIS NO. and VIN mismatch.');
+            } catch (RegistrationOverrideRequired $exception) {
+                $this->assertArrayHasKey('closed_documents.2.certificate_of_registration', $exception->errors());
+                $this->assertSame('chassis_no', $exception->mismatches[0]['field'] ?? null);
+                $this->assertSame('MRHGN2690ST062999', $exception->mismatches[0]['proposed'] ?? null);
+            }
+        } finally {
+            @unlink($orPath);
+            @unlink($crPassPath);
+            @unlink($crFailPath);
+        }
+    }
+
+    public function test_two_line_cr_color_table_cell_is_extracted_and_still_prompts_when_mismatched(): void
+    {
+        $vehicle = [
+            ...self::VEHICLE,
+            'color' => 'Green Bronze Metallic with Black Roof',
+        ];
+
+        // Exact LTO CR OCR layout where line 1 of a 2-line color sits higher than
+        // vertically centered neighbor cells (7 / GAS / PRIVATE - (PVT)).
+        $topFirstCr = self::CR_TEXT."\nPASSENGER CAPACITY                COLOR                                    TYPE OF FUEL                           CLASSIFICATION\n\nGREEN BRONZE METALLIC\nE                         WITH BLACK ROOF                       GAS                     PRIVATE - (PVT)\n\nBODY TYPE                                   SERIES                                        GROSS WEIGHT                            NET WEIGHT\nWAGON                                       XPANDER CROSS 1.5G 2WD                        1840                                    N/A";
+        $this->verify($topFirstCr, 'certificate_of_registration', 'cr-top-first.pdf', $vehicle);
+
+        // Alternative layout where line 2 wraps below the main value row.
+        $bottomWrapCr = self::CR_TEXT."\nPASSENGER CAPACITY      COLOR      TYPE OF FUEL      CLASSIFICATION\n7      GREEN BRONZE METALLIC      GAS      PRIVATE - (PVT)\nWITH BLACK ROOF\nBODY TYPE      SERIES      GROSS WEIGHT      NET WEIGHT\nWAGON      XPANDER CROSS 1.5G 2WD      1840      N/A";
+        $this->verify($bottomWrapCr, 'certificate_of_registration', 'cr-bottom-wrap.pdf', $vehicle);
+
+        // A genuinely different 2-line color must still fail validation with the extracted CR color.
+        $wrongColorCr = str_replace('GREEN BRONZE METALLIC', 'SILVER METALLIC', $topFirstCr);
+        try {
+            $this->verify($wrongColorCr, 'certificate_of_registration', 'cr-wrong-color.pdf', $vehicle);
+            $this->fail('Expected mismatched 2-line CR color to fail validation.');
+        } catch (ValidationException $exception) {
+            $this->assertContains('Color not matched.', $exception->errors()['certificate_of_registration']);
+        }
+    }
+
+    public function test_inline_color_does_not_duplicate_identical_next_line_while_preserving_validations(): void
+    {
+        $vehicle = [
+            ...self::VEHICLE,
+            'color' => 'Titanium Gray Metallic',
+        ];
+
+        $crText = self::CR_TEXT."\nCOLOR: TITANIUM GRAY METALLIC\nTITANIUM GRAY METALLIC\nTYPE OF FUEL\nGAS";
+        $fields = app(RegistrationDocumentVerification::class)->extractFields($crText);
+        $this->assertSame(['TITANIUM GRAY METALLIC'], $fields['color']);
+
+        // Matching color passes without being doubled.
+        $this->verify($crText, 'certificate_of_registration', 'cr-titanium.pdf', $vehicle);
+
+        // Mismatched color still triggers Color not matched.
+        try {
+            $this->verify($crText, 'certificate_of_registration', 'cr-titanium.pdf', [...$vehicle, 'color' => 'Pearl White']);
+            $this->fail('Expected mismatched color to fail validation.');
+        } catch (ValidationException $exception) {
+            $this->assertContains('Color not matched.', $exception->errors()['certificate_of_registration']);
+        }
+    }
+
+    public function test_scanned_image_or_handles_wide_spaced_color_semicolons_and_qr_noise(): void
+    {
+        $orWideColor = "OFFICIAL RECEIPT\nRECEIVED FROM (Last Name, First Name Middle Name)\n21+\nDELA CRUZ, JUAN SANTOS\nADDRESS (No. Street, Barangay, Municipality, Zip Code, Province)\n123 Rizal St, Cebu City\nPlate No: ABC 1234\nFile No: 133626008687478\nColor:               WHITE\nYear Model; 2026";
+        $fields = app(RegistrationDocumentVerification::class)->extractFields($orWideColor);
+        $this->assertSame(['DELA CRUZ, JUAN SANTOS'], $fields['customer'] ?? []);
+        $this->assertSame(['WHITE'], $fields['color'] ?? []);
+
+        $orSemicolonColor = "OFFICIAL RECEIPT\nRECEIVED FROM (Last Name, First Name Middle Name)\nDELA CRUZ, JUAN SANTOS\nADDRESS (No. Street, Barangay, Municipality, Zip Code, Province)\n123 Rizal St, Cebu City\nPlate No: ABC 1234\nFile No: 133626008687478\nColor; METEOROID GRAY\nYear Model: 2026";
+        $semiFields = app(RegistrationDocumentVerification::class)->extractFields($orSemicolonColor);
+        $this->assertSame(['METEOROID GRAY'], $semiFields['color'] ?? []);
+
+        try {
+            $this->verify($orSemicolonColor, 'official_receipt', 'or-fault.jpg', [
+                ...self::VEHICLE,
+                'color' => 'METEOROID GRAY METALLIC',
+            ]);
+            $this->fail('Expected semicolon-delimited mismatched OR color to fail validation.');
+        } catch (ValidationException $exception) {
+            $this->assertContains('Color not matched.', $exception->errors()['official_receipt']);
+        }
+    }
+
+    public function test_or_inline_and_trailing_qr_noise_does_not_corrupt_customer_or_address_on_pdf_or_image(): void
+    {
+        $vehicle = [
+            ...self::VEHICLE,
+            'customer' => 'ARISTON BUENAFLOR GONZALES',
+            'plate_assignment' => 'NHX 4187',
+            'mv_file_no' => '133626008964641',
+            'color' => 'GREY',
+            'address' => '6-B San Roque St Jonaville Subd, Nagkaisang Nayon, Quezon City, 1125, Metro Manila, Second District',
+        ];
+
+        $orWithQrNoise = implode("\n", [
+            'OFFICIAL RECEIPT     1336-000001081110',
+            'RECEIVED FROM (Last Name, First Name Middle Name)                                           "',
+            'GONZALES, ARISTON BUENAFLOR                                      a;        a        ;',
+            'ADDRESS (No. Street, Barangay, Municipality, Zip Code, Province)            a       A       be :',
+            '6-B San Roque St Jonaville Subd, Nagkaisang Nayon, Quezon         a  A  be :',
+            'City, 1125, Metro Manila, Second District',
+            'TIN (Tax Identification Number)',
+            'Plate No: NHX 4187',
+            'File No: 133626008964641',
+            'Color: GREY',
+        ]);
+
+        $fields = app(RegistrationDocumentVerification::class)->extractFields($orWithQrNoise);
+        $this->assertSame(['GONZALES, ARISTON BUENAFLOR'], $fields['customer'] ?? []);
+        $this->assertSame(
+            ['6-B San Roque St Jonaville Subd, Nagkaisang Nayon, Quezon City, 1125, Metro Manila, Second District'],
+            $fields['address'] ?? []
+        );
+
+        // Both PDF and JPG validation paths must pass cleanly.
+        $this->verify($orWithQrNoise, 'official_receipt', 'ARISTON GONZALES OR.pdf', $vehicle);
+        $reader = $this->mock(RegistrationDocumentText::class);
+        $reader->shouldReceive('extract')->andReturn($orWithQrNoise);
+        app(RegistrationDocumentVerification::class)->validateDocument(__FILE__, 'image/jpeg', 'ARISTON GONZALES OR.jpg', 'official_receipt', $vehicle, 'official_receipt');
+
+        // A genuinely whited-out middle/first name separated by a wide gap must still fail validation.
+        $whitedOutNameOr = str_replace(
+            'GONZALES, ARISTON BUENAFLOR                                      a;        a        ;',
+            'GONZALES,               BUENAFLOR',
+            $orWithQrNoise
+        );
+        try {
+            $this->verify($whitedOutNameOr, 'official_receipt', 'ARISTON GONZALES OR.jpg', $vehicle);
+            $this->fail('Expected whited-out customer name to fail validation.');
+        } catch (ValidationException $exception) {
+            $this->assertContains('Customer name not matched.', $exception->errors()['official_receipt']);
+        }
+
+        // A completely blank whited-out customer name with only QR punctuation must still fail validation.
+        $blankNameOr = str_replace(
+            "GONZALES, ARISTON BUENAFLOR                                      a;        a        ;\n",
+            '',
+            $orWithQrNoise
+        );
+        try {
+            $this->verify($blankNameOr, 'official_receipt', 'ARISTON GONZALES OR.pdf', $vehicle);
+            $this->fail('Expected blank customer name with QR quote noise to fail validation.');
+        } catch (ValidationException $exception) {
+            $this->assertContains('Customer name not matched.', $exception->errors()['official_receipt']);
+        }
+    }
+
+    public function test_pdf_and_image_use_separate_validation_functions(): void
+    {
+        $plainCr = preg_replace('/^CERTIFICATE OF REGISTRATION\R/u', '', self::CR_TEXT);
+        $plainOr = preg_replace('/^OFFICIAL RECEIPT[^\n]*\R/u', '', self::OR_TEXT);
+
+        // PDF validation checks placed character fields against the system without requiring the visual template banner.
+        $reader = $this->mock(RegistrationDocumentText::class);
+        $reader->shouldReceive('extract')->andReturn($plainCr);
+        app(RegistrationDocumentVerification::class)->validateDocument(
+            __FILE__, 'application/pdf', 'cr.pdf', 'certificate_of_registration', self::VEHICLE, 'certificate_of_registration'
+        );
+
+        $reader2 = $this->mock(RegistrationDocumentText::class);
+        $reader2->shouldReceive('extract')->andReturn($plainOr);
+        app(RegistrationDocumentVerification::class)->validateDocument(
+            __FILE__, 'application/pdf', 'or.pdf', 'official_receipt', self::VEHICLE, 'official_receipt'
+        );
+
+        // PDF validation still rejects mismatched character values against the system.
+        $wrongCustomerCr = str_replace(self::VEHICLE['customer'], 'OTHER CUSTOMER', $plainCr);
+        $reader3 = $this->mock(RegistrationDocumentText::class);
+        $reader3->shouldReceive('extract')->andReturn($wrongCustomerCr);
+        try {
+            app(RegistrationDocumentVerification::class)->validateDocument(
+                __FILE__, 'application/pdf', 'cr.pdf', 'certificate_of_registration', self::VEHICLE, 'certificate_of_registration'
+            );
+            $this->fail('PDF validation accepted a wrong customer name.');
+        } catch (ValidationException $exception) {
+            $this->assertContains('Customer name not matched.', $exception->errors()['certificate_of_registration']);
+        }
+
+        // Image validation remains untouched and still requires the OR/CR title.
+        $reader4 = $this->mock(RegistrationDocumentText::class);
+        $reader4->shouldReceive('extract')->andReturn($plainCr);
+        try {
+            app(RegistrationDocumentVerification::class)->validateDocument(
+                __FILE__, 'image/jpeg', 'cr.jpg', 'certificate_of_registration', self::VEHICLE, 'certificate_of_registration'
+            );
+            $this->fail('Untouched image validation should still require the CR title.');
+        } catch (ValidationException $exception) {
+            $this->assertContains('Certificate of Registration not matched.', $exception->errors()['certificate_of_registration']);
+        }
+
+        // PDF validation still rejects an OR uploaded in the CR slot.
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage('Certificate of Registration not matched.');
+        $this->verify(self::OR_TEXT, 'certificate_of_registration', 'or-in-cr-slot.pdf');
+    }
+
+    public function test_pdf_validation_rejects_scribbled_plate_characters_without_altering_image_validation(): void
+    {
+        $scribbledPlateCr = str_replace('NJG 7837', 'GNV 64%b».', self::CR_TEXT);
+        $reader = $this->mock(RegistrationDocumentText::class);
+        $reader->shouldReceive('extract')->andReturn($scribbledPlateCr);
+
+        try {
+            app(RegistrationDocumentVerification::class)->validateDocument(
+                __FILE__,
+                'application/pdf',
+                'scribbled-cr.pdf',
+                'certificate_of_registration',
+                self::VEHICLE,
+                'certificate_of_registration'
+            );
+            $this->fail('Expected scribbled PDF plate characters to fail validation.');
+        } catch (ValidationException $exception) {
+            $this->assertContains('Plate no. not clear.', $exception->errors()['certificate_of_registration'] ?? []);
+        }
     }
 
     private function verify(string $text, string $type, string $filename, array $vehicle = self::VEHICLE): void

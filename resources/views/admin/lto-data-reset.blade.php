@@ -5,7 +5,7 @@
 <div style="max-width: 900px; margin: 0 auto;">
     <div class="table-card" id="lto-reset-counts-card" style="padding: 24px; margin-bottom: 20px;">
         <h2 style="margin: 0 0 14px; font-size: 16px; color: #0f172a;">Current operational data</h2>
-        <p style="font-size: 13px; color: #64748b; line-height: 1.6;">Choose which data to reset across all branches. A full reset also clears notification inboxes and leftover upload files, and restarts LTO numbering at 1.</p>
+        <p style="font-size: 13px; color: #64748b; line-height: 1.6;">Select data to reset across all branches (also resets series numbers and empty table IDs).</p>
         <dl style="margin: 16px 0;">
             @foreach($counts as $label => $count)
                 <div style="display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px;">
@@ -27,7 +27,7 @@
 
     <div class="table-card" style="padding: 24px; border-color: #fca5a5;">
         <h2 style="margin: 0 0 12px; font-size: 16px; color: #991b1b;">Confirm permanent reset</h2>
-        <p id="reset-warning" style="font-size: 13px; color: #991b1b; line-height: 1.6; margin-bottom: 20px;">This action cannot be undone. Export any LTO records and download any uploaded documents you need to keep before continuing. After the reset, active LTO Staff can encode new vehicles and create payment requests.</p>
+        <p id="reset-warning" style="font-size: 13px; color: #991b1b; line-height: 1.6; margin-bottom: 20px;">This action cannot be undone. Export records and documents you need to keep before continuing.</p>
         <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px;">
             <a href="{{ route('lto.export', ['format' => 'xlsx']) }}" class="btn btn-secondary" data-loading-skip>Export LTO Records</a>
             <a href="{{ route('lto.index') }}" class="btn btn-secondary">Review Payment Requests</a>
@@ -37,7 +37,7 @@
             @method('DELETE')
             <fieldset style="margin: 0 0 20px; padding: 14px; border: 1px solid var(--line); border-radius: 8px;">
                 <legend style="padding: 0 6px; font-size: 13px; font-weight: 800; color: #0f172a;">What should be reset?</legend>
-                <p style="margin: 0 0 12px; font-size: 12px; color: #64748b; line-height: 1.5;">Select one or more specific items, or choose All operational LTO data by itself.</p>
+                <p style="margin: 0 0 12px; font-size: 12px; color: #64748b; line-height: 1.5;">Select specific items or All operational LTO data.</p>
                 <div style="display: grid; gap: 10px;">
                     @foreach($targets as $value => $target)
                     <label style="display: flex; align-items: flex-start; gap: 10px; padding: 11px; border: 1px solid {{ $value === \App\Services\ResetLtoData::TARGET_ALL ? '#fca5a5' : 'var(--line)' }}; border-radius: 7px; cursor: pointer;">

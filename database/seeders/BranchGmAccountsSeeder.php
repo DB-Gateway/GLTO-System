@@ -41,6 +41,7 @@ class BranchGmAccountsSeeder extends Seeder
                 $gm->brand = $branch['brand'];
                 $gm->branch = $branch['branch'];
                 $gm->region = $branch['region'];
+                $gm->accessible_areas = [$branch['region']];
                 $gm->status = 'active';
                 $gm->save();
             }

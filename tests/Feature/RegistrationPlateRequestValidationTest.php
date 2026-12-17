@@ -67,7 +67,13 @@ class RegistrationPlateRequestValidationTest extends TestCase
             $this->assertSame($requestType === 'special' ? preg_replace('/\s+/', '', $requested) : '7', $mismatch['current']);
             $this->assertSame($printed, $mismatch['proposed']);
         }
-        $this->assertSame([], app(RegistrationDocumentVerification::class)->validateFiles($files, $vehicle, mismatchAcknowledged: true));
+        try {
+            app(RegistrationDocumentVerification::class)->validateFiles($files, $vehicle, mismatchAcknowledged: true);
+            $this->fail('A plate number mismatch must not be accepted even when acknowledged.');
+        } catch (ValidationException $exception) {
+            $this->assertNotInstanceOf(RegistrationOverrideRequired::class, $exception);
+            $this->assertArrayHasKey($type, $exception->errors());
+        }
         $this->assertSame(self::VEHICLE['plate_assignment'], $vehicle['plate_assignment']);
     }
 

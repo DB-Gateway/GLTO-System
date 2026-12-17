@@ -5,27 +5,6 @@
     line-height: 1.5;
 }
 
-.profile-eyebrow {
-    margin: 0 0 7px;
-    color: #f21f3a;
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 1px;
-}
-
-.profile-title {
-    margin: 0;
-    color: #132342;
-    font-size: 26px;
-    font-weight: 800;
-}
-
-.profile-description {
-    margin: 8px 0 22px;
-    color: #6d7e95;
-    font-size: 13px;
-}
-
 .profile-card {
     margin-bottom: 18px;
     padding: 22px;
@@ -87,10 +66,6 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
-}
-
-.profile-field-full {
-    grid-column: 1 / -1;
 }
 
 .profile-label {

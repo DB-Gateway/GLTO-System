@@ -66,6 +66,16 @@ class BranchManagementTest extends TestCase
             'region' => 'NCR',
             'brand' => 'HONDA',
         ]);
+        $this->assertDatabaseHas('users', [
+            'role' => User::ROLE_GM,
+            'branch' => 'Honda Taguig BGC',
+            'region' => 'NCR',
+            'brand' => 'HONDA',
+        ]);
+        $this->assertDatabaseMissing('users', [
+            'username' => 'CentralAdmin.hondataguigbgc',
+        ]);
+        $this->assertSame(1, User::where('role', User::ROLE_CENTRAL_ADMIN)->count());
 
         $found = VehicleBranches::find('Honda Taguig BGC');
         $this->assertNotNull($found);

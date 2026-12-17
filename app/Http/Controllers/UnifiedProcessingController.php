@@ -15,7 +15,10 @@ use App\Services\LtoRequestWorkflow;
 use App\Services\PendingVehicleImport;
 use App\Services\RfpRates;
 use App\Support\ExportFilename;
+use App\Support\VehicleBranches;
+use App\Support\VehicleBrands;
 use App\Support\VehicleFields;
+use App\Support\WorkflowCache;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -65,8 +68,9 @@ class UnifiedProcessingController extends Controller
 
         $user = $request->user();
         $liveSearch = $request->routeIs('lto.search');
-        $importDraft = ! $liveSearch && $user->can('manage-vehicle-records') ? app(PendingVehicleImport::class)->summary($request) : null;
-        $importDrafts = ! $liveSearch && $user->can('manage-vehicle-records') ? app(PendingVehicleImport::class)->summaries($request) : [];
+        [$importDraft, $importDrafts] = ! $liveSearch && $user->can('manage-vehicle-records')
+            ? app(PendingVehicleImport::class)->activeAndAllSummaries($request)
+            : [null, []];
         $search = trim((string) ($request->filled('search') ? $request->input('search')
             : ($request->filled('unit_search') ? $request->input('unit_search') : $request->input('request_search', ''))));
         $unitSearch = $request->filled('unit_search') ? (string) $request->input('unit_search') : $search;
@@ -94,23 +98,29 @@ class UnifiedProcessingController extends Controller
                 ->whereRaw('LOWER(TRIM(status)) = ?', ['active'])
                 ->where('role', User::ROLE_LTO_STAFF);
 
-            if ($user->isLTOSupervisor()) {
-                $supervisorArea = $user->assignedArea();
-                $aliases = $supervisorArea ? $this->workflow->areaAliases($supervisorArea) : [];
-                $processorsQuery->whereIn(DB::raw('UPPER(TRIM(region))'), $aliases);
-            } elseif ($area !== '') {
-                $aliases = $this->workflow->areaAliases($area);
-                $processorsQuery->whereIn(DB::raw('UPPER(TRIM(region))'), $aliases);
-            }
+            $processors = $processorsQuery->orderBy('name')
+                ->get(['id', 'name', 'username', 'staff_code', 'role', 'status', 'region', 'accessible_areas', 'branch'])
+                ->filter(function (User $staff) use ($user, $area): bool {
+                    if ($user->isLTOSupervisor() || ! $user->hasAllAreaAccess()) {
+                        $allowedAreas = $user->accessibleAreas();
+                        if ($allowedAreas === [] || array_intersect($allowedAreas, $staff->accessibleAreas()) === []) {
+                            return false;
+                        }
+                    }
+                    if ($area !== '') {
+                        return $staff->canAccessArea($area);
+                    }
 
-            $processors = $processorsQuery->orderBy('name')->get(['id', 'name', 'username', 'staff_code', 'role', 'status', 'region', 'branch']);
+                    return true;
+                })
+                ->values();
 
             if ($processor !== '' && ! $isUnassignedProcessor) {
                 $selectedProcessorUser = is_numeric($processor)
                     ? $processors->firstWhere('id', (int) $processor)
                     : $processors->first(fn ($u) => strcasecmp($u->username, $processor) === 0 || strcasecmp($u->name, $processor) === 0);
 
-                if (! $selectedProcessorUser && ($user->isITAdmin() || $user->isLTOAdmin())) {
+                if (! $selectedProcessorUser && ($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess()) {
                     $selectedProcessorUser = is_numeric($processor)
                         ? User::find((int) $processor)
                         : User::where('username', $processor)->orWhere('name', $processor)->first();
@@ -170,30 +180,60 @@ class UnifiedProcessingController extends Controller
             return $this->searchResults($request, $displayUnits, $requests, $scope, $hasVehicleStatusFilter || $forRfp || $rfpType !== '');
         }
 
-        $totalUnits = (clone $baseUnits)->count();
-        if ($totalUnits === 0) {
-            $forRequestCount = 0;
-            $fundsRequestedCount = 0;
-            $closedUnitCount = 0;
-            $transmittedCount = 0;
-            $forShortPaymentCount = 0;
-            $pendingPhysicalPlateCount = 0;
-            $pendingReceiptUploadsCount = 0;
-            $forUnitTransferCount = 0;
-        } else {
-            $forRequestCount = (clone $baseUnits)->whereIn('lto_records.id', $eligible)->count();
-            $fundsRequestedCount = $this->workflow->activeRfpUnits(clone $baseUnits)->count();
-            $closedUnitCount = $this->workflow->registeredUnits(clone $baseUnits, $user)->count();
-            $transmittedCount = $this->workflow->transmittalStatusUnits(clone $baseUnits, $user, 'transmitted')->count();
-            $forShortPaymentCount = $this->workflow->processingShortPaymentUnits(clone $baseUnits)->count();
-            $pendingPhysicalPlateCount = $this->workflow->pendingPhysicalPlateUnits(clone $baseUnits, $user)->count();
-            $pendingReceiptUploadsCount = $user->isDealerPortalViewer()
-                ? app(DealerReceiptWorkflow::class)->pendingDocuments(clone $baseUnits, $user)->count() : 0;
-            $forUnitTransferCount = $user->can('view-area-transfers')
-                ? $this->workflow->outgoingTransferUnits(clone $baseUnits, $user)->count() : 0;
-        }
+        $cardCacheContext = [
+            'unit_search' => $unitSearch,
+            'request_search' => $requestSearch,
+            'brand' => $brand,
+            'branch' => $branch,
+            'area' => $area,
+            'bank' => $bank,
+            'release_month' => $releaseMonth,
+            'request_type' => $requestType,
+            'processor_id' => $selectedProcessorUser?->id,
+            'unassigned' => $isUnassignedProcessor,
+        ];
+        $cardCounts = WorkflowCache::remember('lto-index-counts', $user, $cardCacheContext, function () use (
+            $baseUnits, $baseRequests, $eligible, $user
+        ): array {
+            $totalUnits = (clone $baseUnits)->count();
+            if ($totalUnits === 0) {
+                $forRequestCount = 0;
+                $fundsRequestedCount = 0;
+                $closedUnitCount = 0;
+                $transmittedCount = 0;
+                $forShortPaymentCount = 0;
+                $pendingPhysicalPlateCount = 0;
+                $pendingReceiptUploadsCount = 0;
+                $forUnitTransferCount = 0;
+            } else {
+                $forRequestCount = (clone $baseUnits)->whereIn('lto_records.id', $eligible)->count();
+                $fundsRequestedCount = $this->workflow->activeRfpUnits(clone $baseUnits)->count();
+                $closedUnitCount = $this->workflow->registeredUnits(clone $baseUnits, $user)->count();
+                $transmittedCount = $this->workflow->transmittalStatusUnits(clone $baseUnits, $user, 'transmitted')->count();
+                $forShortPaymentCount = $this->workflow->processingShortPaymentUnits(clone $baseUnits)->count();
+                $pendingPhysicalPlateCount = $this->workflow->pendingPhysicalPlateUnits(clone $baseUnits, $user)->count();
+                $pendingReceiptUploadsCount = $user->isDealerPortalViewer()
+                    ? app(DealerReceiptWorkflow::class)->pendingDocuments(clone $baseUnits, $user)->count() : 0;
+                $forUnitTransferCount = $user->can('view-area-transfers')
+                    ? $this->workflow->outgoingTransferUnits(clone $baseUnits, $user)->count() : 0;
+            }
 
-        $closedCount = $this->workflow->closedRegistrationRequests(clone $baseRequests)->count();
+            $closedCount = $this->workflow->closedRegistrationRequests(clone $baseRequests)->count();
+
+            return compact(
+                'totalUnits',
+                'forRequestCount',
+                'fundsRequestedCount',
+                'closedUnitCount',
+                'transmittedCount',
+                'forShortPaymentCount',
+                'pendingPhysicalPlateCount',
+                'pendingReceiptUploadsCount',
+                'forUnitTransferCount',
+                'closedCount',
+            );
+        });
+        $totalUnits = $cardCounts['totalUnits'];
 
         // Every filter uses the same table, with one row per visible vehicle.
         $includeUnits = true;
@@ -215,12 +255,28 @@ class UnifiedProcessingController extends Controller
         $totalFilteredUnits = $scope === 'unrequested' ? (clone $units)->count() : $rows->total();
 
         // Compatibility data for existing links and consumers of the old index views.
+        // Reuse already-loaded rows in memory when all filtered units fit on the current page.
         $recordsPerPage = (int) $request->input('per_page', 4);
         $recordsPage = max(1, (int) $request->input('page', 1));
-        $recordsItems = $totalFilteredUnits > 0
-            ? (clone $units)->orderBy($request->input('sort_by') ?: 'id', $this->sortDirection($request))
-                ->forPage($recordsPage, $recordsPerPage)->get()
-            : collect();
+        $canSliceRowsInMemory = $scope !== 'unrequested'
+            && $totalFilteredUnits > 0
+            && $totalFilteredUnits <= $rows->perPage()
+            && $rows->currentPage() === 1;
+        if ($totalFilteredUnits === 0) {
+            $recordsItems = collect();
+        } elseif ($canSliceRowsInMemory) {
+            $sortField = $request->input('sort_by') ?: 'id';
+            $isDesc = $this->sortDirection($request) === 'desc';
+            $allLoadedRecords = $rows->getCollection()->pluck('record');
+            $recordsItems = ($isDesc
+                ? $allLoadedRecords->sortByDesc($sortField)
+                : $allLoadedRecords->sortBy($sortField))
+                ->forPage($recordsPage, $recordsPerPage)
+                ->values();
+        } else {
+            $recordsItems = (clone $units)->orderBy($request->input('sort_by') ?: 'id', $this->sortDirection($request))
+                ->forPage($recordsPage, $recordsPerPage)->get();
+        }
         $records = (new LengthAwarePaginator($recordsItems, $totalFilteredUnits, $recordsPerPage, $recordsPage, [
             'path' => LengthAwarePaginator::resolveCurrentPath(),
             'pageName' => 'page',
@@ -233,59 +289,123 @@ class UnifiedProcessingController extends Controller
             && $this->sortDirection($request) === 'desc'
             && $processingPerPage === $recordsPerPage
             && $processingPage === $recordsPage;
-        $processingItems = $totalFilteredUnits > 0
-            ? ($reuseRecordsForProcessing
-                ? $records->getCollection()->values()
-                : (clone $units)->latest('id')->forPage($processingPage, $processingPerPage)->get())
-            : collect();
+        if ($totalFilteredUnits === 0) {
+            $processingItems = collect();
+        } elseif ($reuseRecordsForProcessing) {
+            $processingItems = $records->getCollection()->values();
+        } elseif ($canSliceRowsInMemory) {
+            $processingItems = $rows->getCollection()->pluck('record')
+                ->sortByDesc('id')
+                ->forPage($processingPage, $processingPerPage)
+                ->values();
+        } else {
+            $processingItems = (clone $units)->latest('id')->forPage($processingPage, $processingPerPage)->get();
+        }
         $processingRecords = (new LengthAwarePaginator($processingItems, $totalFilteredUnits, $processingPerPage, $processingPage, [
             'path' => LengthAwarePaginator::resolveCurrentPath(),
             'pageName' => 'units_page',
         ]))->withQueryString();
-        if (! $reuseRecordsForProcessing) {
+        if (! $reuseRecordsForProcessing && ! $canSliceRowsInMemory) {
             $this->loadUnitRequests($processingRecords->getCollection(), $user, $loadedById);
         }
 
-        $rfps = (clone $requests)->with($this->requestRelations($user))->withCount('items')
-            ->latest('id')->paginate((int) $request->input('per_page', 4))->withQueryString();
+        $rfpPerPage = (int) $request->input('per_page', 4);
+        $rfps = ($totalUnits === 0 && $scope !== 'requests' && $rfpStatus === '' && $requestType === '')
+            ? (new LengthAwarePaginator(collect(), 0, $rfpPerPage, max(1, (int) $request->input('page', 1)), [
+                'path' => LengthAwarePaginator::resolveCurrentPath(),
+                'pageName' => 'page',
+            ]))->withQueryString()
+            : (clone $requests)->withCount('items')
+                ->latest('id')->paginate($rfpPerPage)->withQueryString();
 
-        $brands = $this->workflow->visibleRecords($user)->whereNotNull('brand')->where('brand', '<>', '')
-            ->distinct()->pluck('brand')->merge($this->workflow->visibleRequests($user)
-            ->whereNotNull('brand')->where('brand', '<>', '')->distinct()->pluck('brand'))
-            ->unique()->sort()->values();
-        $branches = $this->workflow->visibleRecords($user)->whereNotNull('branch')->where('branch', '<>', '')
-            ->distinct()->orderBy('branch')->pluck('branch');
-        $banks = $user->isCNC()
-            ? $this->workflow->visibleRecords($user)
-                ->whereNotNull('financing_company')
-                ->whereRaw("TRIM(financing_company) <> ''")
-                ->whereRaw("UPPER(TRIM(financing_company)) NOT IN ('N/A', 'NA', 'NONE', '-', 'CASH')")
+        $cachedFilters = WorkflowCache::remember('lto-index-filters-v2', $user, [], function () use ($user): array {
+            $observedRecordFilters = $this->workflow->visibleRecords($user)
+                ->select('brand', 'branch', 'region')
                 ->distinct()
-                ->orderBy('financing_company')
-                ->pluck('financing_company')
-                ->map(fn ($value) => trim((string) $value))
-                ->filter()
-                ->unique(fn ($value) => mb_strtoupper($value))
+                ->get();
+            $observedBrands = $observedRecordFilters->pluck('brand')
+                ->filter(fn ($value) => filled($value))
+                ->merge($this->workflow->visibleRequests($user)
+                    ->whereNotNull('brand')->where('brand', '<>', '')->distinct()->pluck('brand'))
+                ->unique()
+                ->values();
+            $observedBranches = $observedRecordFilters->pluck('branch')
+                ->filter(fn ($value) => filled($value))
+                ->unique()
                 ->sort()
-                ->values()
-            : collect();
-        $regions = $user->isCNC()
-            ? $user->cncAreas()
-            : ($user->hasRegionalNotificationScope()
-                ? array_values(array_filter([$user->assignedArea()]))
-                : array_keys(RfpRates::all()));
+                ->values();
+            $filterOptions = VehicleBranches::filterOptionsFor($user, $observedBrands, $observedBranches, $observedRecordFilters);
+            $banks = $user->isCNC()
+                ? $this->workflow->visibleRecords($user)
+                    ->whereNotNull('financing_company')
+                    ->whereRaw("TRIM(financing_company) <> ''")
+                    ->whereRaw("UPPER(TRIM(financing_company)) NOT IN ('N/A', 'NA', 'NONE', '-', 'CASH')")
+                    ->distinct()
+                    ->orderBy('financing_company')
+                    ->pluck('financing_company')
+                    ->map(fn ($value) => trim((string) $value))
+                    ->filter()
+                    ->unique(fn ($value) => mb_strtoupper($value))
+                    ->sort()
+                    ->values()
+                    ->all()
+                : [];
 
-        return view('lto.index', compact(
+            return [
+                'brands' => $filterOptions['brands'],
+                'branches' => $filterOptions['branches'],
+                'regions' => $filterOptions['regions'],
+                'branch_catalog' => $filterOptions['branch_catalog'],
+                'brand_regions' => $filterOptions['brand_regions'],
+                'banks' => $banks,
+            ];
+        });
+        $allBrands = collect($cachedFilters['brands']);
+        $branchFilterCatalog = $cachedFilters['branch_catalog'] ?? [];
+        $brandFilterRegions = $cachedFilters['brand_regions'] ?? [];
+        $banks = collect($cachedFilters['banks']);
+        $regions = $cachedFilters['regions'];
+
+        $selectedArea = $area !== '' ? RfpRates::canonicalArea($area) : '';
+        $selectedBrand = $brand !== '' ? mb_strtoupper(VehicleBrands::normalize($brand)) : '';
+        if ($selectedBrand === '' && $branch !== '') {
+            $matchedBranchEntry = collect($branchFilterCatalog)->first(
+                fn (array $entry): bool => VehicleBranches::same($entry['branch'], $branch)
+            );
+            if ($matchedBranchEntry && count($matchedBranchEntry['brands'] ?? []) === 1) {
+                $selectedBrand = $matchedBranchEntry['brands'][0];
+            }
+        }
+
+        $brands = $selectedArea !== ''
+            ? $allBrands->filter(function (string $brandOption) use ($brandFilterRegions, $selectedArea): bool {
+                $entryRegions = $brandFilterRegions[$brandOption] ?? [];
+
+                return $entryRegions === [] || in_array($selectedArea, $entryRegions, true);
+            })->values()
+            : $allBrands;
+
+        $branches = ($selectedBrand !== '' || $selectedArea !== '')
+            ? collect($branchFilterCatalog)
+                ->filter(function (array $entry) use ($selectedBrand, $selectedArea): bool {
+                    $matchesArea = $selectedArea === '' || $entry['regions'] === [] || in_array($selectedArea, $entry['regions'], true);
+                    $matchesBrand = $selectedBrand === '' || in_array($selectedBrand, $entry['brands'], true);
+
+                    return $matchesArea && $matchesBrand;
+                })
+                ->pluck('branch')
+                ->values()
+            : collect($cachedFilters['branches']);
+
+        return view('lto.index', array_merge($cardCounts, compact(
             'scope', 'search', 'unitStatus', 'completionStatus', 'transmittalStatus', 'rfpStatus', 'rfpType', 'branch', 'area', 'bank', 'releaseMonth',
             'includeUnits', 'includeRequests', 'vehicleTable',
             'rows', 'records', 'processingRecords', 'rfps', 'brands', 'branches', 'banks',
-            'regions', 'totalFilteredRows', 'totalFilteredUnits', 'totalUnits',
-            'forRequestCount', 'fundsRequestedCount', 'forShortPaymentCount',
-            'closedUnitCount', 'transmittedCount',
-            'closedCount', 'forUnitTransferCount',
-            'pendingPhysicalPlateCount', 'pendingReceiptUploadsCount', 'requestComposer', 'importDraft', 'importDrafts',
+            'allBrands', 'branchFilterCatalog', 'brandFilterRegions', 'selectedBrand',
+            'regions', 'totalFilteredRows', 'totalFilteredUnits',
+            'requestComposer', 'importDraft', 'importDrafts',
             'processors', 'processor', 'selectedProcessorUser'
-        ));
+        )));
     }
 
     /** Bounded suggestions reuse the table's filters without rendering or counting the entire index. */
@@ -299,7 +419,8 @@ class UnifiedProcessingController extends Controller
         }
         $requestIds = (clone $requests)->select('payment_requests.id');
 
-        $isCnc = $request->user()->isCNC();
+        $user = $request->user();
+        $isCnc = $user->isCNC();
         $vehicles = (clone $units)
             ->latest('lto_records.id')->limit(6)->get()
             ->map(fn ($record) => [
@@ -316,7 +437,7 @@ class UnifiedProcessingController extends Controller
             ->map(fn ($rfp) => [
                 'title' => $rfp->rfp_number,
                 'detail' => collect([$rfp->request_series_code, $rfp->check_pay_to, $rfp->displayStatus()])->filter()->implode(' · '),
-                'url' => route('rfp.show', $rfp),
+                'url' => \App\Support\UnifiedShowUrl::forRfp($rfp, user: $user),
             ]);
         $importedFiles = ImportedRegistrationDocument::query()->whereIn('lto_record_id', $recordIds)
             ->whereHas('ltoRecord', fn (Builder $records) => $records->whereNotNull('imported_closed_at'))
@@ -384,13 +505,23 @@ class UnifiedProcessingController extends Controller
             $unassigned = strtolower(trim($processor)) === 'unassigned';
             if ($processor !== '' && ! $unassigned) {
                 $processorQuery = User::query();
-                if ($user->isLTOSupervisor()) {
-                    $processorQuery->where('role', User::ROLE_LTO_STAFF)->whereRaw('LOWER(TRIM(status)) = ?', ['active'])
-                        ->whereIn(DB::raw('UPPER(TRIM(region))'), $this->workflow->areaAliases($user->assignedArea() ?? ''));
+                if ($user->isLTOSupervisor() || ! $user->hasAllAreaAccess()) {
+                    $allowedAreas = $user->accessibleAreas();
+                    $processorQuery->where('role', User::ROLE_LTO_STAFF)->whereRaw('LOWER(TRIM(status)) = ?', ['active']);
+                    $candidate = is_numeric($processor)
+                        ? $processorQuery->find((int) $processor)
+                        : $processorQuery->where(fn (Builder $names) => $names->where('name', $processor)->orWhere('username', $processor))->first();
+                    $processorUser = ($candidate
+                        && $allowedAreas !== []
+                        && array_intersect($allowedAreas, $candidate->accessibleAreas()) !== []
+                        && ($area === '' || $candidate->canAccessArea($area)))
+                        ? $candidate
+                        : null;
+                } else {
+                    $processorUser = is_numeric($processor)
+                        ? $processorQuery->find((int) $processor)
+                        : $processorQuery->where(fn (Builder $names) => $names->where('name', $processor)->orWhere('username', $processor))->first();
                 }
-                $processorUser = is_numeric($processor)
-                    ? $processorQuery->find((int) $processor)
-                    : $processorQuery->where(fn (Builder $names) => $names->where('name', $processor)->orWhere('username', $processor))->first();
             }
         }
         $units = $this->unitQuery($user, $unitSearch, (string) $request->input('brand', ''), $branch, $area, $processorUser, $unassigned, $bank);
@@ -478,10 +609,16 @@ class UnifiedProcessingController extends Controller
     {
         $query = $this->workflow->visibleRecords($user);
         if ($brand !== '') {
-            $query->where('brand', $brand);
+            $normalizedBrand = mb_strtoupper(VehicleBrands::normalize($brand));
+            $query->whereRaw("UPPER(TRIM(COALESCE(lto_records.brand, ''))) = ?", [$normalizedBrand]);
         }
         if ($branch !== '') {
-            $query->where('branch', $branch);
+            $branchNames = VehicleBranches::normalizedNamesFor($branch);
+            if ($branchNames !== []) {
+                $query->whereIn(DB::raw("UPPER(REPLACE(TRIM(COALESCE(lto_records.branch, '')), 'ñ', 'Ñ'))"), $branchNames);
+            } else {
+                $query->where('branch', $branch);
+            }
         }
         if ($bank !== '') {
             $query->whereRaw('UPPER(TRIM(lto_records.financing_company)) = ?', [mb_strtoupper(trim($bank))]);
@@ -520,7 +657,12 @@ class UnifiedProcessingController extends Controller
                 $q->orWhereHas('importedRegistrationDocuments', fn (Builder $documents) => $this->matchDocument($documents, $term));
                 $q->orWhereHas('paymentRequestItems', fn (Builder $items) => $items
                     ->whereIn('payment_request_id', $visibleRequestIds)
-                    ->whereHas('registrationDocuments', fn (Builder $documents) => $this->matchDocument($documents, $term)));
+                    ->where(function (Builder $itemMatch) use ($term) {
+                        $itemMatch->whereHas('registrationDocuments', fn (Builder $documents) => $this->matchDocument($documents, $term))
+                            ->orWhere('short_type', 'like', $term)
+                            ->orWhere('plate_number', 'like', $term)
+                            ->orWhere('item_description', 'like', $term);
+                    }));
             });
         }
 
@@ -531,10 +673,14 @@ class UnifiedProcessingController extends Controller
     {
         $query = $this->workflow->visibleRequests($user);
         if ($brand !== '') {
-            $query->where('brand', $brand);
+            $normalizedBrand = mb_strtoupper(VehicleBrands::normalize($brand));
+            $query->whereRaw("UPPER(TRIM(COALESCE(payment_requests.brand, ''))) = ?", [$normalizedBrand]);
         }
         if ($branch !== '') {
-            $query->whereHas('items.record', fn (Builder $q) => $q->where('branch', $branch));
+            $branchNames = VehicleBranches::normalizedNamesFor($branch);
+            $query->whereHas('items.record', fn (Builder $q) => $branchNames !== []
+                ? $q->whereIn(DB::raw("UPPER(REPLACE(TRIM(COALESCE(lto_records.branch, '')), 'ñ', 'Ñ'))"), $branchNames)
+                : $q->where('branch', $branch));
         }
         if ($bank !== '') {
             $query->whereHas('items.record', fn (Builder $q) => $q->whereRaw('UPPER(TRIM(lto_records.financing_company)) = ?', [mb_strtoupper(trim($bank))]));
@@ -869,6 +1015,7 @@ class UnifiedProcessingController extends Controller
                 'physicalPlateTransmittal.plateRecords.customerTransmittal',
                 'originalCrTransmittal',
                 'dealerReceiptDocuments',
+                'activeShortPaymentDrafts.records:id',
                 'originalCrConfirmedBy',
                 'bankTransmittalCompletedBy',
                 'activeTransferRequest',
@@ -877,8 +1024,8 @@ class UnifiedProcessingController extends Controller
                 'creator',
                 'importedClosedBy',
                 'importedRegistrationDocuments',
-                'paymentRequestItems.paymentRequest:id,request_type,status',
-                'paymentRequestItems.registrationDocuments:id,payment_request_item_id,document_type',
+                'paymentRequestItems.paymentRequest:id,request_type,status,request_series_code',
+                'paymentRequestItems.registrationDocuments:id,payment_request_item_id,document_type,original_name',
                 'paymentRequests' => fn ($q) => $q
                     ->whereIn('payment_requests.id', $visibleRequestIds)
                     ->with([
@@ -898,7 +1045,7 @@ class UnifiedProcessingController extends Controller
             $unseen->load($relations);
             $this->workflow->annotate($unseen, user: $user);
             $this->workflow->preloadRequestDisplayStatuses(
-                $unseen->flatMap->paymentRequests->unique('id'),
+                $unseen->flatMap->paymentRequests,
                 $user,
             );
 
@@ -932,7 +1079,7 @@ class UnifiedProcessingController extends Controller
                 }
                 if ($user->can('create-payment-requests')) {
                     $record->rfp_short_payment_selectable = $shortPaymentIds->has($record->id);
-                    $record->rfp_short_payment_reason = 'Available after registration OR and CR are confirmed, with no active short-payment request.';
+                    $record->rfp_short_payment_reason = 'Available for vehicles with a registration request (or closed import) and no active short-payment request.';
                 }
                 $loadedById[$record->id] = $record;
             }
@@ -941,18 +1088,5 @@ class UnifiedProcessingController extends Controller
         if ($records->count() !== $unseenItems->count()) {
             $records->transform(fn (LtoRecord $record): LtoRecord => $loadedById[$record->id] ?? $record);
         }
-    }
-
-    private function requestRelations($user): array
-    {
-        $visibleRecordIds = $this->workflow->visibleRecords($user)->select('lto_records.id');
-        $visibleRequestIds = $this->workflow->visibleRequests($user)->select('payment_requests.id');
-
-        return [
-            'requestedBy', 'approvedBy', 'items.registrationDocuments', 'items.record.customerTransmittal', 'items.record.physicalPlateTransmittal', 'items.record.dealerReceiptDocuments',
-            'items.record' => fn ($q) => $q->whereIn('lto_records.id', $visibleRecordIds),
-            'sourceRfp' => fn ($q) => $q->whereIn('payment_requests.id', $visibleRequestIds),
-            'shortPaymentRfps' => fn ($q) => $q->whereIn('payment_requests.id', $visibleRequestIds),
-        ];
     }
 }

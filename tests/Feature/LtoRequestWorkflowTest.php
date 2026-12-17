@@ -337,7 +337,7 @@ class LtoRequestWorkflowTest extends TestCase
 
     public static function mixedScopes(): array
     {
-        return ['different brands' => [['brand' => 'MG', 'branch' => 'MG GREENHILLS']], 'different branches' => [['branch' => 'HONDA ALABANG']], 'different areas' => [['region' => 'SOUTH LUZON']]];
+        return ['different brands' => [['brand' => 'MG', 'branch' => 'MG GREENHILLS']], 'different areas' => [['region' => 'SOUTH LUZON']]];
     }
 
     public function test_old_form_input_warns_about_removed_and_mismatched_selections_without_reselecting_them(): void

@@ -29,7 +29,24 @@ class ModelFeeReferenceController extends Controller
         $user = $request->user();
         RfpRates::ensureModelFeeReferences();
 
+        $dealerArea = null;
+        $allowedAreas = null;
+        if ($user->isDealers()) {
+            $dealerArea = $user->assignedArea();
+            $dealerBranch = VehicleBranches::find($user->branch);
+            abort_if($dealerArea === null || ! $dealerBranch || $dealerBranch['region'] !== $dealerArea, 403);
+            $request->merge(['region' => $dealerArea, 'rate_area' => $dealerArea]);
+            $allowedAreas = [$dealerArea];
+        } elseif ($user->usesAreaCheckboxes() && ! $user->hasAllAreaAccess()) {
+            $allowedAreas = $user->accessibleAreas();
+        }
+
         $allPayees = RfpRates::allFeePayees();
+        if ($allowedAreas !== null) {
+            $allPayees = $allPayees
+                ->filter(fn ($payee) => in_array(RfpRates::canonicalArea((string) $payee->area), $allowedAreas, true))
+                ->values();
+        }
         $filterPayees = $allPayees
             ->whereIn('channel', FeePayee::CHANNELS)
             ->sortBy('payee_name')
@@ -39,13 +56,6 @@ class ModelFeeReferenceController extends Controller
         $validPayeeFilters = $filterPayees->flatMap(
             fn ($payees, $channel) => $payees->map(fn ($payee) => $channel.'|'.$payee)
         )->all();
-        $dealerArea = null;
-        if ($user->isDealers()) {
-            $dealerArea = $user->assignedArea();
-            $dealerBranch = VehicleBranches::find($user->branch);
-            abort_if($dealerArea === null || ! $dealerBranch || $dealerBranch['region'] !== $dealerArea, 403);
-            $request->merge(['region' => $dealerArea, 'rate_area' => $dealerArea]);
-        }
 
         $request->validate([
             'brand' => 'nullable|string|max:255',
@@ -70,9 +80,12 @@ class ModelFeeReferenceController extends Controller
         }
         $workflow = app(LtoRequestWorkflow::class);
         $baseQuery = ModelFeeReference::query();
-        if ($dealerArea) {
-            $areaAliases = $workflow->areaAliases($dealerArea);
-            $baseQuery->whereIn(DB::raw('UPPER(TRIM(region))'), $areaAliases);
+        if ($allowedAreas !== null) {
+            if ($allowedAreas === []) {
+                $baseQuery->whereRaw('1 = 0');
+            } else {
+                $baseQuery->whereIn(DB::raw('UPPER(TRIM(region))'), $workflow->areasAliases($allowedAreas));
+            }
         }
 
         $query = clone $baseQuery;
@@ -80,7 +93,7 @@ class ModelFeeReferenceController extends Controller
             $query->where('brand', $request->input('brand'));
         }
         if (! $dealerArea && $request->filled('region')) {
-            $query->where('region', $request->input('region'));
+            $query->whereIn(DB::raw('UPPER(TRIM(region))'), $workflow->areaAliases((string) $request->input('region')));
         }
         if ($request->filled('bu')) {
             $buFilter = strtoupper(trim((string) $request->input('bu')));
@@ -211,14 +224,15 @@ class ModelFeeReferenceController extends Controller
         }
         $fees = $query->orderBy('brand')->orderBy('model')->paginate(20)->withQueryString();
         $catalog = app(VehicleFeeCatalog::class);
-        $brands = (clone $baseQuery)->distinct()->pluck('brand')->sort();
+        $observedBrands = (clone $baseQuery)->distinct()->pluck('brand');
+        $brands = collect(VehicleBranches::filterOptionsFor($user, $observedBrands)['brands']);
         $modelsByBrand = $user->isLTOAdmin()
             ? (clone $baseQuery)->select('brand', 'model')->distinct()->orderBy('brand')->orderBy('model')
                 ->get()->groupBy('brand')->map(fn ($brandModels) => $brandModels->pluck('model')->values())
             : collect();
         $areaRates = RfpRates::all();
-        if ($dealerArea) {
-            $areaRates = array_intersect_key($areaRates, [$dealerArea => true]);
+        if ($allowedAreas !== null) {
+            $areaRates = array_intersect_key($areaRates, array_flip($allowedAreas));
         }
         $regions = array_keys($areaRates);
         $feePresetBrands = VehicleBrands::allOptions();
@@ -235,10 +249,13 @@ class ModelFeeReferenceController extends Controller
             ];
         }
 
+        $defaultLtoPayeesForRegions = $allowedAreas !== null
+            ? array_intersect_key(RfpRates::defaultLtoPayeesByArea(), array_flip($regions))
+            : RfpRates::defaultLtoPayeesByArea();
         $availableLtoPayees = $allPayees
             ->where('channel', FeePayee::CHANNEL_LTO)
             ->pluck('payee_name')
-            ->merge(array_values(RfpRates::defaultLtoPayeesByArea()))
+            ->merge(array_values($defaultLtoPayeesForRegions))
             ->filter()
             ->unique()
             ->sort()
@@ -247,6 +264,9 @@ class ModelFeeReferenceController extends Controller
 
         $tpFromPayees = $allPayees->where('channel', FeePayee::CHANNEL_THIRD_PARTY)->pluck('payee_name');
         $tpFromModels = $catalog->allPayeeRows()
+            ->when($allowedAreas !== null, fn ($rows) => $rows->filter(
+                fn ($row) => in_array(RfpRates::canonicalArea((string) ($row->region ?? '')), $allowedAreas, true)
+            ))
             ->pluck('third_party_payee')
             ->filter(fn ($v) => $v !== null && trim((string) $v) !== '');
         $tpFromScoped = collect($scopedFeeRates)
@@ -326,7 +346,7 @@ class ModelFeeReferenceController extends Controller
         $costingSource = VehicleLtoCosting::SOURCE;
         $missingCostingPrices = collect(VehicleLtoCosting::missingPrices())->groupBy('brand');
         $csvBus = collect(VehicleBranches::buEntries())
-            ->when($dealerArea !== null, fn ($entries) => $entries->filter(fn (array $e) => $e['region'] === null || $e['region'] === $dealerArea))
+            ->when($allowedAreas !== null, fn ($entries) => $entries->filter(fn (array $e) => $e['region'] === null || in_array($e['region'], $allowedAreas, true)))
             ->pluck('bu');
         $dbBus = (clone $baseQuery)->whereNotNull('bu')->where('bu', '<>', '')->distinct()->pluck('bu');
         $availableBus = $csvBus->merge($dbBus)
@@ -336,6 +356,12 @@ class ModelFeeReferenceController extends Controller
             ->sort()
             ->values()
             ->all();
+
+        // Preload VehicleFeeCatalog for all brands on this page to prevent per-row Blade N+1 queries.
+        $pageBrands = $fees->getCollection()->pluck('brand')->filter()->unique()->values()->all();
+        if ($pageBrands !== []) {
+            VehicleFeeCatalog::preloadBrands($pageBrands);
+        }
 
         return view('fees.index', compact(
             'fees',
@@ -610,8 +636,7 @@ class ModelFeeReferenceController extends Controller
 
     public function update(Request $request, ModelFeeReference $fee)
     {
-        abort_unless($request->user()->canEditFees(), 403, 'Only active LTO Admin accounts can edit fees.');
-        $feeArea = RfpRates::canonicalArea((string) $fee->region);
+        $feeArea = $this->authorizeFeeArea($request, (string) $fee->region);
         $channel = $request->input('channel');
 
         abort_if($channel === 'model_mapping', 403, 'Vehicle models and variants are managed through the Fee Schedule import.');
@@ -715,6 +740,7 @@ class ModelFeeReferenceController extends Controller
                 $values['lto_payee'] = $ltoPayee !== '' ? $ltoPayee : null;
             }
 
+            $beforeFee = $fee->getAttributes();
             DB::transaction(function () use ($fee, $feeArea, $values, $ltoPayee, $request) {
                 $fee->update($values);
                 if ($ltoPayee !== '') {
@@ -722,7 +748,21 @@ class ModelFeeReferenceController extends Controller
                 }
 
                 $this->syncVehiclesForModelFeeReference($fee, $feeArea);
-            });
+            }, \App\Services\RfpSeries::TRANSACTION_ATTEMPTS);
+
+            \App\Services\UserActivityLogger::record(
+                module: 'Fees',
+                action: 'fee.updated',
+                description: "Updated LTO fee breakdown for {$fee->brand} {$fee->model} ({$feeArea}).",
+                subject: $fee,
+                subjectLabel: "{$fee->brand} {$fee->model} ({$feeArea})",
+                beforeState: array_intersect_key($beforeFee, $values),
+                afterState: $values,
+                undoHandler: 'undo_fee_row_updated',
+                undoPayload: ['fee_id' => $fee->id, 'before' => array_intersect_key($beforeFee, array_flip(array_keys($values)))],
+                actor: $request->user(),
+                request: $request,
+            );
 
             return back()->with('success', "LTO fee breakdown for {$fee->model} updated.");
         }
@@ -778,6 +818,7 @@ class ModelFeeReferenceController extends Controller
 
         $isBranchScoped = $user->isDealers() || $user->isGM();
         $isLtoAreaScoped = $user->isLTOStaff() || $user->isLTOSupervisor();
+        $isCheckboxAreaScoped = $user->usesAreaCheckboxes() && ! $user->hasAllAreaAccess();
         $requestedArea = $request->filled('region') ? RfpRates::canonicalArea((string) $data['region']) : null;
 
         if ($isBranchScoped) {
@@ -788,48 +829,38 @@ class ModelFeeReferenceController extends Controller
             abort_if(! empty($data['branch']) && ! VehicleBranches::same($data['branch'], $branch['branch']), 403);
             abort_if($bu !== null && $buMatches !== [] && ! collect($buMatches)->contains(fn (array $m) => VehicleBranches::same($m['branch'], $branch['branch'])), 403);
             $data['branch'] = $branch['branch'];
-        } elseif ($isLtoAreaScoped) {
-            $area = $user->assignedArea();
-            abort_if($area === null, 403);
-            abort_if($requestedArea !== null && $requestedArea !== '' && $requestedArea !== $area, 403);
-            if (! empty($data['branch'])) {
-                $requestedBranch = VehicleBranches::find($data['branch']);
-                abort_if($requestedBranch !== null && $requestedBranch['region'] !== $area, 403);
+        } elseif ($isLtoAreaScoped || $user->isCNC() || $isCheckboxAreaScoped) {
+            $scopedAreas = $user->isCNC() ? $user->cncAreas() : $user->accessibleAreas();
+            abort_if($scopedAreas === [], 403);
+            $requestedBranch = ! empty($data['branch']) ? VehicleBranches::find($data['branch']) : null;
+            if ($requestedBranch !== null) {
+                abort_unless(in_array($requestedBranch['region'], $scopedAreas, true), 403);
             }
-            if ($bu !== null && $buMatches !== [] && ! collect($buMatches)->contains(fn (array $m) => $m['region'] === null || $m['region'] === $area)) {
+            if (($isLtoAreaScoped || $isCheckboxAreaScoped) && $bu !== null && $buMatches !== []
+                && ! collect($buMatches)->contains(fn (array $m) => $m['region'] === null || in_array($m['region'], $scopedAreas, true))) {
                 abort(403);
             }
-        } elseif ($user->isCNC()) {
-            $cncAreas = $user->cncAreas();
-            abort_if($cncAreas === [], 403);
             if ($requestedArea !== null && $requestedArea !== '') {
-                abort_unless(in_array($requestedArea, $cncAreas, true), 403);
+                abort_unless(in_array($requestedArea, $scopedAreas, true), 403);
                 $area = $requestedArea;
+            } elseif ($requestedBranch !== null && in_array($requestedBranch['region'], $scopedAreas, true)) {
+                $area = $requestedBranch['region'];
+            } elseif ($buMatches !== []) {
+                $matchingScopedRegions = collect($buMatches)
+                    ->pluck('region')
+                    ->filter(fn ($r) => is_string($r) && in_array($r, $scopedAreas, true))
+                    ->unique()
+                    ->values();
+                $area = $matchingScopedRegions->count() === 1 ? $matchingScopedRegions->first() : $scopedAreas[0];
             } else {
-                $area = $cncAreas[0];
+                $area = $scopedAreas[0];
             }
-            if (! empty($data['branch'])) {
-                $requestedBranch = VehicleBranches::find($data['branch']);
-                abort_if($requestedBranch !== null && ! in_array($requestedBranch['region'], $cncAreas, true), 403);
-            }
-        } elseif ($user->isCentralAdmin()) {
-            $userBrand = VehicleBrands::normalize($user->brand);
-            abort_if($userBrand === '', 403);
-            if (! empty($data['brand']) && VehicleBrands::normalize($data['brand']) !== $userBrand) {
-                abort(403);
-            }
-            $data['brand'] = $userBrand;
-            if (! empty($data['branch'])) {
-                $requestedBranch = VehicleBranches::find($data['branch']);
-                abort_if($requestedBranch !== null && VehicleBrands::normalize($requestedBranch['brand']) !== $userBrand, 403);
-            }
-            $area = $requestedArea ?: RfpRates::canonicalArea('NCR');
         } else {
             $area = RfpRates::canonicalArea($data['region'] ?? '');
         }
 
         if (! $isBranchScoped && $buMatches !== []) {
-            if (! $request->filled('region') && ! $isLtoAreaScoped && ! $user->isCNC()) {
+            if (! $request->filled('region') && ! $isLtoAreaScoped && ! $user->isCNC() && ! $isCheckboxAreaScoped) {
                 $regions = collect($buMatches)->pluck('region')->filter()->unique()->values();
                 if ($regions->count() === 1) {
                     $area = RfpRates::canonicalArea($regions->first()) ?? $area;
@@ -842,7 +873,7 @@ class ModelFeeReferenceController extends Controller
                 }
             }
         }
-        if (! $request->filled('region') && ! $isBranchScoped && ! $isLtoAreaScoped && ! $user->isCNC()) {
+        if (! $request->filled('region') && ! $isBranchScoped && ! $isLtoAreaScoped && ! $user->isCNC() && ! $isCheckboxAreaScoped) {
             $area = $area ?: RfpRates::canonicalArea('NCR');
         }
         if ($area === null || ! array_key_exists($area, RfpRates::all())) {
@@ -1067,8 +1098,11 @@ class ModelFeeReferenceController extends Controller
     private function authorizeFeeArea(Request $request, string $area): string
     {
         abort_unless($request->user()->canEditFees(), 403, 'Only active LTO Admin accounts can edit fees.');
+        $canonical = RfpRates::canonicalArea($area);
+        abort_unless(array_key_exists($canonical, RfpRates::all()), 404);
+        abort_unless($request->user()->canAccessArea($canonical), 403, 'You do not have access to edit fees for this area.');
 
-        return RfpRates::canonicalArea($area);
+        return $canonical;
     }
 
     private function areaFeeRules(bool $strictLto = false): array
@@ -1178,18 +1212,25 @@ class ModelFeeReferenceController extends Controller
             return;
         }
 
-        $nextOrder = ((int) FeePayee::query()
-            ->where('area', $area)
-            ->where('channel', $channel)
-            ->max('sort_order')) + 1;
+        DB::transaction(function () use ($area, $channel, $payeeName, $user) {
+            $already = FeePayee::query()
+                ->where('area', $area)
+                ->where('channel', $channel)
+                ->lockForUpdate()
+                ->get(['id', 'payee_name', 'sort_order']);
+            if ($already->contains(fn ($row) => strcasecmp((string) $row->payee_name, $payeeName) === 0)) {
+                return;
+            }
+            $nextOrder = ((int) $already->max('sort_order')) + 1;
 
-        FeePayee::create([
-            'area' => $area,
-            'channel' => $channel,
-            'payee_name' => $payeeName,
-            'sort_order' => $nextOrder,
-            'updated_by' => $user->id,
-        ]);
+            FeePayee::create([
+                'area' => $area,
+                'channel' => $channel,
+                'payee_name' => $payeeName,
+                'sort_order' => $nextOrder,
+                'updated_by' => $user->id,
+            ]);
+        }, \App\Services\RfpSeries::TRANSACTION_ATTEMPTS);
     }
 
     private function syncVehiclesForModelFeeReference(ModelFeeReference $fee, string $feeArea): void

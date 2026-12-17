@@ -129,6 +129,7 @@ class ImportedRegistrationWorkflow
             if (! is_string($storedPath) || $storedPath !== $path) {
                 throw new \RuntimeException('Imported registration document storage did not return a path.');
             }
+            app(EmergencyUploadBackup::class)->capture($file, 'imported-registrations', $disk, $path);
 
             $previous = $existingDocuments->firstWhere('document_type', $type);
             if ($previous) {

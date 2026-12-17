@@ -563,14 +563,20 @@ test('a delayed earlier response cannot replace the most recent toolbar request'
     assert.deepEqual(state.rows.map(unit => unit.box.checked), [false, false, true]);
 });
 
-test('incompatible selections cannot open one request, and failed loads preserve the table', async () => {
+test('incompatible area selections cannot open one request, same brand across branches can, and failed loads preserve the table', async () => {
+    const multiBranch = setup({ selected: [1, 2] });
+    multiBranch.rows[1].box.dataset.branch = 'HONDA ALABANG';
+    multiBranch.proceedButton.click();
+    await settle();
+    assert.equal(multiBranch.calls.length, 1);
+
     const mixed = setup({ selected: [1, 2] });
-    mixed.rows[1].box.dataset.branch = 'HONDA ALABANG';
+    mixed.rows[1].box.dataset.area = 'CEBU';
     mixed.proceedButton.click();
     await settle();
     assert.equal(mixed.calls.length, 0);
     assert.equal(mixed.status.hidden, false);
-    assert.match(mixed.status.textContent, /same brand, branch and area/);
+    assert.match(mixed.status.textContent, /same brand and area/);
 
     const failed = setup({ selected: [1], fetchImpl: async () => ({ ok: false }) });
     failed.proceedButton.click();

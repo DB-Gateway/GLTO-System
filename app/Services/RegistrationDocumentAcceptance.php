@@ -76,10 +76,47 @@ class RegistrationDocumentAcceptance
         return is_string($hash) ? $this->signature($hash, $vehicle) : null;
     }
 
+    /** @var array<string, string> */
+    private static array $storedHashMemo = [];
+
+    public static function flushHashMemo(): void
+    {
+        self::$storedHashMemo = [];
+    }
+
     public function forStored(VehicleRegistrationDocument|ImportedRegistrationDocument $document, array $vehicle): ?string
     {
         try {
-            $stream = Storage::disk($document->disk)->readStream($document->path);
+            $disk = Storage::disk($document->disk);
+            $path = (string) $document->path;
+            $actualSize = 0;
+            $mtime = 0;
+            try {
+                $mtime = (int) $disk->lastModified($path);
+                $actualSize = (int) $disk->size($path);
+            } catch (Throwable) {
+                // Fall back to streaming without cache if metadata lookup fails.
+            }
+
+            // Only cache files whose mtime is settled (>1s old) so same-second writes never serve a stale hash.
+            $canCache = $mtime > 0 && $actualSize > 0 && $mtime < (time() - 1);
+            $memoKey = $canCache ? "{$document->disk}|{$path}|{$actualSize}|{$mtime}" : null;
+            if ($memoKey !== null && isset(self::$storedHashMemo[$memoKey])) {
+                return $this->signature(self::$storedHashMemo[$memoKey], $vehicle);
+            }
+            if ($memoKey !== null) {
+                try {
+                    $cachedHash = \Illuminate\Support\Facades\Cache::get('glps:doc_sha256:'.md5($memoKey));
+                    if (is_string($cachedHash) && $cachedHash !== '') {
+                        self::$storedHashMemo[$memoKey] = $cachedHash;
+
+                        return $this->signature($cachedHash, $vehicle);
+                    }
+                } catch (Throwable) {
+                }
+            }
+
+            $stream = $disk->readStream($path);
             if (! is_resource($stream)) {
                 return null;
             }
@@ -90,7 +127,16 @@ class RegistrationDocumentAcceptance
                     return null;
                 }
 
-                return $this->signature(hash_final($context), $vehicle);
+                $contentHash = hash_final($context);
+                if ($memoKey !== null) {
+                    self::$storedHashMemo[$memoKey] = $contentHash;
+                    try {
+                        \Illuminate\Support\Facades\Cache::put('glps:doc_sha256:'.md5($memoKey), $contentHash, 3600);
+                    } catch (Throwable) {
+                    }
+                }
+
+                return $this->signature($contentHash, $vehicle);
             } finally {
                 fclose($stream);
             }
@@ -118,20 +164,6 @@ class RegistrationDocumentAcceptance
         }
         foreach ($documents as $document) {
             if (! $this->isStoredAcknowledged($document, $vehicle)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    public function stagedPairAcknowledged(array $files, array $metadata, array $vehicle): bool
-    {
-        foreach (array_keys(ImportedRegistrationDocument::TYPES) as $type) {
-            $file = $files[$type] ?? null;
-            $saved = $metadata[$type]['mismatch_accepted_signature'] ?? null;
-            $current = $file instanceof UploadedFile ? $this->forUpload($file, $vehicle) : null;
-            if (! is_string($saved) || ! is_string($current) || ! hash_equals($saved, $current)) {
                 return false;
             }
         }

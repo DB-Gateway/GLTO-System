@@ -9,12 +9,12 @@
 <table class="rfp-vehicle-schedule-table vehicle-table" style="width:100%;border-collapse:collapse;">
     @include('rfp._short-payment-head', ['withoutPlateNumber' => $withoutPlateNumber])
     <tbody>
-        @foreach(($shortItems ?? $rfp->items)->values() as $index => $item)
+        @foreach(($shortItems ?? $rfp->items)->filter(fn ($item) => (float) ($item->amount ?? 0) > 0)->values() as $index => $item)
             @php
                 $shortUnit = !empty($item->unit_snapshot) ? (object) $item->unit_snapshot : $item->record;
                 $shortType = $item->short_type ?: 'Short payment';
-                $shortSpecificText = in_array($shortType, ['MVUC Fees', 'Penalty Fees'], true)
-                    ? $item->item_description
+                $shortSpecificText = in_array($shortType, ['MVUC Fees', 'Penalty Fees', 'Balance Plate', 'Penalty'], true)
+                    ? (trim((string) $item->item_description) !== '' && trim((string) $item->item_description) !== $shortType ? $item->item_description : '—')
                     : ($shortType === 'Fees & Penalties' && trim((string) $item->item_description) !== $shortType
                         ? $item->item_description
                         : '—');
