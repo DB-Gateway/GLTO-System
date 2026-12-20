@@ -386,7 +386,7 @@
                                                     <span class="transfer-route-assignee" style="color:#475569;font-family:monospace;">{{ $preservedSeriesCode }}</span>
                                                 @endif
                                             @elseif($transfer->isRejected())
-                                                <span class="badge transfer-status-badge transfer-status-rejected" data-static-status-badge data-loading-exempt style="cursor:default">Transfer Rejected</span>
+                                                @include('transfers._status', ['transferStatus' => $transfer->status])
                                             @else
                                                 @include('transfers._status', ['transferStatus' => $transfer->status])
                                             @endif

@@ -68,9 +68,9 @@
                         @else
                             <div class="unified-cell-note">Awaiting Transmittal confirmation</div>
                         @endif
-                    @elseif($rec->hasActiveDestinationTransfer() && $rec->transferredTransmittal?->isTransmitted())
+                    @elseif(($rec->hasActiveDestinationTransfer() || $rec->isDestinationReturnedTransferViewer(auth()->user())) && $rec->transferredTransmittal?->isTransmitted())
                         <div class="unified-cell-note">Returned to {{ $rec->transferredTransmittal->document_plan['to_area'] ?? 'Origin' }} LTO</div>
-                    @elseif($rec->hasActiveDestinationTransfer() && $rec->transferred_transmittal_id !== null)
+                    @elseif(($rec->hasActiveDestinationTransfer() || $rec->isDestinationReturnedTransferViewer(auth()->user())) && $rec->transferred_transmittal_id !== null)
                         <div class="unified-cell-note">Awaiting signed return scan</div>
                     @elseif($transmittalStatus === 'transmitted' || ($transmittalStatus === '' && $rec->hasCompletedTransmittal(auth()->user())))
                         @if($transmittal?->transmitted_at)

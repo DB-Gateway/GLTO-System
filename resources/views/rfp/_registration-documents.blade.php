@@ -9,12 +9,14 @@
     $isCncRegistrationViewer = $registrationUser->isCNC();
     $canViewRegistrationFees = $registrationUser->canViewRfpFees();
     $registrationActiveUser = strtolower(trim((string) $registrationUser->status)) === 'active';
-    $isRegistrationUploader = $registrationUser->can('upload-registration-documents');
+    $isDestinationReturnedRfp = $rfp->isDestinationReturnedTransferFor($registrationUser);
+    $isStrictReturnedReadOnlyRfp = $rfp->isReadOnlyReturnedTransferFor($registrationUser);
+    $isRegistrationUploader = !$isDestinationReturnedRfp && $registrationUser->can('upload-registration-documents');
     $mayUploadRegistration = $isRegistrationUploader && !$selectedImportedAsRegistered && $rfp->canUploadRegistrationDocuments();
     $mayUndoRegistration = $isRegistrationUploader && !$selectedImportedAsRegistered && $registrationActiveUser
         && in_array($rfp->status, ['For Approval', 'Approved', 'Paid', 'Released', 'Processing', 'To be verified', 'Closed', 'Completed', 'Registered'], true);
     $mayUploadRegistration = $mayUploadRegistration || $mayUndoRegistration;
-    $canManageRegistrationVehicles = $registrationUser->can('manage-vehicle-records');
+    $canManageRegistrationVehicles = !$isStrictReturnedReadOnlyRfp && $registrationUser->can('manage-vehicle-records');
     $mayUpdateOriginalCr = $canManageRegistrationVehicles && !in_array($rfp->status, ['Cancelled', 'Rejected'], true) && !$rfp->isAwaitingTransfer();
     $mayReviewRegistration = false;
     $mayDownloadRegistration = $registrationActiveUser && ($registrationUser->canProcessLTO() || $registrationUser->isDealerPortalViewer() || $registrationUser->isDealerGM() || $registrationUser->isCNC() || $registrationUser->isLTOAdmin() || $registrationUser->isGM() || (int) $rfp->requested_by === (int) $registrationUser->id);
@@ -179,14 +181,15 @@
                     $item->record->physicalPlateTransmittal,
                     $item->record->originalCrTransmittal,
                 ])->contains(fn ($transmittal) => $transmittal?->isTransmitted());
-                $showOriginalCr = ($item->record || $item->lto_record_id === null) && ($canManageRegistrationVehicles || $hasOriginalCr);
+                $showOriginalCr = ($item->record || $item->lto_record_id === null) && ($canManageRegistrationVehicles || $hasOriginalCr || $isDestinationReturnedRfp);
                 $isDealerRegistrationViewer = $registrationUser->isDealerPortalViewer();
-                $showPhysicalPlatePanel = $showRegistrationForm || ($isDealerRegistrationViewer && !$isCncRegistrationViewer && ($item->record || $item->lto_record_id === null));
+                $mayUpdatePhysicalPlate = $showRegistrationForm || ($isDestinationReturnedRfp && !$isStrictReturnedReadOnlyRfp && $canManageRegistrationVehicles && !$isImportedRegistration);
+                $showPhysicalPlatePanel = $mayUpdatePhysicalPlate || (($isDealerRegistrationViewer || $isDestinationReturnedRfp) && !$isCncRegistrationViewer && ($item->record || $item->lto_record_id === null));
                 $outstandingBalance = $registrationUnit->outstanding_balance ?? null;
                 $vehicleFormHasErrors = (string) old('registration_item_id') === (string) $item->id;
                 $acceptedFields = $acceptedMismatchFieldsByItem[$item->id] ?? [];
                 $acceptedDetails = $acceptedMismatchDetailsByItem[$item->id] ?? [];
-                $acceptedMismatchIgnoreUrl = $item->record && auth()->user()?->can('edit-vehicle-records')
+                $acceptedMismatchIgnoreUrl = !$isDestinationReturnedRfp && $item->record && auth()->user()?->can('edit-vehicle-records')
                     ? route('lto.accepted-mismatch.ignore', $item->record)
                     : null;
                 $itemHasCancelledHistory = $cancelledItemsLookup->has((string) $item->id);
@@ -364,11 +367,12 @@
                 @if($showPhysicalPlatePanel)
                     @php
                         $hasPlateAvailable = $item->hasPhysicalPlateAvailable();
-                        $plateConfirmationLocked = false;
+                        $plateConfirmationLocked = $hasFiledTransmittal;
+                        $plateUndoLocked = $hasFiledTransmittal;
                         $regRecord = $item->record;
                     @endphp
                     <div class="rfp-physical-plate-container" data-physical-plate-container data-loading-exempt>
-                        @if($showRegistrationForm)
+                        @if($mayUpdatePhysicalPlate)
                         <div class="rfp-physical-plate-question-row" data-physical-plate-question
                              data-registration-documents-complete="{{ $vehicleHasDocumentPair ? 'true' : 'false' }}"
                              data-transmittal-filed="{{ $hasFiledTransmittal ? 'true' : 'false' }}"
@@ -384,7 +388,7 @@
                                 <button type="button" class="btn btn-primary btn-sm {{ $hasPlateAvailable ? 'is-confirmed-yes' : '' }}" data-confirm-physical-plate data-confirmed="{{ $hasPlateAvailable ? 'true' : 'false' }}" aria-haspopup="dialog"
                                     title="{{ $hasPlateAvailable ? 'Physical plate availability is already saved' : ($plateConfirmationLocked ? 'Choose Undo Request to change physical plate confirmation' : 'Confirm physical plate availability') }}"
                                     @disabled($plateConfirmationLocked || $hasPlateAvailable)>{{ $hasPlateAvailable ? 'Yes' : 'Confirm' }}</button>
-                                <button type="button" class="btn btn-secondary btn-sm" data-undo-physical-plate @if(!$hasPlateAvailable) hidden @endif>Undo</button>
+                                <button type="button" class="btn btn-secondary btn-sm" data-undo-physical-plate @if(!$hasPlateAvailable || $plateUndoLocked) hidden @endif @disabled($plateUndoLocked)>Undo</button>
                             </div>
                         </div>
                         @else
@@ -413,7 +417,7 @@
                                 'originalCrAvailable' => $hasOriginalCr,
                                 'originalCrRequestUrl' => $mayUpdateOriginalCr
                                     ? route('rfp.registration.original-cr', [$rfp, $item]) : '',
-                                'originalCrRequestLocked' => false,
+                                'originalCrRequestLocked' => $registrationLocked || $hasFiledTransmittal,
                                 'originalCrTransmittalFiled' => $hasFiledTransmittal,
                             ])
                         </div>
@@ -1302,11 +1306,12 @@
         select.required = false;
         const requestLocked = registrationRequestLocked(form);
         const transmittalFiled = question?.dataset.transmittalFiled === 'true';
-        const confirmationLocked = false;
+        const confirmationLocked = transmittalFiled;
+        const undoLocked = transmittalFiled;
         const formSaving = form?.dataset.autoSaving === 'true'
             || form?.dataset.registrationSaving === 'true'
             || form?.dataset.requestStateSaving === 'true';
-        const locked = requestLocked;
+        const locked = confirmationLocked;
         select.disabled = locked || form?.dataset.autoSaving === 'true' || form?.dataset.registrationSaving === 'true';
         select.value = select.value || select.dataset.savedValue || '0';
         const confirmed = select.value === '1';
@@ -1330,8 +1335,8 @@
             }
         }
         if (undo) {
-            undo.hidden = !confirmed;
-            undo.disabled = formSaving || confirming || plateSaving;
+            undo.hidden = !confirmed || undoLocked;
+            undo.disabled = formSaving || confirming || plateSaving || undoLocked;
         }
     }
 

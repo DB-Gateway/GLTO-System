@@ -63,7 +63,9 @@ class FeeTemplateImportExportAndSopRfpTest extends TestCase
         $book = IOFactory::load($path);
 
         try {
-            $this->assertSame(['LTO FEES', 'PAYEE', 'IH MISC SOP', 'RPH SERV FEE'], $book->getSheetNames());
+            $this->assertSame([
+                'LTO FEES', 'PAYEE', 'IH MISC SOP', 'RPH SERV FEE', 'DEALERS ACCESS', 'ACCOUNTS ACCESS',
+            ], $book->getSheetNames());
 
             $ltoSheet = $book->getSheetByName('LTO FEES');
             $this->assertSame(['BRAND', 'VARIANT', 'LTO FEES'], $ltoSheet->rangeToArray('B3:D3')[0]);
@@ -340,9 +342,9 @@ class FeeTemplateImportExportAndSopRfpTest extends TestCase
         $this->assertSame(1, $ltoXpath->query('//select[@id="composerPayee"]/option[@value="ABC PH"]')->length);
         $this->assertSame(1, $ltoXpath->query('//select[@id="composerPayee"]/option[@value="JUAN DELA CRUZ"]')->length);
 
-        // Expected Liaison total: 5817.00 (LTO) + 200.00 (PNP) + 150.00 (MISC) + 120.50 (PNP SOP) + 80.25 (LTO SOP) = 6367.75
+        // Expected Liaison total: 5817.00 (LTO) + 200.00 (PNP) + 150.00 (MISC) + 120.50 (PNP SOP) + 80.25 (LTO SOP) + 60.00 (convenience) = 6427.75
         $composerRowAmount = (float) $ltoXpath->evaluate('string(//span[@data-composer-unit-row and @data-record-id="'.$unit->id.'"]/@data-registration-amount)');
-        $this->assertSame(6367.75, $composerRowAmount);
+        $this->assertSame(6427.75, $composerRowAmount);
 
         // 2. Stage registration draft and submit RFP
         $draftPayload = [
@@ -368,14 +370,14 @@ class FeeTemplateImportExportAndSopRfpTest extends TestCase
             ->assertRedirect();
 
         $rfp = PaymentRequest::sole();
-        $this->assertSame('6367.75', $rfp->total_amount);
+        $this->assertSame('6427.75', $rfp->total_amount);
         $this->assertSame('JUAN DELA CRUZ', $rfp->check_pay_to);
 
         $pdfBytes = $this->get(route('rfp.export', $rfp))->assertOk()->getContent();
         $pdfPages = (new Parser)->parseContent($pdfBytes)->getPages();
         $this->assertCount(2, $pdfPages);
         $page2Text = $pdfPages[1]->getText();
-        foreach (['PNP(SOP)', 'LTO(SOP)', '120.50', '80.25', '6,367.75'] as $expectedToken) {
+        foreach (['PNP(SOP)', 'LTO(SOP)', '120.50', '80.25', '6,427.75'] as $expectedToken) {
             $this->assertStringContainsString($expectedToken, $page2Text);
         }
     }
@@ -412,7 +414,9 @@ class FeeTemplateImportExportAndSopRfpTest extends TestCase
         // Next export must automatically include EXPRESS 3P SERV FEE sheet while Liaisons do NOT generate extra sheets/rows
         $secondExportPath = $this->exportWorkbookPath(['brand' => 'HONDA', 'region' => 'NCR']);
         $book2 = IOFactory::load($secondExportPath);
-        $this->assertSame(['LTO FEES', 'PAYEE', 'IH MISC SOP', 'RPH SERV FEE', 'EXPRESS 3P SERV FEE'], $book2->getSheetNames());
+        $this->assertSame([
+            'LTO FEES', 'PAYEE', 'IH MISC SOP', 'RPH SERV FEE', 'EXPRESS 3P SERV FEE', 'DEALERS ACCESS', 'ACCOUNTS ACCESS',
+        ], $book2->getSheetNames());
 
         // Edit EXPRESS 3P SERV FEE service fee independently of RPH SERV FEE (Col C = SERVICE FEE)
         $expressSheet = $book2->getSheetByName('EXPRESS 3P SERV FEE');

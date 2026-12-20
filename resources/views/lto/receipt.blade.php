@@ -108,6 +108,11 @@
                         </td>
                         <td class="receipt-reference">
                             <h1>Registration receipt</h1>
+                            <p class="receipt-stage-label">Transmitting {{ $receiptStageLabel }}</p>
+                            <p class="receipt-request-reference">Request reference: {{ $requestReference }}</p>
+                            @if($record->wasImportedClosed())
+                                <p class="receipt-import-status">Imported as Registered</p>
+                            @endif
                         </td>
                     </tr>
                 </table>

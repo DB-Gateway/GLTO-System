@@ -76,29 +76,27 @@ class PaymentRequestQueueActionsTest extends TestCase
         $response = $this->actingAs($this->supervisor)->followingRedirects()->get(route('rfp.queue'));
 
         $response->assertOk();
-        $response->assertSee('data-queue-selection-bar', false);
-        $response->assertSee('data-batch-approve', false);
-        $response->assertSee('data-batch-reject', false);
-        $response->assertSee('data-select-all-rfps', false);
-        $response->assertSee('data-rfp-select', false);
-        $response->assertSee('data-approve-request', false);
-        $response->assertSee('data-reject-request', false);
-        $response->assertSee('Approve', false);
-        $response->assertSee('Reject', false);
+        $response->assertSee('data-vehicle-rfp-controls', false);
+        $response->assertSee('id="vehicleRfpSelectAllBtn"', false);
+        $response->assertSee('data-vehicle-rfp-proceed', false);
+        $response->assertSee('data-select-all-units', false);
+        $response->assertSee('Proceed with RFP', false);
+        $response->assertDontSee('data-batch-approve', false);
+        $response->assertDontSee('data-batch-reject', false);
     }
 
-    public function test_staff_does_not_see_request_selection_or_approval_actions_in_combined_queue(): void
+    public function test_staff_sees_unified_request_selection_without_approval_actions(): void
     {
         $rfp = $this->createPendingRfp();
 
         $response = $this->actingAs($this->staff)->followingRedirects()->get(route('rfp.queue'));
 
         $response->assertOk();
-        $response->assertDontSee('data-queue-selection-bar', false);
+        $response->assertSee('data-vehicle-rfp-controls', false);
+        $response->assertSee('data-vehicle-rfp-proceed', false);
+        $response->assertSee('data-select-all-units', false);
         $response->assertDontSee('data-batch-approve', false);
         $response->assertDontSee('data-batch-reject', false);
-        $response->assertDontSee('data-select-all-rfps', false);
-        $response->assertDontSee('data-rfp-select', false);
         $response->assertDontSee('data-approve-request', false);
         $response->assertDontSee('data-reject-request', false);
     }

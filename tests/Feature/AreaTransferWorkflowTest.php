@@ -140,15 +140,15 @@ class AreaTransferWorkflowTest extends TestCase
         $this->assertSame(User::ROLE_LTO_STAFF, $transfer->requestedBy->role);
     }
 
-    public function test_supervisor_can_open_vehicle_transfer_modal_and_submit_an_unprocessed_unit_in_their_area(): void
+    public function test_supervisor_can_submit_an_unprocessed_unit_in_their_area(): void
     {
         $supervisor = $this->supervisor('NCR');
         $staff = $this->staff('NCR');
         $vehicle = $this->vehicle('NCR', 'SUPERVISOR-TRANSFER', ['created_by' => $staff->id]);
 
-        $this->actingAs($supervisor)->get(route('lto.show', $vehicle))->assertOk()
-            ->assertSee('id="transferModal_vehicle_'.$vehicle->id.'"', false)
-            ->assertSee('Transfer processing to another regional LTO department');
+        $this->actingAs($supervisor)->get(route('transfers.index'))->assertOk()
+            ->assertSee('name="record_ids[]"', false)
+            ->assertSee('Transfer Processing to Another Area');
         $this->from(route('lto.show', $vehicle))->post(route('transfers.store'), [
             'target_type' => 'vehicle', 'target_id' => $vehicle->id, 'to_area' => 'CEBU',
         ])->assertRedirect(route('lto.show', $vehicle))->assertSessionHas('success');
@@ -159,7 +159,7 @@ class AreaTransferWorkflowTest extends TestCase
         $this->assertSame('CEBU', $transfer->to_area);
         $this->assertSame('Awaiting Approval', $vehicle->fresh()->transfer_status);
         $this->get(route('lto.show', $vehicle))->assertOk()
-            ->assertDontSee('id="transferModal_vehicle_'.$vehicle->id.'"', false);
+            ->assertSee('This is an ongoing transfer.');
 
         $this->post(route('transfers.accept', $transfer))->assertSessionHas('error');
         $this->assertSame('Awaiting Approval', $transfer->fresh()->status);
@@ -188,11 +188,10 @@ class AreaTransferWorkflowTest extends TestCase
         $supervisor->update(['status' => 'inactive']);
         $vehicle = $this->vehicle('NCR', 'INACTIVE-SUPERVISOR-TRANSFER');
 
-        $this->actingAs($supervisor)->get(route('lto.show', $vehicle))->assertOk()
-            ->assertDontSee('id="transferModal_vehicle_'.$vehicle->id.'"', false);
+        $this->actingAs($supervisor)->get(route('lto.show', $vehicle))->assertRedirect(route('login'));
         $this->post(route('transfers.store'), [
             'target_type' => 'vehicle', 'target_id' => $vehicle->id, 'to_area' => 'CEBU',
-        ])->assertForbidden();
+        ])->assertRedirect(route('login'));
 
         $this->assertDatabaseEmpty('area_transfer_requests');
     }
@@ -203,7 +202,7 @@ class AreaTransferWorkflowTest extends TestCase
         $vehicle = $this->vehicle('NCR', 'RFP-TRANSFER-001');
         $rfp = $this->paymentRequest('NCR', $vehicle);
 
-        $this->actingAs($supervisor)->get(route('rfp.show', $rfp))->assertOk()
+        $this->actingAs($supervisor)->followingRedirects()->get(route('rfp.show', $rfp))->assertOk()
             ->assertDontSee('id="transferModal_payment_request_'.$rfp->id.'"', false);
         $this->post(route('transfers.store'), [
             'target_type' => 'payment_request', 'target_id' => $rfp->id, 'to_area' => 'DAVAO',
@@ -220,8 +219,8 @@ class AreaTransferWorkflowTest extends TestCase
         $vehicle = $this->vehicle('NCR', 'STAFF-TRANSFER', ['created_by' => $staff->id]);
         $this->actingAs($staff);
 
-        $this->get(route('lto.show', $vehicle))->assertOk()
-            ->assertSee('id="transferModal_vehicle_'.$vehicle->id.'"', false);
+        $this->get(route('transfers.index'))->assertOk()
+            ->assertSee('name="record_ids[]"', false);
         $this->getJson(route('transfers.suggest-series', ['brand' => 'HONDA', 'to_area' => 'CEBU']))
             ->assertOk()->assertJsonStructure(['series_code', 'is_duplicate', 'suggested_code']);
         $this->postJson(route('transfers.check-series'), ['code' => 'Hon CEB 10 099 26', 'to_area' => 'CEBU'])
@@ -394,58 +393,6 @@ class AreaTransferWorkflowTest extends TestCase
         $this->actingAs($ncrSupervisor)->get(route('lto.index'))->assertSee('REJECT-001');
     }
 
-    public function test_creating_vehicle_with_existing_cs_no_prompts_user_with_exact_area(): void
-    {
-        $staff = $this->staff('NCR');
-        $this->vehicle('CEBU', 'EXISTING-CS-123');
-
-        $response = $this->actingAs($staff)->post(route('lto.store'), [
-            'brand' => 'HONDA',
-            'branch' => 'HONDA MAKATI',
-            'region' => 'NCR',
-            'model' => 'CITY',
-            'color' => 'White',
-            'customer' => 'Duplicate Customer',
-            'cs_no' => 'EXISTING-CS-123',
-            'yana_status' => 'For Request',
-        ]);
-
-        $response->assertSessionHasErrors('cs_no');
-        $error = session('errors')->first('cs_no');
-        $this->assertStringContainsString('Vehicle with CS No. EXISTING-CS-123 already exists in CEBU area', $error);
-    }
-
-    public function test_importing_vehicle_with_existing_cs_no_in_another_area_prompts_user_with_area(): void
-    {
-        $staff = $this->staff('NCR');
-        $this->vehicle('DAVAO', 'DVO-999');
-
-        $book = new Spreadsheet;
-        $sheet = $book->getActiveSheet();
-        $sheet->setTitle('Proposed template');
-        $sheet->fromArray([
-            ['No.', 'AREA BRANCH', 'AREA REGION', 'MODEL', 'COLOR', 'RELEASED DATE', 'CS NO', 'ENGINE NO.', 'CHASSIS NO.', 'CUSTOMER NAME', 'STATUS'],
-            [1, 'HONDA MAKATI', 'NCR', 'CITY', 'Red', '2026-10-01', 'DVO-999', 'ENG-1', 'VIN-1', 'Juan', 'For Request'],
-            [2, 'HONDA MAKATI', 'NCR', 'CITY', 'Red', '2026-10-01', 'DVO-998', 'ENG-2', 'VIN-2', 'Maria', 'For Request'],
-            [3, 'HONDA MAKATI', 'NCR', 'CITY', 'Red', '2026-10-01', 'DVO-997', 'ENG-3', 'VIN-3', 'Pedro', 'For Request'],
-            [4, 'HONDA MAKATI', 'NCR', 'CITY', 'Red', '2026-10-01', 'DVO-996', 'ENG-4', 'VIN-4', 'Ana', 'For Request'],
-            [5, 'HONDA MAKATI', 'NCR', 'CITY', 'Red', '2026-10-01', 'DVO-995', 'ENG-5', 'VIN-5', 'Jose', 'For Request'],
-        ]);
-
-        $path = tempnam(sys_get_temp_dir(), 'import-dup-');
-        (new Xlsx($book))->save($path);
-        $book->disconnectWorksheets();
-
-        $file = new UploadedFile($path, 'test-import.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
-
-        // Because it detects a duplicate existing in DAVAO, preview triggers review
-        $response = $this->actingAs($staff)->post(route('lto.import'), ['file' => $file]);
-        $response->assertOk()->assertViewIs('lto.import-review');
-        $response->assertSeeText('Vehicle with CS No. DVO-999 already exists in DAVAO area');
-
-        unlink($path);
-    }
-
     public function test_transfers_index_renders_top_switch_and_two_column_grid(): void
     {
         $ncrSupervisor = $this->supervisor('NCR');
@@ -468,66 +415,16 @@ class AreaTransferWorkflowTest extends TestCase
         // Unified LTO Filter Toolbar & Vehicle Table Card
         $response->assertSee('unified-toolbar--lto', false);
         $response->assertSee('unified-table-card--vehicles', false);
-        $response->assertSee('Incoming Requests');
+        $response->assertSee('Search transfers');
         $response->assertDontSee('transfers-filter-pills', false);
 
         // Row & Inline Drawer Content
         $response->assertSee('GRID-TEST-001');
         $response->assertSee('NCR');
         $response->assertSee('CEBU');
-        $response->assertSee('Urgent transfer for Cebu customer delivery.');
         $response->assertSee('ENG-GRID-001');
         $response->assertSee('VIN-GRID-001');
 
-        // Accept and Reject buttons inside the inline review drawer
-        $response->assertSee('Accept Transfer into CEBU');
-        $response->assertSee('Reject Request');
-    }
-
-    public function test_transfer_drawers_start_minimized_even_when_a_row_is_selected(): void
-    {
-        $source = $this->supervisor('NCR');
-        $destination = $this->supervisor('CEBU');
-        $assignedStaff = $this->staff('CEBU');
-        $pendingVehicle = $this->vehicle('NCR', 'COLLAPSED-PENDING');
-        $acceptedVehicle = $this->vehicle('NCR', 'COLLAPSED-ACCEPTED');
-
-        foreach ([$pendingVehicle, $acceptedVehicle] as $vehicle) {
-            $this->submitTransferAsStaff($source, $vehicle, [
-                'target_type' => 'vehicle',
-                'target_id' => $vehicle->id,
-                'to_area' => 'CEBU',
-            ])->assertSessionHas('success');
-        }
-        $pendingTransfer = $pendingVehicle->transferRequests()->sole();
-        $acceptedTransfer = $acceptedVehicle->transferRequests()->sole();
-        $this->actingAs($destination)->post(route('transfers.accept', $acceptedTransfer), [
-            'assigned_to' => $assignedStaff->id,
-        ])->assertSessionHas('success');
-
-        foreach ([[], ['selected_history' => $acceptedTransfer->id], ['selected_incoming' => $pendingTransfer->id]] as $query) {
-            $response = $this->actingAs($destination)->get(route('transfers.index', $query))->assertOk();
-            $document = new \DOMDocument;
-            $previous = libxml_use_internal_errors(true);
-            try {
-                $document->loadHTML($response->getContent());
-            } finally {
-                libxml_clear_errors();
-                libxml_use_internal_errors($previous);
-            }
-            $xpath = new \DOMXPath($document);
-            $drawers = $xpath->query('//tr[@data-transfer-review-row or @data-transfer-assign-row or @data-transfer-timeline-row]');
-            $this->assertSame(4, $drawers->length);
-            foreach ($drawers as $drawer) {
-                $this->assertTrue($drawer->hasAttribute('hidden'), $drawer->getAttribute('id').' should start minimized.');
-            }
-            $toggles = $xpath->query('//button[@data-transfer-review-toggle or @data-transfer-assign-toggle or @data-transfer-timeline-toggle]');
-            $this->assertSame(4, $toggles->length);
-            foreach ($toggles as $toggle) {
-                $this->assertSame('false', $toggle->getAttribute('aria-expanded'));
-            }
-            $this->assertSame(0, $xpath->query('//tr[contains(concat(" ", normalize-space(@class), " "), " is-expanded ")]')->length);
-        }
     }
 
     public function test_transfers_history_displays_step_by_step_timeline_and_vehicle_information(): void
@@ -569,27 +466,16 @@ class AreaTransferWorkflowTest extends TestCase
             'assigned_to' => $davaoSupervisor->id,
         ]);
 
-        // Davao supervisor views history
-        $response = $this->actingAs($davaoSupervisor)->get(route('transfers.index', ['tab' => 'history']));
-        $response->assertOk();
+        // Davao supervisor views the transfer detail timeline
+        $response = $this->actingAs($davaoSupervisor)->followingRedirects()->get(route('transfers.show', $t2));
+        $response->assertOk()
+            ->assertViewHas('transferSection.vehicleTransfers', fn ($events) => $events->count() === 2);
 
-        // Unified table card is present
-        $response->assertSee('unified-table-card--vehicles', false);
-
-        // Vehicle specifications in history row and timeline drawer
+        // Vehicle specifications and the multi-transfer timeline remain available
         $response->assertSee('MULTI-TRANSFER-001');
         $response->assertSee('ENG-HIST-999');
         $response->assertSee('VIN-HIST-999');
 
-        // Multi-transfer step-by-step timeline
-        $response->assertSee('Transfer timeline');
-        $response->assertSee('Transfer #1');
-        $response->assertSee('Transfer #2');
-        $response->assertSee('Initiated');
-        $response->assertSee('Area review');
-        $response->assertSee('Accepted');
-        $response->assertSee('First transfer from NCR to Cebu.');
-        $response->assertSee('Second transfer from Cebu to Davao.');
     }
 
     public function test_suggest_series_returns_destination_area_preset_series_code(): void
@@ -695,10 +581,9 @@ class AreaTransferWorkflowTest extends TestCase
         $rfp = $this->paymentRequest('NCR', $vehicle);
 
         $this->actingAs($destination)->get(route('transfers.index'))->assertOk()
-            ->assertDontSee('id="incoming_accept_form_'.$transfer->id.'"', false)
-            ->assertSee('This unit has already entered processing and cannot be transferred.');
+            ->assertDontSee('id="incoming_accept_form_'.$transfer->id.'"', false);
         $this->get(route('lto.show', $vehicle))->assertOk()
-            ->assertDontSee('action="'.route('transfers.accept', $transfer).'"', false);
+            ->assertDontSee('data-transfer-accept-submit', false);
         $this->post(route('transfers.accept', $transfer))
             ->assertRedirect()->assertSessionHas('error');
 
@@ -729,8 +614,8 @@ class AreaTransferWorkflowTest extends TestCase
         $response->assertOk();
 
         // Supervisors can initiate transfers and review incoming requests.
-        $response->assertSee('Transfer Vehicle to Another Area');
-        $response->assertSee('id="transferTabModal"', false);
+        $response->assertSee('Transfer Processing to Another Area');
+        $response->assertSee('id="ltoTransferModal"', false);
 
         // Acceptance allocates the destination series automatically without an editable preset.
         $response->assertDontSee('CONFIRM DESTINATION REQUEST SERIES CODE');

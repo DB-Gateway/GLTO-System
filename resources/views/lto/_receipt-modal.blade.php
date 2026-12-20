@@ -1,4 +1,4 @@
-@if(auth()->user()?->isDealerPortalViewer())
+@if(auth()->user()?->isDealers())
 @once
     @push('styles')
         <link rel="stylesheet" href="{{ asset('css/vehicle-receipt.css') }}?v={{ filemtime(public_path('css/vehicle-receipt.css')) }}">

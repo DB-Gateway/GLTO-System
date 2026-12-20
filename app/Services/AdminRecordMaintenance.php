@@ -21,7 +21,7 @@ class AdminRecordMaintenance
     public function undoTarget(PaymentRequest $rfp): ?string
     {
         return match ($rfp->status) {
-            'Finished' => $rfp->closed_at ? 'Registered' : 'Processing',
+            'Finished' => $rfp->closed_at ? 'Closed' : 'Processing',
             'Closed', 'Completed', 'Registered' => 'Processing',
             'To be verified', 'Processing', 'Paid', 'Accomplished' => $rfp->approved_by || $rfp->approved_date
                 ? 'Approved' : PaymentRequest::STATUS_FOR_APPROVAL,

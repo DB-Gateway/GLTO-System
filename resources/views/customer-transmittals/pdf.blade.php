@@ -14,7 +14,25 @@
         $pdfTypeLabel = $transmittal->isCncDestination() ? 'CNC' : 'Dealer';
         $pdfSubtitle = 'Upload Step '.$transmittal->stepNumber();
     }
-    $pdfColCount = 8;
+    $pdfDocumentColumns = [
+        'or' => ['key' => 'received_or', 'label' => 'OR'],
+        'cr_copy' => ['key' => 'received_cr_photocopy', 'label' => 'CR Copy'],
+        'original_cr' => ['key' => 'received_cr', 'label' => 'CR Original'],
+        'physical_plate' => ['key' => 'received_plate', 'label' => 'Physical Plate'],
+    ];
+    $pdfVisibleDocuments = match (true) {
+        $transmittal->isPhysicalPlate() => ['physical_plate'],
+        $transmittal->isOriginalCr(), $transmittal->isFinancing() => ['original_cr'],
+        $transmittal->isOrCr() => ['or', 'cr_copy'],
+        $transmittal->isTransferred() => collect($vehicles)
+            ->flatMap(fn ($vehicle) => $vehicle['transmitted_documents'] ?? [])
+            ->unique()->values()->all(),
+        $isDocumentPdf => collect($vehicles)
+            ->flatMap(fn ($vehicle) => $vehicle['transmitted_documents'] ?? [])
+            ->unique()->values()->all(),
+        default => ['or', 'cr_copy', 'original_cr', 'physical_plate'],
+    };
+    $pdfDocumentColumnWidth = count($pdfVisibleDocuments) > 0 ? 34 / count($pdfVisibleDocuments) : 0;
     $transmittalLabel = auth()->user()->transmittalLabel();
 @endphp
 <!DOCTYPE html>
@@ -35,6 +53,7 @@ body { font-family: "DejaVu Sans", Arial, sans-serif; color: #182b40; font-size:
 h1 { text-align: center; font-size: 15px; color: #102b46; margin: 10px 0 3px; }
 .subtitle { text-align: center; font-size: 9.5px; color: #64748b; margin: 0 0 12px; }
 .vehicles { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 8.5px; }
+.vehicles [hidden] { display: none !important; }
 .vehicles th { background: #eaf0f6; color: #163a60; text-align: left; }
 .vehicles th, .vehicles td { border: 1px solid #bdcbd9; padding: 5px 6px; vertical-align: top; word-wrap: break-word; }
 .vehicles .availability { text-align: center; font-weight: 700; }
@@ -80,10 +99,9 @@ h1 { text-align: center; font-size: 15px; color: #102b46; margin: 10px 0 3px; }
                     <th style="width:22%">Customer Name</th>
                     <th style="width:22%">Vehicle / CS No.</th>
                     <th style="width:18%">Plate / MV File No.</th>
-                    <th style="width:8%">OR</th>
-                    <th style="width:8%">CR Copy</th>
-                    <th style="width:9%">CR Original</th>
-                    <th style="width:9%">Physical Plate</th>
+                    @foreach($pdfDocumentColumns as $document => $column)
+                        <th @if(!in_array($document, $pdfVisibleDocuments, true)) hidden @endif style="width:{{ $pdfDocumentColumnWidth }}%">{{ $column['label'] }}</th>
+                    @endforeach
                 </tr>
         </thead>
         <tbody>
@@ -96,9 +114,9 @@ h1 { text-align: center; font-size: 15px; color: #102b46; margin: 10px 0 3px; }
                     <td><strong>{{ $vehicle['customer'] ?? '-' }}</strong></td>
                     <td><strong>{{ $vehicle['brand'] ?? '' }} {{ $vehicle['model'] ?? '-' }}</strong><br>CS: {{ $vehicle['cs_no'] ?? '-' }}</td>
                     <td>{{ $vehicle['plate_assignment'] ?? '-' }}<br>MV: {{ $vehicle['mv_file_no'] ?? '-' }}</td>
-                    @foreach(['received_or', 'received_cr_photocopy', 'received_cr', 'received_plate'] as $item)
-                        <td class="availability">{{ $transmittal->isTransferred() && $item === 'received_cr' && !empty($vehicle['original_cr_for_cnc'])
-                            ? 'Yes (for CNC)' : ($items[$item] ? 'Yes' : 'No') }}</td>
+                    @foreach($pdfDocumentColumns as $document => $column)
+                        <td class="availability" @if(!in_array($document, $pdfVisibleDocuments, true)) hidden @endif>{{ $transmittal->isTransferred() && $column['key'] === 'received_cr' && !empty($vehicle['original_cr_for_cnc'])
+                            ? 'Yes (for CNC)' : ($items[$column['key']] ? 'Yes' : 'No') }}</td>
                     @endforeach
                 </tr>
             @endforeach

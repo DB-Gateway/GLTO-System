@@ -61,7 +61,7 @@ class ShortPaymentBatchCompletionTest extends TestCase
             $this->assertSame($registrationStatus === 'Closed' ? 'Closed' : 'Under Registration', $unit->fresh()->status);
             $this->assertSame($this->staff->id, $unit->fresh()->updated_by);
             $this->get(route('lto.index', ['search' => $unit->cs_no]))->assertOk()
-                ->assertViewHas('records', fn ($rows) => $rows->firstWhere('id', $unit->id)?->rfp_status === ($registrationStatus === 'Closed' ? 'CLOSED' : 'Funds Requested'));
+                ->assertViewHas('records', fn ($rows) => $rows->firstWhere('id', $unit->id)?->rfp_status === 'Partially Registered');
         }
         $this->assertSame('0.00', $companion->fresh()->short_payment_amount);
         $this->assertSame($registrationStatus, $registration->fresh()->status);

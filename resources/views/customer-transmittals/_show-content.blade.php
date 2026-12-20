@@ -80,7 +80,7 @@
     }
     $hideEmbeddedCurrentCard = $embedded && !$isItAdminTransmittalViewer && $isTransmitted && filled($transmittal->path) && empty($canUploadBankReceipt);
 @endphp
-<div class="rfp-page">
+<div class="rfp-page" data-transmittal-display-status="{{ $formDisplayStatus }}">
     @if($showTransmittalHeadingActions)
     <div class="rfp-page-heading no-print">
         <div class="rfp-actions" style="margin-left:auto;justify-content:flex-end">

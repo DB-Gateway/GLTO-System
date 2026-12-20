@@ -123,7 +123,7 @@ class ImportedRegistrationCleanupTest extends TestCase
         $record = LtoRecord::create([
             'brand' => 'MG', 'branch' => 'MG OTIS', 'region' => 'NCR',
             'model' => 'MG 5', 'customer' => 'Imported Customer', 'cs_no' => $csNo,
-            'status' => 'Closed', 'yana_status' => 'Closed', 'imported_closed_at' => now(),
+            'status' => 'Closed', 'yana_status' => 'Registered', 'imported_closed_at' => now(),
         ]);
         foreach (ImportedRegistrationDocument::TYPES as $type => $label) {
             $path = "imported-registrations/{$record->id}/{$type}.pdf";

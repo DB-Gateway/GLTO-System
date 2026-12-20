@@ -13,7 +13,7 @@ return new class extends Migration
         DB::transaction(function () {
             // Align existing branch accounts even when there are no old area logins.
             foreach (VehicleBranches::entries() as $branch) {
-                DB::table('users')->whereRaw('LOWER(TRIM(role)) = ?', ['dealers'])
+                DB::table('users')->whereIn(DB::raw('LOWER(TRIM(role))'), ['dealer admin', 'dealers'])
                     ->whereIn(DB::raw('UPPER(TRIM(branch))'), VehicleBranches::namesFor($branch['branch']))
                     ->update(['region' => $branch['region']]);
             }
@@ -21,7 +21,7 @@ return new class extends Migration
             // Keep historical foreign keys intact while revoking area-wide logins.
             $codes = ['ncr', 'southluzon', 'northluzon', 'palawan', 'negros', 'isabela', 'cdo', 'davao', 'cebu', 'camsur'];
             $emails = array_map(fn ($code) => 'dealer.'.$code.'@glps.gateway.com', $codes);
-            $ids = DB::table('users')->whereRaw('LOWER(TRIM(role)) = ?', ['dealers'])
+            $ids = DB::table('users')->whereIn(DB::raw('LOWER(TRIM(role))'), ['dealer admin', 'dealers'])
                 ->whereIn('email', $emails)->get(['id', 'branch'])
                 ->filter(fn ($user) => VehicleBranches::find($user->branch) === null)->pluck('id');
             if ($ids->isEmpty()) {

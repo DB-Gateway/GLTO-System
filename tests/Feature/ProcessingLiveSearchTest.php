@@ -34,7 +34,7 @@ class ProcessingLiveSearchTest extends TestCase
         $response = $this->getJson(route('lto.search', ['search' => $record->cs_no]))
             ->assertOk()->assertJsonCount(1, 'vehicles')->assertJsonCount(1, 'requests')->assertJsonCount(2, 'files')
             ->assertJsonPath('vehicles.0.url', route('lto.show', $record))
-            ->assertJsonPath('requests.0.url', route('rfp.show', $rfp));
+            ->assertJsonPath('requests.0.url', \App\Support\UnifiedShowUrl::forRfp($rfp, user: $this->staff));
         $this->assertEqualsCanonicalizing([
             route('lto.imported-registration.download', [$record, $imported]),
             route('rfp.registration.download', [$rfp, $item, $uploaded]),
@@ -113,7 +113,12 @@ class ProcessingLiveSearchTest extends TestCase
         $this->getJson(route('lto.search', ['search' => 'BOUNDED']))->assertOk()->assertJsonCount(6, 'vehicles');
         $this->getJson(route('lto.search', ['search' => '   ']))->assertOk()->assertExactJson(['vehicles' => [], 'requests' => [], 'files' => []]);
         $this->getJson(route('lto.search', ['search' => str_repeat('a', 256)]))->assertUnprocessable();
-        $this->actingAs(User::factory()->create(['role' => User::ROLE_GM, 'status' => 'active']))
+        $this->actingAs(User::factory()->create([
+            'role' => User::ROLE_GM,
+            'status' => 'active',
+            'region' => 'NCR',
+            'branch' => 'HONDA MAKATI',
+        ]))
             ->getJson(route('lto.search', ['search' => 'BOUNDED']))->assertOk()->assertJsonCount(6, 'vehicles');
         auth()->logout();
         $this->getJson(route('lto.search', ['search' => 'BOUNDED']))->assertUnauthorized();

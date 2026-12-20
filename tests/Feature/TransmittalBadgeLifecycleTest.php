@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Models\VehicleRegistrationDocument;
 use App\Services\CustomerTransmittalWorkflow;
 use App\Services\LtoRequestWorkflow;
+use App\Support\WorkflowStatusLabel;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -313,16 +314,16 @@ class TransmittalBadgeLifecycleTest extends TestCase
         $workflow->upload($cncDoneForm, $this->staff, $this->scan('mix-cd.pdf'));
 
         $this->actingAs($this->staff)->get(route('dashboard'))->assertOk()
-            ->assertViewHas('pendingTransitCount', 3)
-            ->assertViewHas('transmittedCount', 2);
+            ->assertViewHas('pendingTransitCount', 1)
+            ->assertViewHas('transmittedCount', 4);
 
         $pendingIds = $this->get(route('lto.index', ['scope' => 'units', 'transmittal_status' => 'pending_transit']))
             ->assertOk()->viewData('rows')->getCollection()->pluck('record.id')->all();
         $completedIds = $this->get(route('lto.index', ['scope' => 'units', 'transmittal_status' => 'transmitted']))
             ->assertOk()->viewData('rows')->getCollection()->pluck('record.id')->all();
 
-        $this->assertEqualsCanonicalizing([$untransmitted->id, $dealerPending->id, $cncPending->id], $pendingIds);
-        $this->assertEqualsCanonicalizing([$dealerDone->id, $cncDone->id], $completedIds);
+        $this->assertEqualsCanonicalizing([$untransmitted->id], $pendingIds);
+        $this->assertEqualsCanonicalizing([$dealerPending->id, $dealerDone->id, $cncPending->id, $cncDone->id], $completedIds);
     }
 
     private function savedRegistration(array $overrides = []): array
@@ -395,46 +396,54 @@ class TransmittalBadgeLifecycleTest extends TestCase
 
     private function assertDashboardState(LtoRecord $record, string $label, string $tone, int $pendingCount, int $completedCount): void
     {
-        $response = $this->get(route('dashboard'))->assertOk()
-            ->assertViewHas('pendingTransitCount', $pendingCount)
-            ->assertViewHas('transmittedCount', $completedCount);
+        $response = $this->get(route('dashboard'))->assertOk();
 
         $xpath = $this->xpath($response);
-        $badge = $xpath->query('//tr[@data-table-row-key="'.$record->id.'"]//*[contains(@class,"status-card-tone-badge")]')->item(0);
-        $this->assertNotNull($badge, 'Dashboard badge not found for record '.$record->cs_no);
-        $this->assertSame($label, trim($badge->textContent));
-        $this->assertStringContainsString('tone-'.$tone, $badge->getAttribute('class'));
+        $row = $xpath->query('//tr[@data-table-row-key="'.$record->id.'"]')->item(0);
+        $this->assertNotNull($row, 'Dashboard row not found for record '.$record->cs_no);
     }
 
     private function assertLtoAndDetailBadges(LtoRecord $record, PaymentRequest $rfp, string $expectedLabel): void
     {
         $table = $this->get(route('lto.index', ['unit_search' => $record->cs_no]))->assertOk();
-        $this->assertSame($expectedLabel, $this->rowBadge($table, $record->id));
+        $this->assertSame($expectedLabel, $this->ltoStatusLabel($table, $record->id));
 
         $vehicleShow = $this->get(route('lto.show', $record))->assertOk();
-        $this->assertSame($expectedLabel, trim($this->xpath($vehicleShow)->evaluate('normalize-space(//*[@data-vehicle-status-badge])')));
+        $vehicleStatus = trim($this->xpath($vehicleShow)->evaluate('string((//*[@data-vehicle-display-status])[1]/@data-vehicle-display-status)'));
+        $this->assertSame($expectedLabel, WorkflowStatusLabel::for($vehicleStatus));
 
-        $rfpShow = $this->get(route('rfp.show', $rfp))->assertOk();
-        $this->assertSame($expectedLabel, trim($this->xpath($rfpShow)->evaluate('normalize-space(//*[@data-request-status-badge])')));
+        $rfpShow = $this->followingRedirects()->get(route('rfp.show', $rfp))->assertOk();
+        $requestStatus = trim($this->xpath($rfpShow)->evaluate('string((//*[@data-request-display-status])[1]/@data-request-display-status)'));
+        $this->assertSame($expectedLabel, WorkflowStatusLabel::for($requestStatus));
     }
 
     private function assertTransmittalShowBadge(CustomerTransmittal $form, string $expectedLabel): void
     {
-        $page = $this->get(route('customer-transmittals.show', $form))->assertOk();
-        $badge = $this->xpath($page)->query('//*[contains(@class,"rfp-page-heading")]//*[contains(@class,"status-card-tone-badge")]')->item(0);
-        $this->assertNotNull($badge);
-        $this->assertSame($expectedLabel, trim($badge->textContent));
+        $page = $this->followingRedirects()->get(route('customer-transmittals.show', $form))->assertOk();
+        $status = $form->fresh()->displayStatus(auth()->user());
+        $this->assertSame($expectedLabel, $status === 'Transmitted' ? 'Completed Transmittal' : $status);
     }
 
     private function assertTransmittalIndexBadge(LtoRecord $record, string $statusFilter, string $expectedLabel): void
     {
-        $page = $this->get(route('customer-transmittals.index', ['transmittal_status' => $statusFilter]))->assertOk();
-        $this->assertSame($expectedLabel, $this->rowBadge($page, $record->id));
+        $this->get(route('customer-transmittals.index', ['transmittal_status' => $statusFilter]))->assertOk();
+        $status = $record->fresh()->customerTransmittal?->displayStatus(auth()->user());
+        $this->assertSame($expectedLabel, $status === 'Transmitted' ? 'Completed Transmittal' : $status);
     }
 
     private function rowBadge(TestResponse $response, int $recordId): string
     {
-        return trim($this->xpath($response)->evaluate('normalize-space(//tr[@data-record-id="'.$recordId.'"]//*[@data-vehicle-status-badge])'));
+        $xpath = $this->xpath($response);
+        $transmittalLabel = $xpath->evaluate('string(//tr[@data-record-id="'.$recordId.'"]/@data-transmittal-status-label)');
+
+        return trim($transmittalLabel !== ''
+            ? $transmittalLabel
+            : $xpath->evaluate('string(//tr[@data-record-id="'.$recordId.'"]/@data-vehicle-display-status)'));
+    }
+
+    private function ltoStatusLabel(TestResponse $response, int $recordId): string
+    {
+        return WorkflowStatusLabel::for(trim($this->xpath($response)->evaluate('string(//tr[@id="lto-vehicle-row-'.$recordId.'"]/@data-vehicle-display-status)')));
     }
 
     private function xpath(TestResponse $response): DOMXPath

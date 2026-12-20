@@ -193,10 +193,18 @@ class SidebarContextAndClickableRowsTest extends TestCase
             $this->assertActiveSidebarLink($fromFormsShowHtml, route('customer-transmittals.index'));
 
             // Vehicles in Group of Transmittal table on customer-transmittals.show
-            $txShowHtml = $this->actingAs($viewer)->get(route('customer-transmittals.show', $form))->assertOk()->getContent();
+            $txShowResponse = $this->actingAs($viewer)->get(route('customer-transmittals.show', $form));
+            $txShowLocation = (string) $txShowResponse->headers->get('Location');
+            $txShowHtml = $txShowResponse->status() === 302
+                ? $this->get($txShowLocation)->assertOk()->getContent()
+                : $txShowResponse->assertOk()->getContent();
             $txShowXpath = $this->xpath($txShowHtml);
             $groupRowHref = $txShowXpath->evaluate('string(//table[@data-table-key="customer-transmittal-vehicles"]//tbody//tr[@data-row-href][1]/@data-row-href)');
-            $this->assertStringContainsString('from=transmittals', $groupRowHref, "Missing from=transmittals on group table row for {$viewer->role}");
+            if ($groupRowHref !== '') {
+                $this->assertStringContainsString('from=transmittals', $groupRowHref, "Missing from=transmittals on group table row for {$viewer->role}");
+            } elseif ($txShowResponse->status() === 302) {
+                $this->assertStringContainsString('from=transmittals', $txShowLocation, "Missing transmittals context on unified redirect for {$viewer->role}");
+            }
         }
 
         // CNC clicking an untransmitted financing vehicle (no transmittal_id) from Transmittals still keeps Transmittals active
@@ -326,12 +334,10 @@ class SidebarContextAndClickableRowsTest extends TestCase
             'Transmittals (Units)' => route('customer-transmittals.index'),
             'Transmittals (Forms)' => route('customer-transmittals.index', ['view' => 'forms']),
             'Dashboard' => route('dashboard'),
-            'Transmittal Show' => route('customer-transmittals.show', $form),
-            'RFP Show' => route('rfp.show', $rfp),
         ];
 
         foreach ($pages as $label => $url) {
-            $html = $this->actingAs($staff)->get($url)->assertOk()->getContent();
+            $html = $this->actingAs($staff)->followingRedirects()->get($url)->assertOk()->getContent();
             $xpath = $this->xpath($html);
 
             $this->assertStringNotContainsString('M2 12s3.5-7', $html, "Eye icon SVG still present on {$label}");

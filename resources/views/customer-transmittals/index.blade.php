@@ -25,6 +25,9 @@
     $canConfirmDealerReceipts = !$showForms && $isDealerUser && $currentUser->can('upload-dealer-receipt-documents');
     $dealerReceiptEligibleIds = $dealerReceiptEligibleIds ?? collect();
     $dealerReceiptAwaitingIds = $dealerReceiptAwaitingIds ?? $dealerReceiptEligibleIds;
+    // Keep this page renderable for every transmittal entry point, including
+    // destination areas after a transfer was rejected or cancelled.
+    $rejectedTransferRetries = $rejectedTransferRetries ?? collect();
     $statusLabels = ['' => 'All Transmittal']
         + (($isCnc || $isDealerViewer) ? \App\Services\LtoRequestWorkflow::LTO_TRANSMITTAL_STATUS_LABELS : [])
         + \App\Services\LtoRequestWorkflow::TRANSMITTAL_STATUS_LABELS;
@@ -50,6 +53,42 @@
         <div>
         </div>
     </div>
+
+    @if($rejectedTransferRetries->isNotEmpty())
+        <section class="table-card" aria-labelledby="rejectedTransferRetryTitle" style="margin-bottom:16px;">
+            <div style="padding:16px 18px 10px;">
+                <h2 id="rejectedTransferRetryTitle" class="rfp-section-title" style="margin:0 0 4px;">Rejected transfers ready for another area</h2>
+                <p class="rfp-hint" style="margin:0;">Choose a new destination for an eligible vehicle whose previous transfer was rejected.</p>
+            </div>
+            <div class="table-responsive">
+                <table class="gls-table lto-style-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">CS number</th>
+                            <th scope="col">Previous transfer</th>
+                            <th scope="col">Rejection reason</th>
+                            <th scope="col">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach($rejectedTransferRetries as $rejectedTransfer)
+                            @php $rejectedVehicle = $rejectedTransfer->vehicle; @endphp
+                            <tr>
+                                <td><span class="unified-cs-no">{{ filled($rejectedVehicle?->cs_no) ? mb_strtoupper((string) $rejectedVehicle->cs_no, 'UTF-8') : '-' }}</span></td>
+                                <td>{{ $rejectedTransfer->from_area }} &rarr; {{ $rejectedTransfer->to_area }}</td>
+                                <td>{{ filled($rejectedTransfer->response_notes) ? $rejectedTransfer->response_notes : 'No rejection reason was provided.' }}</td>
+                                <td>
+                                    @if($rejectedVehicle)
+                                        <a class="btn btn-primary btn-sm" href="{{ route('transfers.index', ['status' => 'available', 'transfer_selected_record' => $rejectedVehicle->id]) }}">Transfer to Another Area</a>
+                                    @endif
+                                </td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    @endif
 
     <div class="toolbar-card unified-toolbar unified-toolbar--lto">
         <form method="GET" action="{{ route('customer-transmittals.index') }}" data-transmittal-filter-form>
@@ -163,7 +202,7 @@
     @endif
 
     @if(!$showForms)
-        <div class="table-card unified-table-card unified-table-card--vehicles {{ $savedTableWidth !== null ? 'unified-table-resizable-card is-table-width-resized' : '' }}" data-customer-transmittal-index data-transmittal-mode="units" data-user-id="{{ $currentUser->id }}" @if($savedTableWidth !== null) style="--lto-table-width: {{ $savedTableWidth }}px;" @endif>
+        <div class="table-card unified-table-card unified-table-card--vehicles {{ $savedTableWidth !== null ? 'unified-table-resizable-card is-table-width-resized' : '' }}" data-customer-transmittal-index data-transmittal-mode="units" data-transmittal-status="{{ $transmittalStatus }}" data-user-id="{{ $currentUser->id }}" @if($savedTableWidth !== null) style="--lto-table-width: {{ $savedTableWidth }}px;" @endif>
             <div class="unified-table-heading">
                 @if($canConfirmDealerReceipts)
                     <div class="transmittal-group-controls" data-dealer-receipt-controls>
@@ -239,9 +278,9 @@
                             @php
                                 $hasActiveDestTransfer = $rec->hasActiveDestinationTransfer();
                                 $isDestinationReturnContext = $hasActiveDestTransfer
-                                    || $rec->isDestinationFollowUpReturnFor($currentUser)
+                                    || $rec->isDestinationReturnedTransferViewer($currentUser)
                                     || ($typeFilter === $transferredType
-                                        && $rec->hasIncompleteDestinationReturnTransfer()
+                                        && $rec->hasReturnedTransfer()
                                         && $currentUser->canAccessArea((string) $rec->latestAcceptedTransferRequest?->to_area));
                                 $readyToReturn = $canPrepare && $rec->transmittal_selectable && $currentUser->isLTOSupervisor()
                                     && $isDestinationReturnContext
@@ -328,6 +367,7 @@
                                     ->filter(fn ($form) => $form && $linkedFormIds->has($form->id))->unique('id')->values();
                                 $rowVehicleSection = ($isCnc || $isDealerViewer) ? 'vehicle' : 'transmittal';
                                 $rowDisplayCsNo = filled($rec->cs_no) ? mb_strtoupper((string) $rec->cs_no, 'UTF-8') : '-';
+                                $rowBadgeStatus = app(\App\Services\LtoRequestWorkflow::class)->vehicleDisplayStatus($rec, $currentUser);
                                 $rowViewUrl = route('lto.show', array_filter([
                                     'record' => $rec,
                                     'section' => $rowVehicleSection,
@@ -349,7 +389,8 @@
                                     ]))
                                     : '';
                             @endphp
-                            <tr id="transmittal-unit-{{ $rec->id }}" data-row-kind="unit" data-record-id="{{ $rec->id }}" data-row-href="{{ $rowViewUrl }}" tabindex="0" aria-label="View vehicle {{ $rowDisplayCsNo }}">
+                            <tr id="transmittal-unit-{{ $rec->id }}" data-row-kind="unit" data-record-id="{{ $rec->id }}" data-row-href="{{ $rowViewUrl }}"
+                                data-vehicle-display-status="{{ $rowBadgeStatus }}" tabindex="0" aria-label="View vehicle {{ $rowDisplayCsNo }}">
                                 <td data-export-ignore data-unit-selection-cell>
                                     <span class="unified-row-resizer" data-row-resizer data-export-content-ignore hidden tabindex="0" role="separator" aria-orientation="horizontal" aria-label="Resize row for vehicle {{ $rec->cs_no }}" aria-controls="transmittal-unit-{{ $rec->id }}" aria-valuemin="30" aria-valuemax="400" aria-valuenow="{{ $tablePreferences['row_heights'][(string) $rec->id] ?? $tablePreferences['row_height'] ?? 100 }}"></span>
                                     @if($selectable)
@@ -483,7 +524,7 @@
                                 $formStatusLabel = match (true) {
                                     $formDisplayStatus === 'Transmitted' => $transmittal->isTransferred()
                                         ? 'Returned to '.($transmittal->document_plan['to_area'] ?? 'Origin').' LTO'
-                                        : $statusOptions['transmitted'],
+                                            : ($statusLabels['transmitted'] ?? 'Completed Transmittal'),
                                     default => $formDisplayStatus,
                                 };
                                 $isPartialForm = $transmittal->isPartial();

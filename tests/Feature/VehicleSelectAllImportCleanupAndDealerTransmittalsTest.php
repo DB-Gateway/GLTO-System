@@ -105,14 +105,14 @@ class VehicleSelectAllImportCleanupAndDealerTransmittalsTest extends TestCase
         $regResponse = $this->actingAs($staff)->get(route('lto.index', ['rfp_type' => 'registration']))->assertOk();
         $regXpath = $this->xpath($regResponse->getContent());
         $this->assertSame('registration', $regXpath->evaluate('string(//select[@id="vehicleRfpGroupType"]/option[@selected]/@value)'));
-        $this->assertSame('Prepare RFP Registration', $regXpath->evaluate($buttonLabel));
+        $this->assertSame('Create RFP Registration', $regXpath->evaluate($buttonLabel));
         $regResponse->assertSee('RFPSEL-REG-01')->assertDontSee('RFPSEL-SP-01');
 
         // Filtered by RFP Short Payment: only short-payment-eligible vehicle is returned
         $spResponse = $this->actingAs($staff)->get(route('lto.index', ['rfp_type' => 'short_payment']))->assertOk();
         $spXpath = $this->xpath($spResponse->getContent());
         $this->assertSame('short_payment', $spXpath->evaluate('string(//select[@id="vehicleRfpGroupType"]/option[@selected]/@value)'));
-        $this->assertSame('Prepare RFP Short Payment', $spXpath->evaluate($buttonLabel));
+        $this->assertSame('Create RFP Short Payment', $spXpath->evaluate($buttonLabel));
         $spResponse->assertSee('RFPSEL-SP-01')->assertDontSee('RFPSEL-REG-01');
 
         $otherRegVehicle = $regVehicle->replicate();

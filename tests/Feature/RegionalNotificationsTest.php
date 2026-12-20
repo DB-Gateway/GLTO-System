@@ -232,7 +232,7 @@ class RegionalNotificationsTest extends TestCase
             && $job->userId === $supervisor->id && $job->notificationId === $alert->id);
 
         $this->actingAs($supervisor)->getJson(route('notifications.preview', $alert))
-            ->assertOk()->assertJsonPath('title', 'Payment request awaiting approval');
+            ->assertOk()->assertJsonPath('title', 'RFP Registration awaiting approval');
         $supervisor->update(['region' => 'CEBU']);
         $this->getJson(route('notifications.preview', $alert))->assertNotFound();
         $push = $this->mock(WebPushService::class);

@@ -360,7 +360,7 @@ class ModelFeeReferenceController extends Controller
         // Preload VehicleFeeCatalog for all brands on this page to prevent per-row Blade N+1 queries.
         $pageBrands = $fees->getCollection()->pluck('brand')->filter()->unique()->values()->all();
         if ($pageBrands !== []) {
-            VehicleFeeCatalog::preloadBrands($pageBrands);
+            app(VehicleFeeCatalog::class)->preloadBrands($pageBrands);
         }
 
         return view('fees.index', compact(

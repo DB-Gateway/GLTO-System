@@ -80,7 +80,7 @@ class LtoStaffIsolationTest extends TestCase
             $this->get(route('lto.edit', $record))->assertNotFound();
             $this->put(route('lto.update', $record), [])->assertNotFound();
         }
-        $this->get(route('rfp.show', $ownRfp))->assertOk();
+        $this->followingRedirects()->get(route('rfp.show', $ownRfp))->assertOk();
         $this->get(route('rfp.show', $colleagueRfp))->assertForbidden();
         foreach (['rfp.show', 'rfp.export', 'rfp.print'] as $route) {
             $this->get(route($route, $foreignRfp))->assertForbidden();
@@ -98,10 +98,10 @@ class LtoStaffIsolationTest extends TestCase
         // Supervisor sees all requests and records in the area and sees who is responsible for each
         $this->assertEqualsCanonicalizing([$own->id, $localColleague->id, $unowned->id, $incoming->id], $workflow->visibleRecords($supervisor)->pluck('id')->all());
         $this->assertEqualsCanonicalizing([$ownRfp->id, $colleagueRfp->id], $workflow->visibleRequests($supervisor)->pluck('id')->all());
-        $this->actingAs($supervisor)->get(route('rfp.show', $ownRfp))->assertOk()
+        $this->actingAs($supervisor)->followingRedirects()->get(route('rfp.show', $ownRfp))->assertOk()
             ->assertSee('Responsible:')
             ->assertSee($staff->staffLabel());
-        $this->get(route('rfp.show', $colleagueRfp))->assertOk()
+        $this->followingRedirects()->get(route('rfp.show', $colleagueRfp))->assertOk()
             ->assertSee('Responsible:')
             ->assertSee($colleague->staffLabel());
         $this->get(route('rfp.timeline', ['timeline_area' => $area]))->assertOk()
@@ -434,7 +434,7 @@ class LtoStaffIsolationTest extends TestCase
         $staff = $this->staff('NCR');
         $colleague = $this->staff('NCR');
         $record = $this->record($colleague, 'NCR', [
-            'status' => 'Closed', 'yana_status' => 'Closed', 'imported_closed_at' => now(), 'imported_closed_by' => $colleague->id,
+            'status' => 'Closed', 'yana_status' => 'Registered', 'imported_closed_at' => now(), 'imported_closed_by' => $colleague->id,
         ]);
         $document = $record->importedRegistrationDocuments()->create([
             'document_type' => 'official_receipt', 'disk' => 'registration_documents', 'path' => 'secret.pdf',
@@ -588,7 +588,7 @@ class LtoStaffIsolationTest extends TestCase
             ->assertDontSee($recordB->customer);
 
         // NCR Supervisor sees the complete grouped RFP.
-        $this->actingAs($supervisor)->get(route('rfp.show', $mixedRfp))->assertOk()
+        $this->actingAs($supervisor)->followingRedirects()->get(route('rfp.show', $mixedRfp))->assertOk()
             ->assertSee($recordA->cs_no)
             ->assertSee($recordB->cs_no);
         $this->get(route('rfp.print', $mixedRfp))->assertOk();
@@ -699,7 +699,7 @@ class LtoStaffIsolationTest extends TestCase
         $own = $this->record($staffA, 'NCR', ['cs_no' => 'FILTEROWN1']);
         $colleague = $this->record($staffB, 'NCR', ['cs_no' => 'FILTERCOL1']);
         $cebuImported = $this->record($cebuStaff, 'CEBU', [
-            'cs_no' => 'CEBUIMP1', 'status' => 'Closed', 'yana_status' => 'Closed',
+            'cs_no' => 'CEBUIMP1', 'status' => 'Closed', 'yana_status' => 'Registered',
             'imported_closed_at' => now(), 'imported_closed_by' => $cebuStaff->id,
         ]);
         $colleagueRfp = $this->rfp($staffB, 'NCR', $colleague);

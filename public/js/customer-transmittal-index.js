@@ -828,9 +828,16 @@
         const count = action.querySelector('[data-bank-transmittal-selected-count]');
         const message = root.querySelector('[data-transmittal-message]');
         const completed = action.dataset.bankTransmittalCompleted === 'true';
+        const isPendingTransit = root.dataset.transmittalStatus === 'pending_transit';
         const title = completed ? 'Confirm Transmittal' : 'Undo Transmittal';
         const saveError = 'Unable to update the selected Transmittals. Please try again.';
         let pending = false;
+
+        function setUploadedRowHidden(box, hidden) {
+            if (!isPendingTransit) return;
+            const row = box?.closest?.('tr');
+            if (row) row.hidden = hidden;
+        }
 
         function render() {
             const selectableBoxes = boxes.filter(box => !box.disabled);
@@ -876,6 +883,7 @@
                         if (box) {
                             box.disabled = true;
                             box.checked = false;
+                            setUploadedRowHidden(box, true);
                             render();
                         }
                     },
@@ -884,6 +892,7 @@
                         if (box) {
                             box.disabled = false;
                             box.checked = true;
+                            setUploadedRowHidden(box, false);
                             render();
                         }
                     },

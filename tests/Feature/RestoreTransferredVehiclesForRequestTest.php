@@ -52,6 +52,7 @@ class RestoreTransferredVehiclesForRequestTest extends TestCase
         $this->artisan('transfers:restore-for-request', ['record_ids' => [$record->id], '--apply' => true])->assertSuccessful();
         $this->assertCount(1, Storage::disk('local')->allFiles('maintenance/transfers-for-request'));
 
+        RfpRates::ensureModelFeeReferences();
         $this->post(route('rfp.store'), [
             'request_type' => LtoRequestWorkflow::REGISTRATION, 'brand' => 'HONDA', 'from_region' => 'SOUTH LUZON',
             'payment_mode' => 'Check', 'check_pay_to' => RfpRates::forArea('SOUTH LUZON')['payee'], 'record_ids' => [$record->id],

@@ -117,7 +117,7 @@ class LtoRequestWorkflow
                                 $sub->where('transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
                                     ->whereIn(DB::raw('UPPER(TRIM(transfer_to_area))'), $aliases);
                             })->orWhereHas('activeTransferRequest', fn (Builder $transfer) => $transfer->whereIn(DB::raw('UPPER(TRIM(to_area))'), $aliases))
-                            ->orWhere(fn (Builder $incompleteReturn) => $incompleteReturn->withIncompleteReturnedTransferForAreas($aliases));
+                            ->orWhere(fn (Builder $returned) => $returned->withReturnedTransferForAreas($aliases));
                     });
                 }
 
@@ -175,7 +175,7 @@ class LtoRequestWorkflow
                         $sub->where('transfer_status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)
                             ->whereIn(DB::raw('UPPER(TRIM(transfer_to_area))'), $aliases);
                     })->orWhereHas('activeTransferRequest', fn (Builder $transfer) => $transfer->whereIn(DB::raw('UPPER(TRIM(to_area))'), $aliases))
-                    ->orWhere(fn (Builder $incompleteReturn) => $incompleteReturn->withIncompleteReturnedTransferForAreas($aliases));
+                    ->orWhere(fn (Builder $returned) => $returned->withReturnedTransferForAreas($aliases));
             });
         } elseif ($user->isLTOStaff()) {
             $areas = $user->accessibleAreas();
@@ -187,12 +187,86 @@ class LtoRequestWorkflow
                 $staffScope->where(function (Builder $local) use ($aliases, $user) {
                     $local->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases);
                     $this->scopeRecordToProcessor($local, $user);
-                })->orWhere(fn (Builder $incompleteReturn) => $incompleteReturn
-                    ->withIncompleteReturnedTransferForAreas($aliases, $user->id));
+                })->orWhere(fn (Builder $returned) => $returned
+                    ->withReturnedTransferForAreas($aliases, $user->id));
             });
         }
 
         return $query;
+    }
+
+    /**
+     * Include origin-area vehicles whose latest vehicle transfer was rejected,
+     * while keeping the normal processor visibility rules for every other row.
+     */
+    public function visibleRecordsForRegistration(?User $user = null): Builder
+    {
+        $visible = $this->visibleRecords($user);
+        if (! $user?->can('create-payment-requests')) {
+            return $visible;
+        }
+
+        $retryRecords = $this->rejectedRegistrationRetryRecords($user);
+
+        return LtoRecord::query()->where(function (Builder $scope) use ($visible, $retryRecords) {
+            $scope->whereIn('lto_records.id', (clone $visible)->select('lto_records.id'))
+                ->orWhereIn('lto_records.id', (clone $retryRecords)->select('lto_records.id'));
+        });
+    }
+
+    /** Current origin-area vehicle transfer rejections that may return to Registration. */
+    public function rejectedRegistrationRetryRecords(User $user): Builder
+    {
+        $areas = $user->can('create-payment-requests') ? $user->accessibleAreas() : [];
+        return $this->rejectedOriginTransferRecords($areas);
+    }
+
+    /** Include origin-area vehicles whose rejected transfer may be retried by this user. */
+    public function visibleRecordsForTransferRetry(?User $user = null): Builder
+    {
+        $visible = $this->visibleRecords($user);
+        if (! $user?->can('request-area-transfers')) {
+            return $visible;
+        }
+
+        $retryRecords = $this->rejectedTransferRetryRecords($user);
+
+        return LtoRecord::query()->where(function (Builder $scope) use ($visible, $retryRecords) {
+            $scope->whereIn('lto_records.id', (clone $visible)->select('lto_records.id'))
+                ->orWhereIn('lto_records.id', (clone $retryRecords)->select('lto_records.id'));
+        });
+    }
+
+    /** Current origin-area vehicle transfer rejections that may be sent to another area. */
+    public function rejectedTransferRetryRecords(User $user): Builder
+    {
+        $areas = $user->can('request-area-transfers') ? $user->accessibleAreas() : [];
+
+        return $this->rejectedOriginTransferRecords($areas);
+    }
+
+    /** @param list<string> $areas */
+    private function rejectedOriginTransferRecords(array $areas): Builder
+    {
+        $query = LtoRecord::query()
+            ->where('lto_records.transfer_status', AreaTransferRequest::STATUS_REJECTED)
+            ->unprocessedForTransfer(allowRejected: true);
+        if ($areas === []) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->where(function (Builder $origin) use ($areas) {
+            foreach ($areas as $area) {
+                $aliases = $this->areaAliases($area);
+                $origin->orWhere(function (Builder $sameOrigin) use ($aliases) {
+                    $sameOrigin->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $aliases)
+                        ->whereHas('latestTransferRequest', fn (Builder $transfer) => $transfer
+                            ->where('status', AreaTransferRequest::STATUS_REJECTED)
+                            ->whereNull('payment_request_id')
+                            ->whereIn(DB::raw('UPPER(TRIM(area_transfer_requests.from_area))'), $aliases));
+                });
+            }
+        });
     }
 
     public function scopeRecordToProcessor(Builder $query, User $user): Builder
@@ -525,6 +599,16 @@ class LtoRequestWorkflow
                         });
                 });
             $this->scopeRequestToProcessor($query, $user);
+
+            // A request is visible to a processor only when every linked
+            // vehicle is in that processor's own work scope. Without this
+            // guard, a grouped request containing one colleague's vehicle was
+            // exposed because the processor matched one of its other items.
+            $visibleRecordIds = $this->visibleRecords($user)->select('lto_records.id');
+            $query->whereDoesntHave('items', function (Builder $items) use ($visibleRecordIds) {
+                $items->whereNotNull('lto_record_id')
+                    ->whereNotIn('lto_record_id', clone $visibleRecordIds);
+            });
         } elseif ($user->isCentralAdmin() || $user->isLTOAdmin() || $user->isITAdmin()) {
             $allowedAreas = $user->accessibleAreas();
             if ($allowedAreas === []) {
@@ -561,9 +645,9 @@ class LtoRequestWorkflow
     }
 
     /** Exclude vehicles attached to any PaymentRequest outside this user's scope, except completed destination RFPs of returned transfers. */
-    public function withoutInaccessiblePaymentRequests(Builder $query, User $user): Builder
+    public function withoutInaccessiblePaymentRequests(Builder $query, User $user, ?array $visibleRequestIds = null): Builder
     {
-        $visibleRequestIds = $this->visibleRequests($user)->select('payment_requests.id');
+        $visibleRequestIds ??= $this->visibleRequests($user)->select('payment_requests.id');
 
         return $query->whereDoesntHave('paymentRequests', fn (Builder $requests) => $requests
             ->whereNotIn('payment_requests.id', $visibleRequestIds)
@@ -616,6 +700,48 @@ class LtoRequestWorkflow
             ->whereNotNull('area_transfer_requests.return_accepted_at')
             ->get(['to_area'])
             ->contains(fn (AreaTransferRequest $transfer) => RfpRates::canonicalArea((string) $transfer->to_area) === $rfpArea);
+    }
+
+    /** True when an origin-area LTO user may view/print/export a destination RFP linked to a returned transfer. */
+    public function canViewReturnedTransferRfp(PaymentRequest $rfp, User $user): bool
+    {
+        if (! $user->canViewRfpFees() || in_array($rfp->status, ['Cancelled', 'Rejected'], true)) {
+            return false;
+        }
+
+        $rfpArea = RfpRates::canonicalArea((string) $rfp->from_region);
+        if ($rfpArea === '') {
+            return false;
+        }
+
+        $recordIds = $rfp->items()->pluck('lto_record_id')->filter()->unique()->values()->all();
+        if ($recordIds === []) {
+            return false;
+        }
+
+        $visibleRecordIds = $this->visibleRecords($user)->whereKey($recordIds)->pluck('lto_records.id')->all();
+        if ($visibleRecordIds === []) {
+            return false;
+        }
+
+        $rfpAreaAliases = $this->areaAliases($rfpArea);
+        $transfers = AreaTransferRequest::query()
+            ->whereIn('lto_record_id', $visibleRecordIds)
+            ->where('status', AreaTransferRequest::STATUS_ACCEPTED)
+            ->whereNotNull('return_accepted_at')
+            ->whereIn(DB::raw('UPPER(TRIM(to_area))'), $rfpAreaAliases)
+            ->whereRaw('UPPER(TRIM(from_area)) != UPPER(TRIM(to_area))')
+            ->get(['from_area']);
+
+        if ($transfers->isEmpty()) {
+            return false;
+        }
+
+        if (($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess()) {
+            return true;
+        }
+
+        return $transfers->contains(fn (AreaTransferRequest $transfer) => $user->canAccessArea((string) $transfer->from_area));
     }
 
     public function isActiveTransferRegistrationRequest(PaymentRequest $rfp, LtoRecord $record): bool
@@ -676,20 +802,93 @@ class LtoRequestWorkflow
             );
     }
 
+    /**
+     * Ongoing short payment requests that block transmittals (excludes destination-area
+     * short payments recorded while processing an accepted area transfer).
+     *
+     * @param  Builder<PaymentRequest>  $query
+     * @return Builder<PaymentRequest>
+     */
+    public function blockingOngoingShortPaymentRequests(Builder $query): Builder
+    {
+        return $this->ongoingShortPaymentRequests($query)
+            ->whereNotExists(function ($sub) {
+                $sub->select(DB::raw(1))
+                    ->from('area_transfer_requests as sp_atr')
+                    ->whereColumn('sp_atr.lto_record_id', 'lto_records.id')
+                    ->where('sp_atr.status', AreaTransferRequest::STATUS_ACCEPTED)
+                    ->whereRaw('UPPER(TRIM(sp_atr.from_area)) != UPPER(TRIM(sp_atr.to_area))')
+                    ->whereRaw('UPPER(TRIM(sp_atr.to_area)) = UPPER(TRIM(payment_requests.from_region))');
+            });
+    }
+
     public function processingShortPaymentUnits(Builder $query): Builder
     {
-        return $query->whereHas('shortPaymentDrafts', fn (Builder $drafts) => $drafts
-            ->where('short_payment_drafts.status', \App\Models\ShortPaymentDraft::STATUS_DRAFT));
+        $activeShortPaymentStatuses = ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED'];
+        $settledShortPaymentStatuses = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'];
+
+        return $query->where(function (Builder $pending) use ($activeShortPaymentStatuses, $settledShortPaymentStatuses) {
+            $pending
+                ->whereHas('shortPaymentDrafts', fn (Builder $drafts) => $drafts
+                    ->where('short_payment_drafts.status', \App\Models\ShortPaymentDraft::STATUS_DRAFT))
+                ->orWhere(function (Builder $record) use ($activeShortPaymentStatuses, $settledShortPaymentStatuses) {
+                    $record->whereNot(fn (Builder $destSp) => $destSp->withDestinationTransferShortPayment())
+                        ->whereIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'])
+                        ->whereNotIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.short_payment_status, '')))"), $settledShortPaymentStatuses)
+                        ->where(function (Builder $status) use ($activeShortPaymentStatuses) {
+                            $status->whereNull('lto_records.short_payment_status')
+                                ->orWhereIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), $activeShortPaymentStatuses);
+                        });
+                })
+                ->orWhereHas('paymentRequests', fn (Builder $requests) => $this->blockingOngoingShortPaymentRequests($requests))
+                ->orWhereHas('paymentRequests', function (Builder $registration) {
+                    $registration->where('payment_requests.request_type', self::REGISTRATION)
+                        ->where('payment_requests.short_payment_decision', 'allowed')
+                        ->whereNotIn(DB::raw('UPPER(TRIM(payment_requests.status))'), ['CANCELLED', 'REJECTED'])
+                        ->whereNotExists(function ($sub) {
+                            $sub->select(DB::raw(1))
+                                ->from('area_transfer_requests as sp_ret_atr')
+                                ->whereColumn('sp_ret_atr.lto_record_id', 'lto_records.id')
+                                ->where('sp_ret_atr.status', AreaTransferRequest::STATUS_ACCEPTED)
+                                ->whereNotNull('sp_ret_atr.return_accepted_at')
+                                ->whereRaw('UPPER(TRIM(sp_ret_atr.to_area)) = UPPER(TRIM(payment_requests.from_region))');
+                        })
+                        ->whereDoesntHave('shortPaymentRfps', fn (Builder $short) => $short
+                            // The child relation aliases payment_requests;
+                            // qualifying this column here accidentally tested
+                            // the parent registration status instead.
+                            ->whereNotIn(DB::raw('UPPER(TRIM(status))'), ['CANCELLED', 'REJECTED']));
+                });
+        });
     }
 
     /** Count open registration work and unpaid short payments, excluding closed units. */
     public function activeRfpUnits(Builder $query): Builder
     {
         return $this->excludeClosedRecords($query)
+            ->whereNotIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'])
+            ->where(function (Builder $record) {
+                $record->whereNull('lto_records.yana_status')
+                    ->orWhereNotIn(DB::raw('UPPER(TRIM(lto_records.yana_status))'), ['REGISTERED']);
+            })
             ->whereHas('paymentRequests', function (Builder $request) {
-                $request->where(fn (Builder $registration) => $this->ongoingRegistrationRequests($registration))
-                    ->orWhere(fn (Builder $shortPayment) => $this->activeRequests($shortPayment, self::SHORT_PAYMENT));
+                $request->where(fn (Builder $registration) => $this->activeRfpRegistrationRequests($registration))
+                    ->orWhere(fn (Builder $shortPayment) => $this->activeRfpShortPaymentRequests($shortPayment));
             });
+    }
+
+    /** Registration requests still waiting for their initial RFP processing. */
+    private function activeRfpRegistrationRequests(Builder $query): Builder
+    {
+        return $this->ongoingRegistrationRequests($query)
+            ->whereNotIn(DB::raw('UPPER(TRIM(payment_requests.status))'), ['CLOSED', 'FINISHED']);
+    }
+
+    /** Short-payment requests that are still awaiting approval or approval release. */
+    private function activeRfpShortPaymentRequests(Builder $query): Builder
+    {
+        return $query->where('request_type', self::SHORT_PAYMENT)
+            ->whereIn(DB::raw('UPPER(TRIM(payment_requests.status))'), ['FOR APPROVAL', 'APPROVED']);
     }
 
     /** Exclude units whose LTO status has already reached its closed state. */
@@ -1015,12 +1214,17 @@ class LtoRequestWorkflow
         $settled = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED'];
 
         return $query->withRegistrationDocuments()->withoutPendingTransfer()
-            ->whereDoesntHave('paymentRequests', fn (Builder $sp) => $this->ongoingShortPaymentRequests($sp))
-            ->whereNotIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.short_payment_status, '')))"), [
-                'FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED', 'FOR SHORT PAYMENT',
-            ])
-            ->where(fn (Builder $balance) => $balance->whereNull('short_payment_amount')->orWhere('short_payment_amount', '<=', 0)
-                ->orWhereIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.short_payment_status, '')))"), $settled));
+            ->whereDoesntHave('paymentRequests', fn (Builder $sp) => $this->blockingOngoingShortPaymentRequests($sp))
+            ->where(function (Builder $recordShortPayment) use ($settled) {
+                $recordShortPayment->withDestinationTransferShortPayment()
+                    ->orWhere(function (Builder $local) use ($settled) {
+                        $local->whereNotIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.short_payment_status, '')))"), [
+                            'FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED', 'FOR SHORT PAYMENT',
+                        ])
+                            ->where(fn (Builder $balance) => $balance->whereNull('short_payment_amount')->orWhere('short_payment_amount', '<=', 0)
+                                ->orWhereIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.short_payment_status, '')))"), $settled));
+                    });
+            });
     }
 
     /** OR and CR are ready, but confirmation or a signed transmittal is still pending. */
@@ -1111,6 +1315,27 @@ class LtoRequestWorkflow
                             });
                         });
                 });
+
+                if ($restrictedAliases !== null) {
+                    $allSent->orWhere(function (Builder $destinationReturnedComplete) use ($signed, $restrictedAliases) {
+                        $destinationReturnedComplete->where('lto_records.has_physical_plate', true)
+                            ->where('lto_records.has_original_cr', true)
+                            ->whereNotIn(DB::raw('UPPER(TRIM(lto_records.region))'), $restrictedAliases)
+                            ->whereHas('latestAcceptedTransferRequest', fn (Builder $tr) => $tr
+                                ->whereNotNull('area_transfer_requests.return_accepted_at')
+                                ->whereIn(DB::raw('UPPER(TRIM(area_transfer_requests.to_area))'), $restrictedAliases)
+                                ->whereRaw('UPPER(TRIM(area_transfer_requests.from_area)) != UPPER(TRIM(area_transfer_requests.to_area))'))
+                            ->whereHas('transferredTransmittals', fn (Builder $form) => $signed($form)
+                                ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'or'))
+                            ->whereHas('transferredTransmittals', fn (Builder $form) => $signed($form)
+                                ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'physical_plate'))
+                            ->whereHas('transferredTransmittals', fn (Builder $form) => $signed($form)
+                                ->where('customer_transmittals.type', CustomerTransmittal::TYPE_TRANSFERRED)
+                                ->whereJsonContains('customer_transmittals.document_plan->documents', 'original_cr'));
+                    });
+                }
             });
     }
 
@@ -1241,19 +1466,24 @@ class LtoRequestWorkflow
             ->withoutPendingTransfer()
             ->where(function (Builder $notShortPayment) use ($visibleActiveShortPaymentRequests) {
                 $notShortPayment
-                    ->where(fn (Builder $legacy) => $legacy
-                        ->whereNotIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'])
-                        ->orWhereIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED']))
-                    ->where(fn (Builder $shortPaymentStatus) => $shortPaymentStatus
-                        ->whereNull('lto_records.short_payment_status')
-                        ->orWhereNotIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED']))
-                    ->whereDoesntHave('paymentRequests', fn (Builder $requests) => $requests
-                        ->whereIn('payment_requests.id', $visibleActiveShortPaymentRequests));
+                    ->whereDoesntHave('paymentRequests', fn (Builder $requests) => $this->blockingOngoingShortPaymentRequests($requests)
+                        ->whereIn('payment_requests.id', $visibleActiveShortPaymentRequests))
+                    ->where(function (Builder $recordFlag) {
+                        $recordFlag->withDestinationTransferShortPayment()
+                            ->orWhere(function (Builder $local) {
+                                $local->where(fn (Builder $legacy) => $legacy
+                                    ->whereNotIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'])
+                                    ->orWhereIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED']))
+                                    ->where(fn (Builder $shortPaymentStatus) => $shortPaymentStatus
+                                        ->whereNull('lto_records.short_payment_status')
+                                        ->orWhereNotIn(DB::raw('UPPER(TRIM(lto_records.short_payment_status))'), ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED']));
+                            });
+                    });
             })
             ->where(function (Builder $onGoing) use ($visibleRegistrationRequests) {
                 $onGoing->whereIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['ON GOING', 'ONGOING'])
                     ->orWhereIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.status, '')))"), ['CLOSED', 'COMPLETED', 'REGISTERED'])
-                    ->orWhereIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.yana_status, '')))"), ['CLOSED', 'COMPLETED', 'REGISTERED'])
+                    ->orWhereRaw("UPPER(TRIM(COALESCE(lto_records.yana_status, ''))) = 'REGISTERED'")
                     ->orWhereNotNull('lto_records.imported_closed_at')
                     ->orWhereHas('paymentRequests', fn (Builder $requests) => $requests
                         ->whereIn('payment_requests.id', $visibleRegistrationRequests));
@@ -1272,11 +1502,30 @@ class LtoRequestWorkflow
 
     public function eligibleRecords(string $requestType, ?User $user = null): Builder
     {
-        $query = $this->visibleRecords($user)
-            ->withoutPendingTransfer()
+        $retryRecords = $requestType === self::REGISTRATION && $user?->can('create-payment-requests')
+            ? $this->rejectedRegistrationRetryRecords($user)
+            : null;
+        $query = ($requestType === self::REGISTRATION
+                ? $this->visibleRecordsForRegistration($user)
+                : $this->visibleRecords($user))
+            ->where(function (Builder $transferAvailability) use ($retryRecords) {
+                $transferAvailability->whereIn(
+                    'lto_records.id',
+                    LtoRecord::query()->withoutPendingTransfer()->select('lto_records.id')
+                );
+                if ($retryRecords !== null) {
+                    $transferAvailability->orWhereIn('lto_records.id', (clone $retryRecords)->select('lto_records.id'));
+                }
+            })
             ->whereRaw("TRIM(brand) <> ''")
             ->whereIn(DB::raw('UPPER(TRIM(region))'), $this->supportedAreaAliases())
             ->whereDoesntHave('paymentRequests', fn (Builder $query) => $this->activeRequests($query, $requestType));
+
+        if ($user && ! $user->hasAllAreaAccess()
+            && ($user->isLTOStaff() || $user->isLTOSupervisor() || $user->isLTOAdmin() || $user->isITAdmin())) {
+            $areas = $user->accessibleAreas();
+            $query->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $areas !== [] ? $this->areasAliases($areas) : []);
+        }
 
         if ($requestType === self::SHORT_PAYMENT) {
             return $query
@@ -1299,7 +1548,7 @@ class LtoRequestWorkflow
             ->whereNull('lto_records.imported_closed_at')
             ->whereNotIn(DB::raw("UPPER(TRIM(lto_records.status))"), ['CLOSED', 'COMPLETED', 'REGISTERED'])
             ->where(function (Builder $query) {
-                $query->whereNull('yana_status')->orWhereNotIn(DB::raw("UPPER(TRIM(yana_status))"), ['CLOSED', 'COMPLETED', 'REGISTERED']);
+                    $query->whereNull('yana_status')->orWhereNotIn(DB::raw("UPPER(TRIM(yana_status))"), ['REGISTERED']);
             })
             ->whereNotIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'])
             ->where(function (Builder $query) {
@@ -1349,6 +1598,12 @@ class LtoRequestWorkflow
         $shortPaymentIds = $requestType === self::SHORT_PAYMENT ? $activeIds : $this->visibleRecords($user)->whereKey($recordIds)
             ->whereHas('paymentRequests', fn (Builder $query) => $this->activeRequests($query, self::SHORT_PAYMENT))
             ->pluck('id')->flip();
+        $blockingShortPaymentIds = LtoRecord::query()->whereKey($recordIds)
+            ->whereHas('paymentRequests', fn (Builder $query) => $this->blockingOngoingShortPaymentRequests($query))
+            ->pluck('id')->flip();
+        $destTransferShortPaymentIds = LtoRecord::query()->whereKey($recordIds)
+            ->withDestinationTransferShortPayment()
+            ->pluck('id')->flip();
         $transmittalIds = $user && ($user->isLTOStaff() || $user->isLTOSupervisor())
             ? app(CustomerTransmittalWorkflow::class)->eligibleUnits(LtoRecord::query(), $user)
                 ->whereKey($recordIds)->pluck('id')->flip()
@@ -1362,7 +1617,7 @@ class LtoRequestWorkflow
             $record->transmittal_selectable = $isSelectable;
             $record->rfp_transfer_pending = ! $withoutPendingTransferIds->has($record->id);
             $closed = in_array(strtoupper(trim((string) $record->status)), ['CLOSED', 'COMPLETED', 'REGISTERED'], true)
-                || in_array(strtoupper(trim((string) $record->yana_status)), ['CLOSED', 'COMPLETED', 'REGISTERED'], true)
+                || strtoupper(trim((string) $record->yana_status)) === 'REGISTERED'
                 || $record->wasImportedClosed();
             $missingBrand = trim((string) $record->brand) === '';
             $unsupportedArea = ! isset(RfpRates::all()[RfpRates::canonicalArea((string) $record->region)]);
@@ -1370,12 +1625,15 @@ class LtoRequestWorkflow
                 && ! $record->registrationRequirementsComplete();
             $partiallyRegistered = $onGoing && $record->registrationDocumentsComplete();
 
-            $hasActiveShortPayment = $shortPaymentIds->has($record->id)
-                || (
-                    in_array(strtoupper(trim((string) $record->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)
-                    && ! in_array(strtoupper(trim((string) $record->short_payment_status)), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED'], true)
-                )
+            $hasRecordShortPaymentFlag = (
+                in_array(strtoupper(trim((string) $record->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)
+                && ! in_array(strtoupper(trim((string) $record->short_payment_status)), ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED'], true)
+            )
                 || in_array(strtoupper(trim((string) $record->short_payment_status)), ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED'], true);
+
+            $hasBlockingShortPayment = $blockingShortPaymentIds->has($record->id)
+                || ($hasRecordShortPaymentFlag && ! $destTransferShortPaymentIds->has($record->id));
+            $hasAnyActiveShortPayment = $shortPaymentIds->has($record->id) || $hasRecordShortPaymentFlag;
 
             if ($requestType === self::SHORT_PAYMENT) {
                 $record->rfp_selectable = $eligibleIds->has($record->id);
@@ -1383,7 +1641,7 @@ class LtoRequestWorkflow
                 $record->rfp_status = match (true) {
                     $partiallyRegistered => 'Partially Registered',
                     $onGoing => 'On Going',
-                    $hasActiveShortPayment => self::FOR_SHORT_PAYMENT,
+                    $hasBlockingShortPayment => self::FOR_SHORT_PAYMENT,
                     $record->rfp_selectable => $closed
                         ? ($hasConfirmedDocs ? 'Registered (OR/CR Confirmed)' : 'Registered')
                         : ($hasConfirmedDocs ? 'OR/CR Confirmed' : 'Eligible for Short Payment'),
@@ -1394,7 +1652,8 @@ class LtoRequestWorkflow
                 };
                 if (! $record->rfp_selectable) {
                     $record->rfp_unavailable_reason = match (true) {
-                        $hasActiveShortPayment => 'Vehicle already has an active short payment request in progress.',
+                        $record->isDestinationReturnedTransferViewer($user) => 'This transferred vehicle has already been returned to its origin area (view-only).',
+                        $hasAnyActiveShortPayment => 'Vehicle already has an active short payment request in progress.',
                         $missingBrand => 'Missing brand.',
                         $unsupportedArea => 'Unsupported area.',
                         default => 'A registration request (or closed import) is required before requesting a short payment.',
@@ -1403,7 +1662,7 @@ class LtoRequestWorkflow
             } else {
                 $record->rfp_selectable = ! $closed && $eligibleIds->has($record->id);
                 $record->rfp_status = match (true) {
-                    $hasActiveShortPayment => self::FOR_SHORT_PAYMENT,
+                    $hasBlockingShortPayment => self::FOR_SHORT_PAYMENT,
                     $partiallyRegistered => 'Partially Registered',
                     $onGoing => 'On Going',
                     $finishedIds->has($record->id) || $record->registrationRequirementsComplete() => 'REGISTERED',
@@ -1483,16 +1742,7 @@ class LtoRequestWorkflow
             $record->load('latestAcceptedTransferRequest');
         }
 
-        $settled = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED'];
-        $hasActiveShortPayment = (
-            in_array(strtoupper(trim((string) $record->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)
-            && ! in_array(strtoupper(trim((string) $record->short_payment_status)), $settled, true)
-        )
-            || ((float) $record->short_payment_amount > 0
-                && ! in_array(strtoupper(trim((string) $record->short_payment_status)), $settled, true))
-            || in_array(strtoupper(trim((string) $record->short_payment_status)), ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED'], true)
-            || $record->paymentRequests->contains(fn ($request) => $request->request_type === self::SHORT_PAYMENT
-                && ! in_array(strtoupper(trim((string) $request->status)), [...$settled, 'CANCELLED', 'REJECTED'], true));
+        $hasActiveShortPayment = $record->hasBlockingShortPayment();
 
         $transferRejected = $record->latestTransferRequest?->isRejected()
             || strtoupper(trim((string) $record->transfer_status)) === 'REJECTED';

@@ -62,8 +62,6 @@ class AreaTransferDocumentsTest extends TestCase
 
         $this->actingAs($source)->get(route('transfers.index'))->assertOk()
             ->assertSee('enctype="multipart/form-data"', false)->assertSee('name="documents[]"', false);
-        $this->get(route('lto.show', $vehicle))->assertOk()
-            ->assertSee('name="documents[]"', false)->assertSee('transfer-documents.js');
 
         $this->post(route('transfers.store'), [
             'target_type' => 'vehicle', 'target_id' => $vehicle->id, 'to_area' => 'CEBU',
@@ -78,7 +76,7 @@ class AreaTransferDocumentsTest extends TestCase
             $this->assertSame(50 * 1024, (int) $document->size);
         }
         foreach ([$source, $destination] as $user) {
-            $this->actingAs($user)->get(route('transfers.index'))->assertOk()
+            $this->actingAs($user)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
                 ->assertSee('Supporting Documents (10)')
                 ->assertSee('support-10.pdf')
                 ->assertSee(route('transfers.documents.download', [$transfer, $transfer->documents->first()]), false);
@@ -98,7 +96,7 @@ class AreaTransferDocumentsTest extends TestCase
         ]);
         $rfp->items()->create(['lto_record_id' => $vehicle->id, 'item_description' => 'Registration fees', 'amount' => 100]);
 
-        $this->actingAs($user)->get(route('rfp.show', $rfp))->assertOk()
+        $this->actingAs($user)->followingRedirects()->get(route('rfp.show', $rfp))->assertOk()
             ->assertDontSee('id="transferModal_payment_request_'.$rfp->id.'"', false);
         $this->post(route('transfers.store'), [
             'target_type' => 'payment_request', 'target_id' => $rfp->id, 'to_area' => 'CEBU',
@@ -166,7 +164,7 @@ class AreaTransferDocumentsTest extends TestCase
         $this->actingAs($this->supervisor('DAVAO'))->get($url)->assertForbidden();
         $this->actingAs(User::factory()->create(['role' => User::ROLE_DEALERS, 'region' => 'NCR', 'status' => 'active']))
             ->get($url)->assertForbidden();
-        $this->actingAs($source->forceFill(['status' => 'inactive']))->get($url)->assertForbidden();
+        $this->actingAs($source->forceFill(['status' => 'inactive']))->get($url)->assertRedirect(route('login'));
     }
 
     public function test_document_cannot_be_downloaded_through_another_transfer_or_when_missing(): void

@@ -2,9 +2,10 @@
     $hasOriginalCr = $originalCrAvailable ?? (bool) $crRecord?->has_original_cr;
     $isRfpOriginalCr = isset($originalCrRequestUrl);
     $originalCrUrl = $originalCrRequestUrl ?? route('lto.original-cr.update', $crRecord);
-    $mayConfirmOriginalCr = ($allowCrUpdate ?? true) && filled($originalCrUrl) && auth()->user()->can('manage-vehicle-records') && !$crRecord?->isAwaitingTransfer();
+    $mayConfirmOriginalCr = ($allowCrUpdate ?? true) && filled($originalCrUrl) && auth()->user()->can('manage-vehicle-records') && !$crRecord?->isAwaitingTransfer() && !($crRecord?->isReadOnlyReturnedTransferFor(auth()->user()) ?? false);
     $originalCrLocked = $originalCrRequestLocked ?? false;
-    $originalCrConfirmationLocked = $originalCrLocked && !($originalCrTransmittalFiled ?? false);
+    $originalCrConfirmationLocked = !$isRfpOriginalCr && $originalCrLocked && !($originalCrTransmittalFiled ?? false);
+    $originalCrUndoLocked = $isRfpOriginalCr ? (bool) ($originalCrTransmittalFiled ?? false) : $originalCrLocked;
     $originalCrLockMessage = 'Choose Undo Request to change Original CR copy confirmation.';
 @endphp
 <div class="physical-plate-actions" data-saved-original-cr data-original-cr-confirmed="{{ $hasOriginalCr ? 'true' : 'false' }}"
@@ -18,7 +19,7 @@
             @disabled(!$mayConfirmOriginalCr || $hasOriginalCr || $originalCrConfirmationLocked)>{{ $hasOriginalCr ? 'Yes' : 'Confirm' }}</button>
     @endif
     @if($mayConfirmOriginalCr)
-        <button type="button" class="btn btn-secondary btn-sm" data-undo-original-cr aria-label="Undo Original CR copy{{ $crRecord ? ' for vehicle '.$crRecord->cs_no : '' }}" @if(!$hasOriginalCr || $originalCrLocked) hidden @endif @disabled($originalCrLocked)>Undo</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-undo-original-cr aria-label="Undo Original CR copy{{ $crRecord ? ' for vehicle '.$crRecord->cs_no : '' }}" @if(!$hasOriginalCr || $originalCrUndoLocked) hidden @endif @disabled($originalCrUndoLocked)>Undo</button>
     @endif
     @unless($isRfpOriginalCr)
         <span data-original-cr-value role="status">@if(!$mayConfirmOriginalCr){{ $hasOriginalCr ? 'Yes' : 'Pending' }}@endif</span>

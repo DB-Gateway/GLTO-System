@@ -153,6 +153,9 @@ class AdminUndoPrerequisiteService
         $step = $groupMeta['positions'][$log->id] ?? null;
         $total = $groupMeta['total'] ?? null;
         $stepLabel = ($step !== null && $total !== null && $total > 0) ? "{$step}/{$total}" : null;
+        $isGrouped = (bool) ($groupMeta['grouped'] ?? false);
+        $groupCount = (int) ($groupMeta['group_count'] ?? ($isGrouped ? $total : 0));
+        $groupEntries = $groupMeta['entries'] ?? [];
 
         if ($log->undone_at !== null) {
             return [
@@ -160,6 +163,9 @@ class AdminUndoPrerequisiteService
                 'step' => $step,
                 'total' => $total,
                 'step_label' => $stepLabel,
+                'grouped' => $isGrouped,
+                'group_count' => $groupCount,
+                'group_entries' => $groupEntries,
                 'allowed' => false,
                 'status' => 'undone',
                 'blockers' => [],
@@ -174,6 +180,9 @@ class AdminUndoPrerequisiteService
                 'step' => null,
                 'total' => null,
                 'step_label' => null,
+                'grouped' => false,
+                'group_count' => 0,
+                'group_entries' => [],
                 'allowed' => false,
                 'status' => 'admin_undo',
                 'blockers' => [],
@@ -188,6 +197,9 @@ class AdminUndoPrerequisiteService
                 'step' => $step,
                 'total' => $total,
                 'step_label' => $stepLabel,
+                'grouped' => $isGrouped,
+                'group_count' => $groupCount,
+                'group_entries' => $groupEntries,
                 'allowed' => false,
                 'status' => 'readonly',
                 'blockers' => [],
@@ -226,6 +238,9 @@ class AdminUndoPrerequisiteService
             'step' => $step,
             'total' => $total,
             'step_label' => $stepLabel,
+            'grouped' => $isGrouped,
+            'group_count' => $groupCount,
+            'group_entries' => $groupEntries,
             'allowed' => $allowed,
             'status' => $allowed ? 'ready' : 'blocked',
             'blockers' => $blockers,
@@ -1373,9 +1388,17 @@ class AdminUndoPrerequisiteService
             $total = count($entries);
             $positions = [];
             $latestActive = null;
+            $entrySummaries = [];
             foreach ($entries as $idx => $entry) {
                 $step = $idx + 1;
                 $positions[$entry->id] = $step;
+                $entrySummaries[] = [
+                    'id' => (int) $entry->id,
+                    'action' => (string) $entry->action,
+                    'description' => (string) $entry->description,
+                    'undone' => $entry->undone_at !== null,
+                    'step_label' => "{$step}/{$total}",
+                ];
                 if ($entry->canBeUndone()) {
                     $latestActive = [
                         'id' => $entry->id,
@@ -1388,6 +1411,9 @@ class AdminUndoPrerequisiteService
                 'total' => $total,
                 'positions' => $positions,
                 'latest_active_undoable' => $latestActive,
+                'grouped' => str_starts_with($key, 'rfp:') && $total > 1,
+                'group_count' => str_starts_with($key, 'rfp:') ? $total : 0,
+                'entries' => $entrySummaries,
             ];
         }
 

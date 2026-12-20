@@ -1,4 +1,4 @@
-@if(auth()->user()?->isDealerPortalViewer() && app(\App\Services\VehicleReceipt::class)->eligible($receiptRecord))
+@if(auth()->user()?->isDealers() && app(\App\Services\VehicleReceipt::class)->eligible($receiptRecord))
     @php
         $explicitReceiptStage = $receiptStageOverride ?? ($receiptRecord->requiresTwoTransmittals() ? ($transmittalStage ?? request('transmittal_stage') ?? app(\App\Services\DealerReceivingStage::class)->resolve($receiptRecord)) : null);
         $receiptRouteParameters = array_filter(['record' => $receiptRecord, ...($explicitReceiptStage ? ['transmittal_stage' => $explicitReceiptStage] : []), 'from' => $navFrom ?? null]);

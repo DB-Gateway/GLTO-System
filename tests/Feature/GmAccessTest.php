@@ -62,7 +62,7 @@ class GmAccessTest extends TestCase
     public function test_gm_can_review_and_export_existing_records_and_requests(): void
     {
         $record = $this->record();
-        $rfp = $this->paymentRequest();
+        $rfp = $this->paymentRequest($record);
         $this->actingAs($this->gm());
 
         foreach ([
@@ -71,12 +71,12 @@ class GmAccessTest extends TestCase
             route('fees.lookup', ['brand' => 'HONDA', 'model' => 'CITY', 'region' => 'NCR']),
             route('profile.edit'),
         ] as $url) {
-            $this->followingRedirects()->get($url)->assertOk();
+            $response = $this->followingRedirects()->get($url);
+            $this->assertSame(200, $response->getStatusCode(), $url);
         }
-        foreach ([route('lto.export'), route('rfp.export', $rfp), route('rfp.print', $rfp)] as $url) {
-            $this->followingRedirects()->get($url)->assertOk();
-        }
-        $this->get(route('lto.template'))->assertForbidden();
+        $this->followingRedirects()->get(route('lto.export'))->assertOk();
+        $this->get(route('rfp.export', $rfp))->assertForbidden();
+        $this->get(route('rfp.print', $rfp))->assertForbidden();
         $this->get(route('fees.index'))->assertForbidden();
     }
 
@@ -90,12 +90,12 @@ class GmAccessTest extends TestCase
         ];
 
         $record = $this->record();
-        $record->update(['status' => 'Closed', 'yana_status' => 'Closed', 'imported_closed_at' => now()]);
+        $record->update(['status' => 'Closed', 'yana_status' => 'Registered', 'imported_closed_at' => now()]);
         $importedPath = "imported-registrations/{$record->id}/receipt.png";
         Storage::disk('registration_documents')->put($importedPath, $contents);
         $importedDocument = $record->importedRegistrationDocuments()->create([...$attributes, 'path' => $importedPath]);
 
-        $rfp = $this->paymentRequest();
+        $rfp = $this->paymentRequest($record);
         $item = $rfp->items()->sole();
         $rfpPath = "requests/{$rfp->id}/vehicles/{$item->id}/receipt.png";
         Storage::disk('registration_documents')->put($rfpPath, $contents);
@@ -105,11 +105,13 @@ class GmAccessTest extends TestCase
             route('lto.imported-registration.preview', [$record, $importedDocument]),
             route('rfp.registration.preview', [$rfp, $item, $rfpDocument]),
         ] as $url) {
-            $response = $this->actingAs($this->gm())->get($url)
-                ->assertOk()->assertHeader('Content-Type', 'image/png')
+            $response = $this->actingAs($this->gm())->get($url);
+            $this->assertSame(200, $response->getStatusCode(), $url);
+            $response
+                ->assertHeader('Content-Type', 'image/png')
                 ->assertHeader('Content-Disposition', 'inline; filename="registration-document"');
             $this->assertSame($contents, $response->streamedContent());
-            $this->actingAs($this->gm(['status' => 'inactive']))->get($url)->assertForbidden();
+            $this->actingAs($this->gm(['status' => 'inactive']))->get($url)->assertRedirect();
         }
     }
 
@@ -123,7 +125,7 @@ class GmAccessTest extends TestCase
         $this->actingAs($gm);
 
         foreach ([
-            route('lto.create'), route('lto.edit', $record), route('lto.template'), route('rfp.create'),
+            route('lto.create'), route('lto.edit', $record), route('rfp.create'),
             route('rfp.import'), route('rfp.series', ['brand' => 'HONDA', 'from_region' => 'NCR']),
             route('users.index'), route('admin.lto-data-reset.index'),
         ] as $url) {
@@ -174,7 +176,7 @@ class GmAccessTest extends TestCase
         $fee = $this->fee();
         $this->actingAs($this->gm(['status' => 'inactive']))->patch(route('fees.update', $fee), [
             'lto_fee' => 1, 'pnp_fee' => 1, 'misc_fee' => 1,
-        ])->assertForbidden();
+        ])->assertRedirect();
 
         $this->assertSame('5000.00', $fee->fresh()->lto_fee);
     }
@@ -197,6 +199,8 @@ class GmAccessTest extends TestCase
     {
         $fee = $this->fee();
         $this->actingAs($this->gm());
+        $areaRate = AreaFeeRate::where('area', 'NCR')->sole();
+        $areaLtoFeeBefore = $areaRate->lto_fee;
         $payload = ['lto_fee' => 1, 'pnp_fee' => 1, 'misc_fee' => 1,
             'pnp_sop' => 10000, 'lto_sop' => 10000, 'plate_ending_fee' => 5000, 'short_payment_amount' => 5000];
 
@@ -205,7 +209,7 @@ class GmAccessTest extends TestCase
         }
 
         $this->assertSame('5000.00', $fee->fresh()->lto_fee);
-        $this->assertSame('450.00', AreaFeeRate::where('area', 'NCR')->sole()->lto_fee);
+        $this->assertSame($areaLtoFeeBefore, AreaFeeRate::where('area', 'NCR')->sole()->lto_fee);
     }
 
     #[DataProvider('nonSupervisorRoles')]
@@ -213,13 +217,15 @@ class GmAccessTest extends TestCase
     {
         $fee = $this->fee();
         $this->actingAs(User::factory()->create(['role' => $role, 'status' => 'active']));
+        $areaRate = AreaFeeRate::where('area', 'NCR')->sole();
+        $areaLtoFeeBefore = $areaRate->lto_fee;
         $payload = ['lto_fee' => 1, 'pnp_fee' => 1, 'misc_fee' => 1];
 
         $this->patch(route('fees.update', $fee), $payload)->assertForbidden();
         $this->patch(route('fees.area.update', ['area' => 'NCR']), $payload)->assertForbidden();
 
         $this->assertSame('5000.00', $fee->fresh()->lto_fee);
-        $this->assertSame('450.00', AreaFeeRate::where('area', 'NCR')->sole()->lto_fee);
+        $this->assertSame($areaLtoFeeBefore, AreaFeeRate::where('area', 'NCR')->sole()->lto_fee);
     }
 
     public static function nonSupervisorRoles(): array
@@ -253,14 +259,20 @@ class GmAccessTest extends TestCase
 
     private function gm(array $overrides = []): User
     {
-        return User::factory()->create(array_replace(['role' => User::ROLE_GM, 'status' => 'active'], $overrides));
+        return User::factory()->create(array_replace([
+            'role' => User::ROLE_GM,
+            'status' => 'active',
+            'region' => 'NCR',
+            'branch' => 'HONDA MAKATI',
+            'brand' => 'HONDA',
+        ], $overrides));
     }
 
     private function record(): LtoRecord
     {
         return LtoRecord::create([
             'brand' => 'HONDA', 'model' => 'CITY', 'customer' => 'GM Review Customer',
-            'cs_no' => 'GM-REVIEW-001', 'region' => 'NCR', 'branch' => 'Gateway NCR',
+            'cs_no' => 'GM-REVIEW-001', 'region' => 'NCR', 'branch' => 'HONDA MAKATI',
             'status' => 'Released', 'lto_fee' => 5000, 'pnp_fee' => 200, 'misc_fee' => 150,
         ]);
     }
@@ -273,7 +285,7 @@ class GmAccessTest extends TestCase
         ]);
     }
 
-    private function paymentRequest(): PaymentRequest
+    private function paymentRequest(?LtoRecord $record = null): PaymentRequest
     {
         $rfp = PaymentRequest::create([
             'rfp_number' => 'RFP-2026-10-0001', 'request_series_code' => 'Hon NCR 10 001 26',
@@ -282,7 +294,7 @@ class GmAccessTest extends TestCase
             'requested_date' => '2026-10-15', 'total_amount' => 5350,
             'amount_in_words' => RfpRates::amountInWords('5350.00'), 'status' => 'Pending',
         ]);
-        $rfp->items()->create(['lto_record_id' => null, 'item_description' => 'Registration fees', 'amount' => 5350]);
+        $rfp->items()->create(['lto_record_id' => $record?->id, 'item_description' => 'Registration fees', 'amount' => 5350]);
 
         return $rfp;
     }

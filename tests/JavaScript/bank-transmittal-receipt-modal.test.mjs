@@ -106,7 +106,7 @@ test('Confirm Bank Transmittal opens Dealer-style modal with Prev/Next switcher 
     const messageEl = makeElement('p', { hidden: true });
 
     const root = makeElement('div', {
-        dataset: { transmittalMode: 'units' },
+        dataset: { transmittalMode: 'units', transmittalStatus: 'pending_transit' },
         querySelector: sel => ({
             '[data-bank-transmittal-batch-url]': actionBtn,
             '[data-bank-transmittal-select-all]': selectAll,
@@ -280,6 +280,7 @@ test('Confirm Bank Transmittal opens Dealer-style modal with Prev/Next switcher 
     ]);
     assert.equal(box1.disabled, true);
     assert.equal(box1.checked, false);
+    assert.equal(row1.hidden, true);
     assert.equal(reloaded, false);
     // Snapped to CS-002 (2 / 2)
     assert.equal(counterEl.textContent, '2 / 2');
@@ -308,6 +309,7 @@ test('Confirm Bank Transmittal opens Dealer-style modal with Prev/Next switcher 
     assert.equal(undoBtn.hidden, false);
     assert.equal(undoBtn.disabled, false);
     assert.equal(savedInfoEl.hidden, false);
+    assert.equal(row2.hidden, true);
     assert.equal(savedInfoEl.children.length, 1);
     const savedRow = savedInfoEl.children[0];
     assert.equal(savedRow.className, 'rfp-registration-file-row');
@@ -349,6 +351,7 @@ test('Confirm Bank Transmittal opens Dealer-style modal with Prev/Next switcher 
     assert.equal(badgeEl.textContent, 'Required');
     assert.equal(tabsEl.children[1].textContent, 'CS-002');
     assert.equal(box2.disabled, false);
+    assert.equal(row2.hidden, false);
 
     // Closing the modal after changes reloads the page
     await closeBtn.dispatch('click');

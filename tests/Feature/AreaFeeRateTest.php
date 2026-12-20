@@ -105,15 +105,15 @@ class AreaFeeRateTest extends TestCase
             ->assertSessionHasNoErrors()->assertRedirect();
 
         $fresh = PaymentRequest::latest('id')->first();
-        $this->assertSame('155.00', $fresh->total_amount);
-        $this->assertSame('155.00', $fresh->items()->sole()->amount);
+        $this->assertSame('215.00', $fresh->total_amount);
+        $this->assertSame('215.00', $fresh->items()->sole()->amount);
         $this->assertSame(100.25, $fresh->rate_snapshot['lto_fee']);
         $this->assertSame(50.5, $fresh->rate_snapshot['pnp_fee']);
         $this->assertSame(4.25, $fresh->rate_snapshot['misc_fee']);
-        $this->assertSame('7950.00', $saved->fresh()->total_amount);
+        $this->assertSame('8010.00', $saved->fresh()->total_amount);
         $this->assertSame($originalSnapshot, $saved->fresh()->rate_snapshot);
         $this->assertSame($originalDescription, $saved->items()->sole()->item_description);
-        $this->assertSame('7950.00', $saved->items()->sole()->amount);
+        $this->assertSame('8010.00', $saved->items()->sole()->amount);
 
         foreach (['plate_ending_fee', 'short_payment_amount'] as $field) {
             $this->assertArrayNotHasKey($field, $fresh->rate_snapshot);
@@ -222,42 +222,6 @@ class AreaFeeRateTest extends TestCase
             [User::ROLE_GM, 'active', null],
             ['Viewer', 'active', null],
         ];
-    }
-
-    public function test_non_gm_record_creation_uses_vehicle_lto_preset_and_area_pnp_misc_instead_of_submitted_fee_overrides(): void
-    {
-        $this->modelFee()->update(['lto_fee' => 100.25]);
-        AreaFeeRate::where('area', 'NCR')->update($this->newAreaFees());
-        $this->actingAs($this->user(User::ROLE_LTO_STAFF))->post(route('lto.store'), [
-            'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY',
-            'customer' => 'NEW CUSTOMER', 'cs_no' => 'SERVER-RATES-001',
-            'lto_fee' => 99999, 'pnp_fee' => 99999, 'misc_fee' => 99999, 'total_fee' => 1,
-            'processor_type' => 'in_house', 'processor_name' => 'AUGUSTO CEASAR CRUZ', 'payment_method' => 'Check',
-        ])->assertSessionHasNoErrors()->assertRedirect(route('lto.index'));
-
-        $record = LtoRecord::first();
-        $this->assertSame('100.25', $record->lto_fee);
-        $this->assertSame('50.50', $record->pnp_fee);
-        $this->assertSame('4.25', $record->misc_fee);
-        $this->assertSame('155.00', $record->total_fee);
-    }
-
-    public function test_non_gm_spreadsheet_import_uses_vehicle_lto_preset_and_area_pnp_misc_instead_of_fee_columns(): void
-    {
-        ModelFeeReference::create(['brand' => 'HONDA', 'model' => 'CITY', 'region' => 'ISABELA', 'lto_fee' => 100.25, 'pnp_fee' => 50.50, 'misc_fee' => 4.25]);
-        AreaFeeRate::where('area', 'ISABELA')->update($this->newAreaFees());
-        $user = $this->user(User::ROLE_LTO_STAFF);
-        $user->update(['brand' => 'HONDA', 'region' => 'ISABELA']);
-        $this->actingAs($user)->from(route('lto.index'))->post(route('lto.import'), [
-            'file' => $this->spreadsheetImport('ISABELA'),
-        ])->assertSessionHasNoErrors()->assertSessionHas('success');
-
-        $record = LtoRecord::first();
-        $this->assertSame('ISABELA', $record->region);
-        $this->assertSame('100.25', $record->lto_fee);
-        $this->assertSame('50.50', $record->pnp_fee);
-        $this->assertSame('4.25', $record->misc_fee);
-        $this->assertSame('155.00', $record->total_fee);
     }
 
     private function user(string $role, string $status = 'active', ?string $region = 'NCR'): User

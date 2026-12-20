@@ -134,7 +134,7 @@ test('server reopened state persists editing and Save Request posts the saved st
     assert.equal(state.reloads, 1);
 });
 
-test('Original CR can be confirmed before saving and stays visible as Confirmed after saving', async () => {
+test('Original CR can be confirmed and undone while the request is saved', async () => {
     const { window, forms } = setup({ saved: false });
     const [first] = forms;
     for (const [index, form] of forms.entries()) {
@@ -165,7 +165,7 @@ test('Original CR can be confirmed before saving and stays visible as Confirmed 
     assert.equal(undo.hidden, true);
     confirm.click();
     await new Promise(resolve => setImmediate(resolve));
-    assert.match(prompts[0], /only to CNC for bank transmittal/);
+    assert.match(prompts[0], /only to CNC for bank(?:\/company)? transmittal/);
     assert.deepEqual(requests, []);
     assert.equal(confirm.disabled, false);
     confirm.click();
@@ -176,21 +176,18 @@ test('Original CR can be confirmed before saving and stays visible as Confirmed 
     assert.equal(confirm.classList.contains('is-confirmed-yes'), true);
     assert.equal(confirm.hidden, false);
     assert.equal(confirm.disabled, true);
-    assert.equal(undo.hidden, true);
+    assert.equal(undo.hidden, false);
+    assert.equal(undo.disabled, false);
     confirm.click();
-    undo.click();
-    assert.deepEqual(requests, ['/original-cr/0']);
-    first.querySelector('[data-undo-registration-request]').click();
     undo.click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(confirm.textContent, 'Confirm');
     assert.equal(confirm.disabled, false);
     assert.equal(undo.hidden, true);
-    window.GLSRfpRegistrationEdit.lock(first);
-    assert.equal(confirm.textContent, 'Confirm');
-    assert.equal(confirm.hidden, false);
-    assert.equal(confirm.disabled, true);
-    confirm.click();
-
     assert.deepEqual(requests, ['/original-cr/0', '/original-cr/0']);
+    confirm.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(confirm.textContent, 'Yes');
+    assert.equal(undo.hidden, false);
+    assert.deepEqual(requests, ['/original-cr/0', '/original-cr/0', '/original-cr/0']);
 });

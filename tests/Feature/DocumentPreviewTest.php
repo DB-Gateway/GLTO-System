@@ -40,7 +40,7 @@ class DocumentPreviewTest extends TestCase
     {
         $fixture = $this->document($context);
 
-        $response = $this->actingAs($fixture['staff'])->get($fixture['show'])->assertOk()
+        $response = $this->actingAs($fixture['staff'])->followingRedirects()->get($fixture['show'])->assertOk()
             ->assertSee('data-document-viewer="'.$context.'"', false)
             ->assertSee('data-viewer-loading', false)
             ->assertSee('data-viewer-error', false)
@@ -118,7 +118,7 @@ class DocumentPreviewTest extends TestCase
         $fixture = $this->document($context);
         $fixture['staff']->update(['status' => 'inactive']);
 
-        $this->actingAs($fixture['staff'])->get($fixture['preview'])->assertForbidden();
+        $this->actingAs($fixture['staff'])->get($fixture['preview'])->assertRedirect(route('login'));
     }
 
     #[DataProvider('contexts')]
@@ -159,7 +159,7 @@ class DocumentPreviewTest extends TestCase
             'cs_no' => 'PREVIEW-'.Str::uuid(), 'engine_no' => 'ENGINE-'.Str::uuid(),
             'chassis_no' => 'CHASSIS-'.Str::uuid(), 'created_by' => $staff->id,
             'status' => $context === 'lto' ? 'Closed' : 'Under Registration',
-            'yana_status' => $context === 'lto' ? 'Closed' : 'For Request',
+            'yana_status' => 'Registered',
             'imported_closed_at' => $context === 'lto' ? now() : null,
             'imported_closed_by' => $context === 'lto' ? $staff->id : null,
         ]);
@@ -185,7 +185,7 @@ class DocumentPreviewTest extends TestCase
 
         $rfp = PaymentRequest::create([
             'rfp_number' => 'RFP-PREVIEW-'.Str::uuid(), 'request_type' => 'LTO Registration Fees',
-            'from_region' => 'NCR', 'brand' => 'HONDA', 'request_series_code' => 'Hon NCR 10 001 26',
+            'from_region' => 'NCR', 'brand' => 'HONDA', 'request_series_code' => 'PREVIEW-'.Str::uuid(),
             'payment_mode' => 'Check', 'check_pay_to' => 'LTO NCR', 'total_amount' => 800,
             'status' => 'Processing', 'requested_by' => $staff->id, 'requested_date' => '2026-10-28',
         ]);

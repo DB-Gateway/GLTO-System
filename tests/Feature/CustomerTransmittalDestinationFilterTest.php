@@ -263,20 +263,28 @@ class CustomerTransmittalDestinationFilterTest extends TestCase
             $legacyCnc->id,
         ], $allIds);
 
-        // DEALER filter (type=cash) shows ONLY Dealer-stage & completed Dealer units; excludes CNC-stage & legacy CNC units
+        // DEALER filter (type=cash) shows all dealer-stage units, including financing
+        // vehicles whose first handoff is still to the dealer; it excludes the
+        // legacy CNC-only form.
         $dealerResp = $this->get(route('customer-transmittals.index', ['type' => 'cash']))->assertOk();
         $dealerIds = $dealerResp->viewData('units')->getCollection()->pluck('id')->all();
         $this->assertEqualsCanonicalizing([
             $unpreparedCash->id,
             $unpreparedFin->id,
             $finStep2DealerPlate->id,
+            $readyForCnc->id,
+            $awaitingCncOrigCr->id,
+            $pendingCncForm->id,
             $completedFin->id,
         ], $dealerIds);
 
-        // CNC filter (type=financing) shows ONLY CNC-stage, CNC-form, & completed CNC units; excludes Step 1 Dealer & Step 2 Dealer Plate units
+        // CNC filter (type=financing) includes the financing audience, from
+        // preparation through the CNC form and completion.
         $cncResp = $this->get(route('customer-transmittals.index', ['type' => 'financing']))->assertOk();
         $cncIds = $cncResp->viewData('units')->getCollection()->pluck('id')->all();
         $this->assertEqualsCanonicalizing([
+            $unpreparedFin->id,
+            $finStep2DealerPlate->id,
             $readyForCnc->id,
             $awaitingCncOrigCr->id,
             $pendingCncForm->id,

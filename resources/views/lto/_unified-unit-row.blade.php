@@ -7,14 +7,16 @@
     $rowBadgeStatus = app(\App\Services\LtoRequestWorkflow::class)->vehicleDisplayStatus($rec, auth()->user());
     $rowTransferUrl = app(\App\Services\LtoRequestWorkflow::class)->transferStatusUrl($rec, auth()->user());
     $groupTransfer = $rec->activeTransferRequest ?? ($rec->latestTransferRequest?->isRejected() ? $rec->latestTransferRequest : null);
+    $canRestartRegistrationForRejectedTransfer = $groupTransfer?->canStartRegistrationBy(auth()->user()) ?? false;
     $groupTransferStatusCategory = match($groupTransfer?->status) {
         \App\Models\AreaTransferRequest::STATUS_REJECTED => 'rejected',
         \App\Models\AreaTransferRequest::STATUS_CANCELLED => 'cancelled',
         default => 'awaiting-approval',
     };
-    $isForTransferRow = (bool) ($rec->rfp_transfer_pending ?? false) || $rec->isAwaitingTransfer() || strtoupper(trim((string) $rowBadgeStatus)) === 'FOR TRANSFER';
+    $hasUnresolvedTransfer = (bool) ($rec->rfp_transfer_pending ?? false) || $rec->isAwaitingTransfer() || strtoupper(trim((string) $rowBadgeStatus)) === 'FOR TRANSFER';
+    $isForTransferRow = $hasUnresolvedTransfer && !$canRestartRegistrationForRejectedTransfer;
     $registrationSelectable = !$isForTransferRow && (bool) ($rec->rfp_selectable ?? false);
-    $shortPaymentSelectable = !$isForTransferRow && (bool) ($rec->rfp_short_payment_selectable ?? false);
+    $shortPaymentSelectable = !$hasUnresolvedTransfer && (bool) ($rec->rfp_short_payment_selectable ?? false);
     $requestSelectable = $registrationSelectable || $shortPaymentSelectable;
     $unitSelectable = $requestSelectable;
     $rowComposeType = $registrationSelectable ? 'registration' : 'short_payment';
@@ -94,6 +96,7 @@
 @endphp
 <tr id="lto-vehicle-row-{{ $rec->id }}" data-row-kind="unit" data-record-id="{{ $rec->id }}"
     data-row-href="{{ $vehicleViewUrl }}"
+    data-vehicle-display-status="{{ $rowBadgeStatus }}"
     data-can-view-request-section="{{ (!$isCncUser && !auth()->user()->isDealerPortalViewer()) ? 'true' : 'false' }}"
     tabindex="0"
     aria-label="View vehicle {{ $displayCsNo }}"

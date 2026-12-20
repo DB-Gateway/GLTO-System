@@ -77,7 +77,10 @@ class LtoRequestDraft
         if ($ids === [] || count($ids) > 1000) {
             throw ValidationException::withMessages(['record_ids' => 'Select at least one vehicle for this request.']);
         }
-        $records = $this->workflow->visibleRecords($user)->whereKey($ids)->orderBy('id')->get();
+        $visibleRecords = $type === LtoRequestWorkflow::REGISTRATION
+            ? $this->workflow->visibleRecordsForRegistration($user)
+            : $this->workflow->visibleRecords($user);
+        $records = $visibleRecords->whereKey($ids)->orderBy('id')->get();
         abort_unless($records->count() === count($ids), 404);
         $this->workflow->ensureSameRequestGroup($records);
         if ($this->workflow->eligibleRecords($type, $user)->whereKey($ids)->count() !== count($ids)) {

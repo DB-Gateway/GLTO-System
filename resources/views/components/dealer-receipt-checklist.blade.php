@@ -39,6 +39,16 @@
         $checkboxIdSuffix = $checkboxIdSuffix ?? '';
     @endphp
     <div class="dealer-receipt-checklist" id="dealer-receipt-confirmation">
+        @if((float) ($receiptVehicle->outstanding_balance ?? 0) > 0 && ! $receiptVehicle->dealerReceiptRequiresCr())
+            <p class="dealer-receipt-balance-note" role="status">
+                @if($receiptVehicle->dealerReceiptComplete())
+                    CR may remain pending while an outstanding balance remains.
+                @else
+                    An outstanding balance remains. OR and Physical Plate are required for completion; CR may remain pending until the balance is settled.
+                @endif
+            </p>
+        @endif
+
         @if($errors->dealerReceiptConfirmation->any())
             <div class="dealer-receipt-document-errors" role="alert">
                 @foreach($errors->dealerReceiptConfirmation->all() as $message)<p>{{ $message }}</p>@endforeach

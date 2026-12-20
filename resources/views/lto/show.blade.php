@@ -7,6 +7,7 @@
     $linkedRfps = $linkedRfps ?? collect();
     $rfpSection = $rfpSection ?? null;
     $rfpSections = $rfpSections ?? ($rfpSection !== null ? [$rfpSection] : []);
+    $viewOnlyReturnedRfps = collect($viewOnlyReturnedRfps ?? []);
     $linkedTransfers = $linkedTransfers ?? collect();
     $transferSection = $transferSection ?? null;
     $linkedTransmittals = $linkedTransmittals ?? collect();
@@ -30,7 +31,7 @@
 @push('styles')
     <link rel="stylesheet" href="{{ asset('css/rfp.css') }}?v={{ filemtime(public_path('css/rfp.css')) }}">
     <link rel="stylesheet" href="{{ asset('css/vehicle-form.css') }}?v={{ filemtime(public_path('css/vehicle-form.css')) }}">
-    @if($hasRequestSection || $hasTransmittalSection)
+    @if($hasRequestSection || $hasTransmittalSection || $viewOnlyReturnedRfps->isNotEmpty())
         <link rel="stylesheet" href="{{ asset('css/rfp-watermark.css') }}?v={{ filemtime(public_path('css/rfp-watermark.css')) }}">
     @endif
     @if($hasTransferSection)
@@ -53,7 +54,7 @@
 
 @section('content')
 @if(!$hasRecord)
-    <div class="unified-show-page" data-unified-show-page data-active-section="{{ $activeSection }}">
+    <div class="unified-show-page" data-unified-show-page data-active-section="{{ $activeSection }}" data-vehicle-display-status="{{ $vehicleDisplayStatus ?? '' }}">
         @if($hasRequestSection)
             <section id="section-request" class="unified-show-section unified-show-section--focused" data-show-section="request" tabindex="-1">
                 @include('rfp._show-content', [...$rfpSection, 'embedded' => false])
@@ -145,7 +146,7 @@
         && !empty($rfpSections[0]['rfp'])
         && $rfpSections[0]['rfp']->request_type === 'LTO Registration Fees';
 @endphp
-<div class="unified-show-page vehicle-show-grid-container {{ ($isModalEmbed || $isDealerOrCncViewer) ? 'vehicle-show-grid-container--no-lifecycle' : '' }}" data-unified-show-page data-active-section="{{ $activeSection }}" @if($transferredLifecycle) data-transferred-lifecycle @endif>
+<div class="unified-show-page vehicle-show-grid-container {{ ($isModalEmbed || $isDealerOrCncViewer) ? 'vehicle-show-grid-container--no-lifecycle' : '' }}" data-unified-show-page data-active-section="{{ $activeSection }}" data-vehicle-display-status="{{ $vehicleDisplayStatus }}" @if($transferredLifecycle) data-transferred-lifecycle @endif>
     <div class="vehicle-main-column">
         {{-- SECTION 1: VEHICLE DETAILS --}}
         @unless($isTransferModalEmbed)
@@ -156,10 +157,19 @@
                     <x-back-link :fallback="$backFallbackUrl" />
                     @if($isRecordVisible)
                         @can('edit-vehicle-records')
-                            @unless($record->isAwaitingTransfer())
+                            @unless($record->isAwaitingTransfer() || ($isDestinationReturnedViewOnly ?? $record->isDestinationReturnedTransferViewer(auth()->user())))
                                 <a href="{{ route('lto.edit', ['record' => $record, ...$navFromParams]) }}" class="btn {{ $isClosedBadge ? 'btn-primary' : 'btn-secondary' }}">Edit Vehicle</a>
                             @endunless
                         @endcan
+                    @endif
+                    
+                    @if($hasTransferSection && $transferSection && ($transferSection['canAssign'] ?? false))
+                        <details class="transfer-show-assignment" data-snap-on-toggle=".transfer-show-assignment-panel" @if($errors->hasAny(['assigned_to', 'assignment_version'])) open data-snap-initial @endif>
+                            <summary class="btn btn-secondary">{{ $transferSection['transfer']->assigned_to ? 'Reassign' : 'Assign' }}</summary>
+                            <div class="transfer-show-assignment-panel">
+                                @include('transfers._show-assignment', [...$transferSection])
+                            </div>
+                        </details>
                     @endif
                     @php
                         $uploadedLtoTransmittals = !$isDealerOrCncViewer
@@ -175,7 +185,30 @@
                             'companionRfpSections' => array_slice($rfpSections, 1),
                             'transmittalPrintableEntries' => $uploadedLtoTransmittals,
                         ])
-                    @elseif(!$isDealerOrCncViewer && $hasTransmittalSection && !empty($uploadedLtoTransmittals))
+                    @endif
+                    @if($canViewRequestFees && $viewOnlyReturnedRfps->isNotEmpty())
+                        @php
+                            $viewOnlyRegCount = $viewOnlyReturnedRfps->filter(fn ($entry) => $entry->request_type !== 'LTO Fees - Short Payment')->count();
+                            $viewOnlySpCount = $viewOnlyReturnedRfps->filter(fn ($entry) => $entry->request_type === 'LTO Fees - Short Payment')->count();
+                        @endphp
+                        @foreach($viewOnlyReturnedRfps as $viewOnlyRfp)
+                            @php
+                                $isSp = $viewOnlyRfp->request_type === 'LTO Fees - Short Payment';
+                                $base = $isSp ? 'View RFP Short Payment' : 'View RFP Registration';
+                                $sameCount = $isSp ? $viewOnlySpCount : $viewOnlyRegCount;
+                                $series = $viewOnlyRfp->request_series_code ?: $viewOnlyRfp->rfp_number;
+                                $label = $sameCount > 1 && filled($series) ? "{$base} ({$series})" : $base;
+                                $viewOnlyModalId = 'rfp-document-modal-'.$viewOnlyRfp->id;
+                            @endphp
+                            <button type="button"
+                                    class="btn btn-primary"
+                                    data-rfp-document-open="{{ $viewOnlyModalId }}"
+                                    aria-haspopup="dialog"
+                                    aria-controls="{{ $viewOnlyModalId }}"
+                                    aria-expanded="false">{{ $label }}</button>
+                        @endforeach
+                    @endif
+                    @if(!($hasRequestSection && !empty($rfpSections[0])) && !$isDealerOrCncViewer && $hasTransmittalSection && !empty($uploadedLtoTransmittals))
                         @foreach($uploadedLtoTransmittals as $printableEntry)
                             <button type="button"
                                     class="btn btn-primary"
@@ -258,9 +291,14 @@
                 @if($linkedTransfers->count() > 1)
                     <div class="unified-show-section-switcher no-print">
                         @foreach($linkedTransfers as $transferOption)
+                            @php
+                                $transferOptionDecisionAt = ($transferOption->isRejected() || $transferOption->isCancelled())
+                                    ? ($transferOption->responded_at ?? $transferOption->updated_at)?->copy()->timezone('Asia/Manila')->format('M d, Y · g:i A')
+                                    : null;
+                            @endphp
                             <a href="{{ route('lto.show', ['record' => $record, 'section' => 'transfer', 'transfer_id' => $transferOption->id, ...$navFromParams, ...($isTransferModalEmbed ? ['modal' => 1] : [])]) }}#section-transfer"
                                class="btn btn-sm {{ $transferSection && (int) $transferOption->id === (int) $transferSection['transfer']->id ? 'btn-primary' : 'btn-secondary' }}">
-                                {{ $transferOption->from_area }} &rarr; {{ $transferOption->to_area }} ({{ $transferOption->status }})
+                                {{ $transferOption->from_area }} &rarr; {{ $transferOption->to_area }} ({{ $transferOption->status }}@if($transferOptionDecisionAt) &middot; {{ $transferOptionDecisionAt }}@endif)
                             </a>
                         @endforeach
                     </div>
@@ -346,6 +384,17 @@
 @include('lto._receipt-modal')
 @include('components.accepted-document-mismatch-modal')
 @include('components.vehicle-field-edit-history-modal')
+@if($canViewRequestFees && $viewOnlyReturnedRfps->isNotEmpty())
+    @foreach($viewOnlyReturnedRfps as $viewOnlyRfp)
+        @php $viewOnlyModalId = 'rfp-document-modal-'.$viewOnlyRfp->id; @endphp
+        @include('rfp._document-modal', [
+            'modalRfp' => $viewOnlyRfp,
+            'modalId' => $viewOnlyModalId,
+            'modalTitleId' => $viewOnlyModalId.'-title',
+        ])
+    @endforeach
+    @include('rfp._document-modal-script')
+@endif
 <x-document-viewer context="lto" />
 @if($hasRequestSection || $hasTransmittalSection)
     <x-document-viewer context="rfp" />

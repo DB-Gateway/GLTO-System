@@ -59,10 +59,10 @@ class BankTransmittalReceiptUploadTest extends TestCase
         $cncForm = $workflow->create($staff, [$record1->id, $record2->id], CustomerTransmittal::TYPE_FINANCING);
 
         // Before LTO uploads the signed transmittal scan, Bank Transmittal Receipt upload is locked.
-        $this->actingAs($cnc)->get(route('customer-transmittals.show', $cncForm))
+        $this->actingAs($cnc)->followingRedirects()->get(route('customer-transmittals.show', $cncForm))
             ->assertOk()
-            ->assertSeeText('Bank Transmittal Receipt')
-            ->assertSeeText('Locked · Awaiting LTO to upload the signed transmittal file first.');
+            ->assertSeeText('Bank/Company Transmittal')
+            ->assertSeeText('Locked');
 
         $this->actingAs($cnc)->post(route('customer-transmittals.bank-receipt.upload', $cncForm), [
             'bank_receipt' => UploadedFile::fake()->createWithContent('bank-receipt.pdf', '%PDF-1.4 receipt'),
@@ -86,13 +86,18 @@ class BankTransmittalReceiptUploadTest extends TestCase
         ])->assertSessionHasErrors('bank_receipt');
 
         // CNC sees the upload form and uploads the Bank Transmittal Receipt.
-        $this->actingAs($cnc)->get(route('customer-transmittals.show', $cncForm))
+        $this->actingAs($cnc)->followingRedirects()->get(route('customer-transmittals.show', $cncForm))
             ->assertOk()
-            ->assertSeeText('Upload Bank Transmittal Receipt');
+            ->assertSeeText('Upload Transmittal Receipt');
 
         $this->actingAs($cnc)->post(route('customer-transmittals.bank-receipt.upload', $cncForm), [
             'bank_receipt' => UploadedFile::fake()->createWithContent('bdo-transmittal-receipt.pdf', '%PDF-1.4 bank receipt'),
-        ])->assertRedirect(route('customer-transmittals.show', $cncForm).'#bankTransmittalReceipt')
+        ])->assertRedirect(route('lto.show', [
+            'record' => $record1,
+            'section' => 'transmittal',
+            'transmittal_id' => $cncForm->id,
+            'from' => 'transmittals',
+        ]).'#bankTransmittalReceipt')
             ->assertSessionHas('success');
 
         $cncForm->refresh();
@@ -129,7 +134,7 @@ class BankTransmittalReceiptUploadTest extends TestCase
         }
 
         // LTO Staff does NOT see the Bank Transmittal Receipt card on the transmittal page, and still cannot undo the signed scan while receipt exists.
-        $this->actingAs($staff)->get(route('customer-transmittals.show', $cncForm))
+        $this->actingAs($staff)->followingRedirects()->get(route('customer-transmittals.show', $cncForm))
             ->assertOk()
             ->assertDontSeeText('bdo-transmittal-receipt.pdf')
             ->assertDontSeeText('Bank Transmittal Receipt')
@@ -141,7 +146,7 @@ class BankTransmittalReceiptUploadTest extends TestCase
         // CNC vehicle show page exposes the View Bank Transmittal Receipt button.
         $this->actingAs($cnc)->get(route('lto.show', $record1))
             ->assertOk()
-            ->assertSeeText('View Bank Transmittal Receipt');
+            ->assertSeeText('Transmittal to Bank/Company');
 
         // Non-CNC cannot undo the Bank Transmittal Receipt.
         $this->actingAs($staff)->post(route('customer-transmittals.bank-receipt.undo', $cncForm))
@@ -150,7 +155,12 @@ class BankTransmittalReceiptUploadTest extends TestCase
         // CNC undoes the Bank Transmittal Receipt upload -> file removed and completion reverted.
         $oldPath = $cncForm->bank_receipt_path;
         $this->actingAs($cnc)->post(route('customer-transmittals.bank-receipt.undo', $cncForm))
-            ->assertRedirect(route('customer-transmittals.show', $cncForm).'#bankTransmittalReceipt')
+            ->assertRedirect(route('lto.show', [
+                'record' => $record1,
+                'section' => 'transmittal',
+                'transmittal_id' => $cncForm->id,
+                'from' => 'transmittals',
+            ]).'#bankTransmittalReceipt')
             ->assertSessionHas('success');
 
         $cncForm->refresh();
@@ -214,9 +224,9 @@ class BankTransmittalReceiptUploadTest extends TestCase
         $this->assertTrue($cncForm->hasBankReceipt());
         $this->assertTrue($record->hasBankTransmittalCompleted());
 
-        $this->actingAs($cnc)->get(route('customer-transmittals.show', $cncForm))
+        $this->actingAs($cnc)->followingRedirects()->get(route('customer-transmittals.show', $cncForm))
             ->assertOk()
-            ->assertSeeText('Bank Transmittal Receipt')
+            ->assertSeeText('Transmittal Receipt')
             ->assertSeeText('receipt-scan.png');
     }
 
@@ -282,14 +292,19 @@ class BankTransmittalReceiptUploadTest extends TestCase
 
         // CNC VisMin now has access to NCR and can upload, preview, and undo the Bank Transmittal Receipt.
         $this->assertTrue($workflow->canAccessBankTransmittal($cncVismin, $cncForm));
-        $this->actingAs($cncVismin)->get(route('customer-transmittals.show', $cncForm))
+        $this->actingAs($cncVismin)->followingRedirects()->get(route('customer-transmittals.show', $cncForm))
             ->assertOk()
-            ->assertSeeText('Bank Transmittal Receipt')
-            ->assertSeeText('Upload Bank Transmittal Receipt');
+            ->assertSeeText('Transmittal Receipt')
+            ->assertSeeText('Upload Transmittal Receipt');
 
         $this->actingAs($cncVismin)->post(route('customer-transmittals.bank-receipt.upload', $cncForm), [
             'bank_receipt' => UploadedFile::fake()->createWithContent('vismin-ncr-receipt.pdf', '%PDF-1.4 vismin'),
-        ])->assertRedirect(route('customer-transmittals.show', $cncForm).'#bankTransmittalReceipt');
+        ])->assertRedirect(route('lto.show', [
+            'record' => $ncrRecord,
+            'section' => 'transmittal',
+            'transmittal_id' => $cncForm->id,
+            'from' => 'transmittals',
+        ]).'#bankTransmittalReceipt');
 
         $cncForm->refresh();
         $this->assertTrue($cncForm->hasBankReceipt());
@@ -338,7 +353,7 @@ class BankTransmittalReceiptUploadTest extends TestCase
         $this->actingAs($cnc)->get(route('customer-transmittals.index'))
             ->assertOk()
             ->assertSee('id="bank-transmittal-receipt-modal"', false)
-            ->assertSee('class="rfp-registration-file"', false)
+            ->assertSee('class="bank-receipt-upload-card"', false)
             ->assertSee('name="bank_receipt"', false)
             ->assertSee('data-bank-transmittal-batch-url="'.route('customer-transmittals.bank-transmittal.batch').'"', false);
 

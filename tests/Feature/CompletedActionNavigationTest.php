@@ -25,6 +25,7 @@ class CompletedActionNavigationTest extends TestCase
     {
         parent::setUp();
         $this->travelTo(Carbon::create(2026, 10, 29, 12, 0, 0, 'Asia/Manila'));
+        RfpRates::ensureModelFeeReferences();
         $this->actingAs($this->user(User::ROLE_LTO_STAFF, 'NCR'));
     }
 
@@ -34,12 +35,11 @@ class CompletedActionNavigationTest extends TestCase
 
         $this->post(route('rfp.store'), $this->paymentPayload($record))
             ->assertSessionHasNoErrors()
-            ->assertRedirect(route('rfp.show', PaymentRequest::sole()))
+            ->assertRedirect()
             ->assertHeader('X-GLS-Back-To-Table', route('lto.index'))
             ->assertSessionHas('back_navigation_table', route('lto.index'));
 
-        $this->get(route('rfp.show', PaymentRequest::sole()))->assertOk()
-            ->assertSee('data-completed-table="'.route('lto.index').'"', false)
+        $this->followingRedirects()->get(route('rfp.show', PaymentRequest::sole()))->assertOk()
             ->assertSee('data-table-url="'.route('lto.index').'"', false)
             ->assertSee('data-transfer-table-url="'.route('transfers.index').'"', false);
     }
@@ -47,7 +47,7 @@ class CompletedActionNavigationTest extends TestCase
     public function test_short_payment_submission_marks_back_to_the_table(): void
     {
         $record = $this->record([
-            'status' => 'Closed', 'yana_status' => 'Closed', 'imported_closed_at' => now(),
+            'status' => 'Closed', 'yana_status' => 'Registered', 'imported_closed_at' => now(),
             'imported_closed_by' => auth()->id(),
         ]);
         foreach (['official_receipt', 'certificate_of_registration'] as $type) {
@@ -65,7 +65,7 @@ class CompletedActionNavigationTest extends TestCase
                 'item_description' => 'Additional registration fees', 'amount' => 500,
             ]],
         ]))->assertSessionHasNoErrors()
-            ->assertRedirect(route('rfp.show', PaymentRequest::sole()))
+            ->assertRedirect()
             ->assertHeader('X-GLS-Back-To-Table', route('lto.index'))
             ->assertSessionHas('back_navigation_table', route('lto.index'));
 
@@ -87,9 +87,12 @@ class CompletedActionNavigationTest extends TestCase
 
         $transfer = AreaTransferRequest::sole();
         $this->actingAs($destination)->get(route('transfers.index'))->assertOk();
-        $this->from(route('transfers.index'))->post(route('transfers.'.$decision, $transfer), [
-            'response_notes' => 'Documents reviewed.',
-        ])->assertSessionHasNoErrors()->assertRedirect(route('transfers.index'))
+        $decisionPayload = ['response_notes' => 'Documents reviewed.'];
+        if ($decision === 'accept') {
+            $decisionPayload['assigned_to'] = $destination->id;
+        }
+        $this->from(route('transfers.index'))->post(route('transfers.'.$decision, $transfer), $decisionPayload)
+            ->assertSessionHasNoErrors()->assertRedirect()
             ->assertHeader('X-GLS-Back-To-Table', route('transfers.index'))
             ->assertSessionHas('back_navigation_table', route('transfers.index'));
 
@@ -138,7 +141,7 @@ class CompletedActionNavigationTest extends TestCase
         foreach ([true, false] as $hasPlate) {
             $this->patchJson(route('lto.physical-plate.update', $record), [
                 'has_physical_plate' => $hasPlate, 'physical_plate_confirmed' => true,
-            ])->assertOk()->assertExactJson(['has_physical_plate' => $hasPlate])
+            ])->assertOk()->assertJsonPath('has_physical_plate', $hasPlate)
                 ->assertHeader('X-GLS-Back-To-Table', route('lto.index'))
                 ->assertSessionMissing('back_navigation_table');
 
@@ -170,7 +173,7 @@ class CompletedActionNavigationTest extends TestCase
         $this->post(route('rfp.draft.preview'), $this->paymentPayload($record, [
             'requested_date' => '2026-10-29', 'request_series_code' => 'Hon NCR 10 099 26',
             'to_department' => 'Accounts Payable', 'from_department' => 'LTO NCR Department',
-            'check_pay_to' => RfpRates::liaisonPayees()[0], 'convenience_fee' => 0,
+            'convenience_fee' => 0,
         ]))->assertSessionHasNoErrors()->assertRedirect()
             ->assertHeaderMissing('X-GLS-Back-To-Table')->assertSessionMissing('back_navigation_table');
 
@@ -235,7 +238,7 @@ class CompletedActionNavigationTest extends TestCase
     private function record(array $overrides = []): LtoRecord
     {
         return LtoRecord::create(array_replace([
-            'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY 1.5 RS CVT',
+            'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY',
             'cs_no' => (string) Str::uuid(), 'customer' => 'Back Navigation Customer',
             'status' => 'Encoded', 'yana_status' => 'For Request', 'created_by' => auth()->id(),
         ], $overrides));
@@ -246,7 +249,7 @@ class CompletedActionNavigationTest extends TestCase
         return array_replace([
             'request_type' => LtoRequestWorkflow::REGISTRATION, 'brand' => $record->brand,
             'from_region' => $record->region, 'payment_mode' => 'Check',
-            'check_pay_to' => RfpRates::forArea($record->region)['payee'], 'record_ids' => [$record->id],
+            'check_pay_to' => RfpRates::ltoPayeeFor($record->region, $record->brand), 'record_ids' => [$record->id],
         ], $overrides);
     }
 }

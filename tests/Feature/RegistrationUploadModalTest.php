@@ -27,7 +27,7 @@ class RegistrationUploadModalTest extends TestCase
             'item_description' => 'Registration fees', 'amount' => 1000,
         ]);
 
-        $response = $this->actingAs($user)->get(route('rfp.show', $rfp))->assertOk();
+        $response = $this->actingAs($user)->followingRedirects()->get(route('rfp.show', $rfp))->assertOk();
         $dom = new \DOMDocument;
         @$dom->loadHTML($response->getContent());
         $xpath = new \DOMXPath($dom);

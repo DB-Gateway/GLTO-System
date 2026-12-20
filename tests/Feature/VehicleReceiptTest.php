@@ -320,7 +320,10 @@ class VehicleReceiptTest extends TestCase
         $other = $this->record(['has_physical_plate' => false]);
         $this->documents($request->items()->create(['lto_record_id' => $other->id, 'amount' => 1]));
 
-        $this->assertSame('REGISTERED', $request->fresh()->displayStatus());
+        // Receipt printing is document-complete even while physical-plate
+        // confirmation remains pending; the request status correctly stays
+        // Partially Registered until that operational requirement is met.
+        $this->assertSame('Partially Registered', $request->fresh()->displayStatus());
         $this->get(route('lto.receipt', $record))->assertOk();
         $this->assertReceiptAction($this->get(route('lto.index'))->assertOk(), $record, true);
         $this->assertReceiptAction($this->get(route('lto.show', $record))->assertOk(), $record, true);
@@ -362,7 +365,7 @@ class VehicleReceiptTest extends TestCase
 
     public function test_imported_closed_vehicle_receipts_display_documents_and_watermark(): void
     {
-        $complete = $this->record(['status' => 'Closed', 'yana_status' => 'Closed', 'imported_closed_at' => now()]);
+        $complete = $this->record(['status' => 'Closed', 'yana_status' => 'Registered', 'imported_closed_at' => now()]);
         $this->importedDocuments($complete);
 
         $response = $this->get(route('lto.receipt', $complete))->assertOk();
@@ -381,7 +384,12 @@ class VehicleReceiptTest extends TestCase
     #[DataProvider('nonDealerRoles')]
     public function test_non_dealers_have_no_receipt_controls_and_cannot_access_receipt_endpoints(string $role): void
     {
-        $user = User::factory()->create(['role' => $role, 'status' => 'active', 'region' => 'NCR']);
+        $user = User::factory()->create([
+            'role' => $role,
+            'status' => 'active',
+            'region' => 'NCR',
+            ...($role === User::ROLE_GM ? ['brand' => 'HONDA', 'branch' => 'HONDA MAKATI'] : []),
+        ]);
         $record = $this->record(['created_by' => $user->id]);
         $request = $this->registration($record, ['requested_by' => $user->id]);
         $this->documents($request->items()->sole());
@@ -520,7 +528,7 @@ class VehicleReceiptTest extends TestCase
             'brand' => 'HONDA', 'region' => 'NCR', 'branch' => 'HONDA MAKATI', 'model' => 'CITY RS',
             'customer' => 'Receipt Customer '.Str::uuid(), 'address' => 'Makati City',
             'cs_no' => 'RECEIPT-CS-'.Str::uuid(), 'engine_no' => 'RECEIPT-ENGINE',
-            'chassis_no' => 'RECEIPT-CHASSIS', 'status' => 'Closed', 'yana_status' => 'Closed',
+            'chassis_no' => 'RECEIPT-CHASSIS', 'status' => 'Closed', 'yana_status' => 'Registered',
             'lto_fee' => 1500, 'pnp_fee' => 500, 'misc_fee' => 250,
             'has_physical_plate' => true,
         ], $overrides));

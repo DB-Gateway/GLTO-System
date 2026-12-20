@@ -9,11 +9,14 @@ use App\Models\PaymentRequest;
 use App\Models\ScopedFeeRate;
 use App\Models\User;
 use App\Services\LtoRequestWorkflow;
+use App\Services\RegistrationDocumentText;
 use App\Services\RfpRates;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -24,6 +27,7 @@ class ScopedFeeRateTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Storage::fake('local');
         $this->actingAs($this->user(User::ROLE_LTO_ADMIN));
         ModelFeeReference::create([
             'brand' => 'HONDA', 'model' => 'CITY', 'region' => 'NCR', 'lto_fee' => 1000,
@@ -107,9 +111,12 @@ class ScopedFeeRateTest extends TestCase
         $this->actingAs($this->user(User::ROLE_LTO_STAFF));
         $this->getJson(route('fees.lookup', ['brand' => 'HONDA', 'model' => 'CITY', 'region' => 'NCR', 'branch' => 'HONDA MAKATI']))
             ->assertOk()->assertJson(['pnp_fee' => 25.25, 'misc_fee' => 10.50, 'total_fee' => 1035.75]);
+        $token = $this->stageManualEntry();
         $this->post(route('lto.store'), [
-            'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY',
-            'cs_no' => 'SCOPED-CREATE', 'customer' => 'SCOPED FEES', 'pnp_fee' => 9999, 'misc_fee' => 9999,
+            'bu' => 'H001', 'site' => 'H001-Vehicle', 'release_date' => '2026-11-13', 'model' => 'CITY', 'color' => 'WHITE',
+            'cs_no' => 'SCOPEDCREATE', 'engine_no' => 'ENG00123', 'chassis_no' => 'CHAS00123',
+            'financing_company' => 'N/A', 'customer' => 'SCOPED FEES', 'business_unit' => 'HONDA MAKATI',
+            'outstanding_balance' => '0.00', 'transmittal_type' => 'Cash', 'document_token' => $token, 'entry_reviewed' => '1',
         ])->assertSessionHasNoErrors()->assertRedirect();
         $unit = LtoRecord::sole();
         $this->assertSame('25.25', $unit->pnp_fee);
@@ -323,5 +330,18 @@ class ScopedFeeRateTest extends TestCase
         @$dom->loadHTML('<?xml encoding="UTF-8">'.$html);
 
         return new DOMXPath($dom);
+    }
+
+    private function stageManualEntry(): string
+    {
+        $this->mock(RegistrationDocumentText::class)->shouldReceive('extract')->twice()->andReturn(
+            "OFFICIAL RECEIPT\nRECEIVED FROM: SCOPED FEES\nMV FILE NO.: SCOPEDMV\n",
+            "CERTIFICATE OF REGISTRATION\nOWNER'S NAME: SCOPED FEES\nMV FILE NO.: SCOPEDMV\n",
+        );
+
+        return $this->postJson(route('lto.manual-document.extract'), [
+            'official_receipt' => UploadedFile::fake()->createWithContent('SCOPED FEES OR.pdf', '%PDF-1.4'),
+            'certificate_of_registration' => UploadedFile::fake()->createWithContent('SCOPED FEES CR.pdf', '%PDF-1.4'),
+        ])->assertOk()->assertJsonPath('matched', true)->json('token');
     }
 }

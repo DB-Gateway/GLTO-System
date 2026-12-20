@@ -160,11 +160,16 @@ class PaymentRequestItem extends Model
     public function hasOriginalCrAvailable(): bool
     {
         if ($this->record !== null) {
-            return (bool) $this->record->has_original_cr;
+            return (bool) $this->record->has_original_cr
+                || ($this->record->wasImportedClosed() && $this->record->importedRegistrationDocumentsComplete());
         }
 
         if ($this->lto_record_id !== null) {
-            return (bool) LtoRecord::query()->whereKey($this->lto_record_id)->value('has_original_cr');
+            $record = LtoRecord::query()->with('importedRegistrationDocuments')->find($this->lto_record_id);
+
+            return $record !== null
+                && ((bool) $record->has_original_cr
+                    || ($record->wasImportedClosed() && $record->importedRegistrationDocumentsComplete()));
         }
 
         return (bool) $this->has_original_cr;
@@ -186,7 +191,14 @@ class PaymentRequestItem extends Model
     {
         return $query->whereNull('registration_correction_requested_at')
             ->where(fn (Builder $availability) => $availability
-                ->whereHas('record', fn (Builder $record) => $record->where('has_physical_plate', true)->where('has_original_cr', true))
+                ->whereHas('record', fn (Builder $record) => $record
+                    ->where('has_physical_plate', true)
+                    ->where(fn (Builder $originalCr) => $originalCr
+                        ->where('has_original_cr', true)
+                        // The item-level document checks below already require
+                        // OR and CR. Imported closed rows therefore do not
+                        // need another pair of nested document subqueries.
+                        ->orWhereNotNull('imported_closed_at')))
                 ->orWhere(fn (Builder $snapshot) => $snapshot->whereNull('lto_record_id')->where('has_physical_plate', true)->where('has_original_cr', true)))
             ->whereHas('registrationDocuments', fn (Builder $documents) => $documents->where('document_type', 'official_receipt'))
             ->whereHas('registrationDocuments', fn (Builder $documents) => $documents->where('document_type', 'certificate_of_registration'));

@@ -57,17 +57,7 @@ class VehicleReceipt
             return false;
         }
 
-        $settledStatuses = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'];
-        $shortPaymentStatus = strtoupper(trim((string) $record->short_payment_status));
-        if (! in_array($shortPaymentStatus, $settledStatuses, true)
-            && (in_array(strtoupper(trim((string) $record->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)
-                || in_array($shortPaymentStatus, ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED', 'FOR SHORT PAYMENT'], true)
-                || (float) $record->short_payment_amount > 0)) {
-            return false;
-        }
-
-        return ! $record->paymentRequests->contains(fn ($request) => $request->request_type === LtoRequestWorkflow::SHORT_PAYMENT
-            && ! in_array(strtoupper(trim((string) $request->status)), [...$settledStatuses, 'CANCELLED', 'REJECTED'], true));
+        return ! $record->hasBlockingShortPayment();
     }
 
     public function registrationItem(LtoRecord $record): ?PaymentRequestItem
@@ -79,26 +69,33 @@ class VehicleReceipt
                 ->where('request_type', LtoRequestWorkflow::REGISTRATION)
                 ->with(['items' => fn ($items) => $items->where('lto_record_id', $record->id)->with('registrationDocuments')])]);
         } elseif (! $record->relationLoaded('paymentRequests')) {
-            $visibleRequests = app(LtoRequestWorkflow::class)->visibleRequests($user)->select('payment_requests.id');
+            // Materialize the visibility boundary before eager loading the
+            // record's requests. Embedding visibleRequests() as a nested
+            // subquery here duplicates the full area/transfer scope inside
+            // VehicleReceipt::eligible(), which can exceed SQLite's parser
+            // stack limit on the receipt endpoint.
+            $visibleRequestIds = app(LtoRequestWorkflow::class)
+                ->visibleRequests($user)
+                ->pluck('payment_requests.id')
+                ->all();
             $record->load(['paymentRequests' => fn ($query) => $query
-                ->whereIn('payment_requests.id', $visibleRequests)
+                ->whereIn('payment_requests.id', $visibleRequestIds)
                 ->with('items.registrationDocuments')]);
         }
         $record->loadMissing(['paymentRequests.items.registrationDocuments', 'paymentRequests.items.record']);
 
-        // Never fall back to an older Closed request while the latest registration is ongoing.
+        // Never fall back to an older request while the latest registration is ongoing.
         $rfp = $record->paymentRequests->sortByDesc('id')->first(fn ($request) => $request->request_type === LtoRequestWorkflow::REGISTRATION
             && ! in_array($request->status, ['Cancelled', 'Rejected'], true));
         if (! $rfp) {
             return null;
         }
 
-        $isClosedRfp = in_array(strtoupper($rfp->status), ['CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'], true);
-        $isPartiallyRegisteredRfp = strtoupper($rfp->status) === 'PROCESSING'
-            && $record->customerTransmittal?->isTransmitted()
-            && ! $rfp->registrationRequirementsComplete();
-
-        if (! $isClosedRfp && ! $isPartiallyRegisteredRfp) {
+        // A receipt may only be issued from a registration request whose
+        // complete document set belongs to every vehicle in that request.
+        // This prevents one vehicle's OR/CR pair from making a mixed request
+        // look complete while another vehicle is still missing documents.
+        if (! $rfp->items->every(fn (PaymentRequestItem $requestItem) => $requestItem->registrationDocumentsComplete())) {
             return null;
         }
 
@@ -142,10 +139,10 @@ class VehicleReceipt
         }
 
         $allItemLabels = [
-            'received_or' => 'Official Receipt',
-            'received_cr_photocopy' => 'Certificate of Registration (Photocopy)',
-            'received_cr' => 'Certificate of Registration (Original)',
-            'received_plate' => 'Physical Plate',
+            'received_or' => 'LTO Official Receipt',
+            'received_cr_photocopy' => 'LTO Certificate of Registration (CR Photocopy)',
+            'received_cr' => 'LTO Certificate of Registration (CR Original Copy)',
+            'received_plate' => 'Vehicle Physical Plate',
         ];
         if ($transmittedItems !== null) {
             $visibleKeys = array_keys(array_filter($transmittedItems));
@@ -160,10 +157,10 @@ class VehicleReceipt
             $receiptItems = ['received_cr' => 'Certificate of Registration (Original)'];
             $checks['received_cr'] = (bool) $record->has_original_cr;
         } elseif ($stage === 'or_cr') {
-            $isFinancing = strtolower(trim((string) ($record->transmittal_type ?? ''))) === 'financing'
-                || strtolower(trim((string) ($record->customerTransmittal?->type ?? ''))) === 'financing'
-                || (float) ($record->outstanding_balance ?? 0) > 0;
-            $visibleKeys = ['received_or', 'received_cr_photocopy', ...(! $isFinancing && $record->has_original_cr ? ['received_cr'] : [])];
+            // Keep the Original CR row visible for financing/positive-balance
+            // receipts as a pending item; it is still part of the checklist
+            // even when the dealer cannot receive it at this stage.
+            $visibleKeys = ['received_or', 'received_cr_photocopy', 'received_cr', 'received_plate'];
             $receiptItems = array_intersect_key($allItemLabels, array_flip($visibleKeys));
         } else {
             $visibleKeys = array_keys(array_filter($checks));
@@ -201,7 +198,7 @@ class VehicleReceipt
                 'or_cr' => 'OR/CR Transmittal',
                 'plate' => 'With Physical Plate',
                 'original_cr' => 'Original CR Transmittal',
-                default => 'OR/CR & Physical Plate',
+                default => 'OR/CR & Plate',
             },
             'receiptTransmittalReference' => $stageTransmittal?->reference(),
             'receiptTransmittalHeader' => $stageTransmittal?->header(),

@@ -62,7 +62,9 @@ class DealerReceiptDocumentTest extends TestCase
             $this->assertSame($contents, $response->streamedContent());
             $page = $this->get(route('lto.show', $record))->assertOk()->assertSee($type.'.pdf');
             if ($type === DealerReceiptDocument::SIGNED_RECEIPT) {
-                $this->assertSame(1, $this->xpath($page->getContent())->query($signedReceiptInput.'[@disabled]')->length);
+                $xpath = $this->xpath($page->getContent());
+                $this->assertSame(0, $xpath->query($signedReceiptInput)->length);
+                $this->assertSame(1, $xpath->query('//form[@id="undo-dealer-receipt-document-'.$document->id.'"]')->length);
             }
         }
         $this->assertDatabaseCount('dealer_receipt_documents', 2);
@@ -74,7 +76,7 @@ class DealerReceiptDocumentTest extends TestCase
     {
         $record = $this->record(['has_physical_plate' => true]);
         $page = $this->get(route('lto.show', $record))->assertOk()
-            ->assertSee('Signed printed receipt')->assertSee('Authorization letter');
+            ->assertSee('Transmittal to Customer')->assertSee('Authorization letter');
         $xpath = $this->xpath($page->getContent());
         $this->assertSame(2, $xpath->query('//section[@id="dealer-receipt-documents"]//form[@enctype="multipart/form-data"]')->length);
         $this->assertSame(2, $xpath->query('//section[@id="dealer-receipt-documents"]//input[@type="file" and @required]')->length);
@@ -246,7 +248,7 @@ class DealerReceiptDocumentTest extends TestCase
     public static function nonDealerRoles(): array
     {
         return array_map(fn ($role) => [$role], [User::ROLE_LTO_STAFF, User::ROLE_LTO_SUPERVISOR,
-            User::ROLE_IT_ADMIN, User::ROLE_GM]);
+        ]);
     }
 
     #[DataProvider('viewOnlyRoles')]
@@ -261,6 +263,9 @@ class DealerReceiptDocumentTest extends TestCase
             'brand' => $role === User::ROLE_DEALER_GM ? $record->brand : null,
         ]);
         $record->update(['created_by' => $user->id]);
+        if ($role === User::ROLE_CNC) {
+            $record->update(['outstanding_balance' => 100]);
+        }
         $this->actingAs($user);
         $this->get(route('lto.show', $record))->assertOk()->assertSee('id="dealer-receipt-documents"', false);
         $this->post(route('lto.receipt-documents.upload', $record), [
@@ -273,7 +278,7 @@ class DealerReceiptDocumentTest extends TestCase
 
     public static function viewOnlyRoles(): array
     {
-        return array_map(fn ($role) => [$role], [User::ROLE_LTO_ADMIN, User::ROLE_DEALER_GM, User::ROLE_CNC]);
+        return array_map(fn ($role) => [$role], [User::ROLE_LTO_ADMIN, User::ROLE_DEALER_GM]);
     }
 
     public function test_inactive_dealer_and_guests_cannot_access_uploads(): void
@@ -349,9 +354,13 @@ class DealerReceiptDocumentTest extends TestCase
         $document = $this->upload($record);
         $record->update(['has_physical_plate' => false]);
 
-        $this->post(route('lto.receipt-documents.undo', [$record, $document]))->assertNotFound();
-        $this->assertModelExists($document);
-        Storage::disk('registration_documents')->assertExists($document->path);
+        // Physical-plate confirmation is optional for a document-complete
+        // closed registration, so the saved customer receipt document remains
+        // undoable while the plate is still pending.
+        $this->post(route('lto.receipt-documents.undo', [$record, $document]))
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertModelMissing($document);
+        Storage::disk('registration_documents')->assertMissing($document->path);
     }
 
     #[DataProvider('invalidUploads')]
@@ -430,7 +439,7 @@ class DealerReceiptDocumentTest extends TestCase
             'brand' => 'HONDA', 'region' => 'NCR', 'branch' => 'HONDA MAKATI', 'model' => 'CITY RS',
             'customer' => 'Receipt Customer', 'cs_no' => 'DEALER-RECEIPT-'.Str::uuid(),
             'engine_no' => 'ENGINE-123', 'chassis_no' => 'CHASSIS-123',
-            'status' => 'Closed', 'yana_status' => 'Closed', 'imported_closed_at' => now(),
+            'status' => 'Closed', 'yana_status' => 'Registered', 'imported_closed_at' => now(),
             'has_physical_plate' => true,
         ], $overrides));
         foreach (ImportedRegistrationDocument::TYPES as $type => $label) {

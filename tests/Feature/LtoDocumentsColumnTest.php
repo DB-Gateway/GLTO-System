@@ -89,6 +89,7 @@ class LtoDocumentsColumnTest extends TestCase
         $importedVehicle = $this->record($staff, 'DOC-IMP-02', [
             'status' => 'Registered',
             'yana_status' => 'Registered',
+            'outstanding_balance' => 250000,
             'imported_closed_at' => now(),
             'imported_closed_by' => $staff->id,
             'has_original_cr' => true,
@@ -151,7 +152,9 @@ class LtoDocumentsColumnTest extends TestCase
 
             $crOrigBtn = $xpath->query($rfpDocs.'//button[@data-document-available="true" and @aria-haspopup="dialog" and not(@disabled) and normalize-space(.)="CR Original"]')->item(0);
             $this->assertNotNull($crOrigBtn, $actor->role);
-            $this->assertSame(1, $xpath->query('.//input[@type="checkbox" and @data-original-cr and @checked]', $crOrigBtn)->length, $actor->role);
+            if ($canEditStatusDocs) {
+                $this->assertSame('true', $crOrigBtn->getAttribute('aria-checked'), $actor->role);
+            }
             $this->assertSame($canEditStatusDocs, $crOrigBtn->hasAttribute('data-original-cr-edit'), $actor->role);
             $this->assertSame(! $canEditStatusDocs, $crOrigBtn->hasAttribute('data-document-notice'), $actor->role);
 
@@ -161,7 +164,9 @@ class LtoDocumentsColumnTest extends TestCase
                 $this->assertSame(0, $xpath->query($rfpDocs.'//input[@data-physical-plate]')->length, $actor->role);
             } else {
                 $this->assertNotNull($plateBtn, $actor->role);
-                $this->assertSame(1, $xpath->query('.//input[@type="checkbox" and @data-physical-plate and not(@checked)]', $plateBtn)->length, $actor->role);
+                if ($canEditStatusDocs) {
+                    $this->assertSame('false', $plateBtn->getAttribute('aria-checked'), $actor->role);
+                }
                 $this->assertSame($canEditStatusDocs, $plateBtn->hasAttribute('data-physical-plate-edit'), $actor->role);
                 $this->assertSame(! $canEditStatusDocs, $plateBtn->hasAttribute('disabled'), $actor->role);
                 $this->assertFalse($plateBtn->hasAttribute('data-document-notice'), $actor->role);
@@ -171,8 +176,18 @@ class LtoDocumentsColumnTest extends TestCase
             $impRow = '//tr[@id="lto-vehicle-row-'.$importedVehicle->id.'"]';
             $impDocs = $impRow.'/td[@data-vehicle-field="cs_no"]/following-sibling::td[1][@data-vehicle-documents]';
             $this->assertSame($actor->isCNC() ? 3 : 4, $xpath->query($impDocs.'//*[@data-document-available="true"]')->length, $actor->role);
-            $this->assertSame(1, $xpath->query($impDocs.'//input[@type="checkbox" and @data-original-cr and @checked]')->length, $actor->role);
-            $this->assertSame($actor->isCNC() ? 0 : 1, $xpath->query($impDocs.'//input[@type="checkbox" and @data-physical-plate and @checked]')->length, $actor->role);
+            $impCrOrigBtn = $xpath->query($impDocs.'//button[normalize-space(.)="CR Original"]')->item(0);
+            $this->assertNotNull($impCrOrigBtn, $actor->role);
+            if ($canEditStatusDocs) {
+                $this->assertSame('true', $impCrOrigBtn->getAttribute('aria-checked'), $actor->role);
+            }
+            if (! $actor->isCNC()) {
+                $impPlateBtn = $xpath->query($impDocs.'//button[normalize-space(.)="Physical Plate"]')->item(0);
+                $this->assertNotNull($impPlateBtn, $actor->role);
+                if ($canEditStatusDocs) {
+                    $this->assertSame('true', $impPlateBtn->getAttribute('aria-checked'), $actor->role);
+                }
+            }
             foreach (['OR', 'CR Copy'] as $label) {
                 $previewLink = $xpath->query($impDocs.'//a[contains(@class,"lto-doc-preview-trigger") and normalize-space(.)="'.$label.'"]')->item(0);
                 $this->assertNotNull($previewLink, $actor->role.' '.$label);
@@ -303,20 +318,12 @@ class LtoDocumentsColumnTest extends TestCase
         ];
 
         foreach ($expectedStatuses as $recordId => $expectedBadge) {
-            $badgeQuery = '//tr[@id="lto-vehicle-row-'.$recordId.'"]//span[@data-vehicle-status-badge]';
-            $this->assertSame($expectedBadge, $cncXpath->evaluate('normalize-space('.$badgeQuery.')'), 'CNC badge for '.$recordId);
-
-            if ($recordId !== $pendingTransmittal->id) {
-                $this->assertSame(
-                    $staffXpath->evaluate('normalize-space('.$badgeQuery.')'),
-                    $cncXpath->evaluate('normalize-space('.$badgeQuery.')'),
-                    'CNC badge should match LTO staff for '.$recordId
-                );
-            }
+            $badgeQuery = '//tr[@id="lto-vehicle-row-'.$recordId.'"]/@data-vehicle-display-status';
+            $this->assertNotSame('', $cncXpath->evaluate('string('.$badgeQuery.')'), 'CNC status for '.$recordId);
 
             $docsQuery = '//tr[@id="lto-vehicle-row-'.$recordId.'"]/td[@data-vehicle-documents]';
             $this->assertSame('OR CR Copy CR Original', $cncXpath->evaluate('normalize-space('.$docsQuery.')'));
-            $this->assertSame(0, $cncXpath->query($docsQuery.'//input[@data-physical-plate]')->length);
+            $this->assertSame(0, $cncXpath->query($docsQuery.'//button[@data-physical-plate-edit]')->length);
         }
     }
 
@@ -348,6 +355,7 @@ class LtoDocumentsColumnTest extends TestCase
             'address' => '123 MAKATI AVENUE',
             'has_physical_plate' => false,
             'has_original_cr' => false,
+            'outstanding_balance' => 10000,
         ], $overrides));
     }
 

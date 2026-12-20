@@ -60,7 +60,7 @@ class RejectedAreaTransferTest extends TestCase
         $this->assertCount(2, $transfer->fresh()->documents);
         $this->post(route('transfers.documents.update', $transfer), [
             'documents' => [$this->document('corrected.pdf'), $this->document('endorsement.pdf')],
-        ])->assertRedirect(route('transfers.show', $transfer).'#transfer-attachments')->assertSessionHasNoErrors();
+        ])->assertRedirect($this->transferUrl($transfer, $source, '#transfer-attachments'))->assertSessionHasNoErrors();
 
         $transfer->refresh();
         $this->assertSame('Rejected', $transfer->status);
@@ -86,7 +86,7 @@ class RejectedAreaTransferTest extends TestCase
         ])->assertSessionHasNoErrors()->assertSessionHas('success');
 
         $retry = AreaTransferRequest::latest('id')->first();
-        $response->assertRedirect(route('transfers.show', $retry));
+        $response->assertRedirect($this->transferUrl($retry, $source));
         $this->assertNotSame($transfer->id, $retry->id);
         $this->assertSame('Awaiting Approval', $retry->status);
         $this->assertSame('NCR', $retry->from_area);
@@ -124,7 +124,7 @@ class RejectedAreaTransferTest extends TestCase
 
         $destination = $this->user('DAVAO', User::ROLE_LTO_SUPERVISOR);
         $this->actingAs($destination)->post(route('transfers.accept', $retry), ['return_to' => 'transfer', 'assigned_to' => $destination->id])
-            ->assertRedirect(route('transfers.show', $retry))->assertSessionHasNoErrors()->assertSessionHas('success');
+            ->assertRedirect($this->transferUrl($retry, $destination))->assertSessionHasNoErrors()->assertSessionHas('success');
         $this->assertSame('Accepted', $retry->fresh()->status);
         $this->assertSame('DAVAO', $retry->vehicle->fresh()->region);
         $this->assertSame('Rejected', $transfer->fresh()->status);
@@ -260,7 +260,7 @@ class RejectedAreaTransferTest extends TestCase
 
         $this->actingAs($this->user('CEBU', User::ROLE_LTO_SUPERVISOR))->post(route('transfers.reject', $retry), [
             'return_to' => 'transfer', 'response_notes' => 'The corrected document is still incomplete.',
-        ])->assertRedirect(route('transfers.show', $retry))->assertSessionHas('success');
+        ])->assertRedirect($this->transferUrl($retry, $this->user('CEBU', User::ROLE_LTO_SUPERVISOR)))->assertSessionHas('success');
         $this->assertSame('Rejected', $retry->fresh()->status);
         $this->assertSame('The corrected document is still incomplete.', $retry->fresh()->response_notes);
     }
@@ -290,7 +290,7 @@ class RejectedAreaTransferTest extends TestCase
         $rejectedBy = $transfer->responded_by;
         $this->actingAs($source)->post(route('transfers.cancel', $transfer), [
             'return_to' => 'transfer', 'response_notes' => 'Keep processing in the original area.',
-        ])->assertRedirect(route('transfers.show', $transfer))->assertSessionHas('success');
+        ])->assertRedirect($this->transferUrl($transfer, $source))->assertSessionHas('success');
         $transfer->refresh();
         $this->assertSame('Cancelled', $transfer->status);
         $this->assertSame('Please attach the corrected endorsement.', $transfer->response_notes);
@@ -309,7 +309,7 @@ class RejectedAreaTransferTest extends TestCase
     {
         $source = $this->user();
         $transfer = $this->rejected($source);
-        foreach ([$this->user(), $this->user('CEBU', User::ROLE_LTO_SUPERVISOR), $this->user('NCR', User::ROLE_IT_ADMIN)] as $other) {
+        foreach ([$this->user(), $this->user('CEBU'), $this->user('CEBU', User::ROLE_LTO_SUPERVISOR)] as $other) {
             $this->actingAs($other)->post(route('transfers.cancel', $transfer))->assertForbidden();
         }
         $this->actingAs($source)->post(route('transfers.resubmit', $transfer), [
@@ -327,11 +327,11 @@ class RejectedAreaTransferTest extends TestCase
         $source = $this->user();
         $transfer = $this->rejected($source);
         $this->actingAs($source)->get(route('transfers.index'))->assertOk()
-            ->assertViewHas('transferableVehicles', fn ($records) => ! $records->contains('id', $transfer->lto_record_id));
+            ->assertViewHas('transferableVehicleIds', fn ($ids) => ! in_array($transfer->lto_record_id, $ids, true));
         $this->post(route('transfers.store'), [
             'target_type' => 'vehicle', 'target_id' => $transfer->lto_record_id,
             'to_area' => 'DAVAO',
-        ])->assertRedirect(route('transfers.show', $transfer).'#transfer-reason')->assertSessionHas('error');
+        ])->assertRedirect($this->transferUrl($transfer, $source, '#transfer-reason'))->assertSessionHas('error');
         $this->assertDatabaseCount('area_transfer_requests', 1);
         $this->assertCount(1, $transfer->fresh()->documents);
     }
@@ -353,5 +353,15 @@ class RejectedAreaTransferTest extends TestCase
         $this->assertNotEmpty($transfer->undo_history[0]['undone_at']);
         $this->assertTrue($transfer->vehicle->fresh()->isAwaitingTransfer());
         $this->assertTrue($transfer->fresh()->canBeResubmittedBy($source));
+    }
+
+    private function transferUrl(AreaTransferRequest $transfer, User $user, string $hash = '#section-transfer'): string
+    {
+        return \App\Support\UnifiedShowUrl::forTransfer(
+            $transfer,
+            user: $user,
+            params: ['from' => \App\Support\NavigationContext::TRANSFERS],
+            hash: $hash,
+        );
     }
 }

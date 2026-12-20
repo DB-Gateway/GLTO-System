@@ -48,10 +48,10 @@ class User extends Authenticatable
 
     /** Fallback only; the live mapping is edited under Fees > Role Access (account_area_access). */
     public const CNC_AREAS = [
-        self::CNC_LUZON => ['NCR', 'SOUTH LUZON', 'NORTH LUZON', 'ISABELA'],
+        self::CNC_LUZON => ['NCR', 'SOUTH LUZON', 'NORTH LUZON', 'PALAWAN', 'ISABELA', 'CAMARINES SUR'],
         'SOUTH LUZON' => ['SOUTH LUZON'],
         'NORTH LUZON' => ['NORTH LUZON', 'ISABELA'],
-        self::CNC_VISMIN => ['PALAWAN', 'NEGROS', 'CAGAYAN DE ORO', 'DAVAO', 'CEBU', 'CAMARINES SUR'],
+        self::CNC_VISMIN => ['NEGROS', 'CAGAYAN DE ORO', 'DAVAO', 'CEBU'],
     ];
 
     public const REGIONS = [

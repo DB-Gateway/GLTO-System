@@ -143,7 +143,6 @@ class UnifiedShowData
             && strtoupper(trim((string) $vehicleDisplayStatus)) === 'FOR REQUEST'
             && $user->can('create-payment-requests')
             && $this->workflow->eligibleRecords(LtoRequestWorkflow::REGISTRATION, $user)->whereKey($record->id)->exists();
-        $canResubmit = $transfer->canBeResubmittedBy($user);
         $canPrepareTransferredTransmittal = $record !== null && $transfer->isAccepted()
             && (int) $record->latestAcceptedTransferRequest?->id === (int) $transfer->id
             && $this->transmittalWorkflow->canPrepareTransferred($user, $record);
@@ -166,8 +165,7 @@ class UnifiedShowData
             ?? $transferredForms->last();
         $canViewTransferredForm = $transferredForm !== null;
         $canUndoTransferredForm = $canViewTransferredForm && $undoableTransferredFormIds->has($transferredForm->id);
-        $canCancelRejected = $transfer->isRejected() && $transfer->canBeCancelledBy($user);
-        $canResolve = $canResubmit || $canCancelRejected;
+        $canRestartRegistration = $transfer->canStartRegistrationBy($user);
 
         $batchAcceptableTransfers = collect();
         if ($transfer->canBeDecidedBy($user) && $transfer->canBeAccepted()) {
@@ -213,7 +211,7 @@ class UnifiedShowData
 
         return compact(
             'transfer', 'record', 'vehicleTransfers', 'user', 'assignees', 'isDestination',
-            'canAssign', 'canEditVehicle', 'canSubmitRegistrationRfp', 'vehicleDisplayStatus', 'canResubmit', 'canCancelRejected', 'canResolve',
+            'canAssign', 'canEditVehicle', 'canSubmitRegistrationRfp', 'canRestartRegistration', 'vehicleDisplayStatus',
             'canPrepareTransferredTransmittal', 'canAcceptReturn', 'transferredForm', 'transferredForms', 'undoableTransferredFormIds',
             'canViewTransferredForm', 'canUndoTransferredForm',
             'batchAcceptableTransfers', 'defaultAcceptMode'
@@ -473,6 +471,46 @@ class UnifiedShowData
             ? collect($rfpSections)->first(fn (array $section) => (int) $section['rfp']->id === $requestedRfpId)
             : null) ?? ($rfpSections[0] ?? null);
 
+        // View-only destination RFPs (Registration & Short Payment) for origin-area LTO users on returned transfers.
+        $viewOnlyReturnedRfps = collect();
+        if ($user->canViewRfpFees() && $record->hasReturnedTransfer() && ! $record->isDestinationReturnedTransferViewer($user)) {
+            $returnedTransfer = $record->latestAcceptedTransferRequest;
+            $fromArea = $returnedTransfer ? RfpRates::canonicalArea((string) $returnedTransfer->from_area) : '';
+            $toArea = $returnedTransfer ? RfpRates::canonicalArea((string) $returnedTransfer->to_area) : '';
+            $isOriginViewer = $fromArea !== '' && $toArea !== '' && $fromArea !== $toArea
+                && ((($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess()) || $user->canAccessArea($fromArea));
+
+            if ($isOriginViewer) {
+                $targetRecordIds = ($isGroupTransmittalView && $transmittalGroupRecordIds !== [])
+                    ? $transmittalGroupRecordIds
+                    : [$record->id];
+                $alreadyLinkedIds = $linkedRfps->pluck('id')->all();
+
+                $viewOnlyReturnedRfps = PaymentRequest::query()
+                    ->whereIn(DB::raw('UPPER(TRIM(payment_requests.from_region))'), $this->workflow->areaAliases($toArea))
+                    ->whereNotIn('payment_requests.status', ['Cancelled', 'Rejected'])
+                    ->when($alreadyLinkedIds !== [], fn ($q) => $q->whereNotIn('payment_requests.id', $alreadyLinkedIds))
+                    ->whereHas('items', fn ($q) => $q->whereIn('lto_record_id', $targetRecordIds))
+                    ->with([
+                        'requestedBy',
+                        'approvedBy',
+                        'items.record',
+                        'shortPaymentRfps.items',
+                        'sourceRfp',
+                    ])
+                    ->orderByDesc('payment_requests.id')
+                    ->get()
+                    ->unique('id')
+                    ->sortBy(function (PaymentRequest $rfp): array {
+                        $isRegistration = $rfp->request_type === LtoRequestWorkflow::REGISTRATION;
+
+                        return [$isRegistration ? 0 : 1, -$rfp->id];
+                    })
+                    ->map(fn (PaymentRequest $rfp) => $rfp->withoutCarriedRegistrationFees())
+                    ->values();
+            }
+        }
+
         // 3. Linked Area Transfers visible to this user (both vehicle-level and linked-RFP-level)
         $linkedTransfers = collect();
         $activeTransfer = null;
@@ -515,6 +553,7 @@ class UnifiedShowData
             'linkedRfps' => $linkedRfps,
             'rfpSection' => $rfpSection,
             'rfpSections' => $rfpSections,
+            'viewOnlyReturnedRfps' => $viewOnlyReturnedRfps,
             'linkedTransfers' => $linkedTransfers,
             'transferSection' => $transferSection,
             'linkedTransmittals' => $linkedTransmittals,

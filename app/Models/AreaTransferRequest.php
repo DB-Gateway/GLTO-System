@@ -296,7 +296,45 @@ class AreaTransferRequest extends Model
             && ($user->isLTOSupervisor() || (int) $user->id === (int) $this->requested_by)
             && RfpRates::canonicalArea((string) $this->vehicle->region) === $fromArea
             && $this->vehicle->transfer_status === self::STATUS_REJECTED
-            && $this->vehicle->isUnprocessedForTransfer()
+            && $this->vehicle->isUnprocessedForTransfer(allowRejected: true)
+            && ! $this->vehicle->activeTransferRequest()->exists()
+            && (int) $this->vehicle->transferRequests()->max('id') === (int) $this->id;
+    }
+
+    /** True when the origin area may restart Registration for a rejected vehicle transfer. */
+    public function canStartRegistrationBy(?User $user): bool
+    {
+        if (! $user || ! $user->can('create-payment-requests') || ! $this->isRejected()
+            || $this->payment_request_id !== null || ! $this->vehicle) {
+            return false;
+        }
+
+        $fromArea = RfpRates::canonicalArea((string) $this->from_area);
+
+        return $fromArea !== ''
+            && $user->canAccessArea($fromArea)
+            && RfpRates::canonicalArea((string) $this->vehicle->region) === $fromArea
+            && $this->vehicle->transfer_status === self::STATUS_REJECTED
+            && $this->vehicle->isUnprocessedForTransfer(allowRejected: true)
+            && ! $this->vehicle->activeTransferRequest()->exists()
+            && (int) $this->vehicle->transferRequests()->max('id') === (int) $this->id;
+    }
+
+    /** True when the origin area may send a rejected vehicle transfer to a different area. */
+    public function canRequestAnotherTransferBy(?User $user): bool
+    {
+        if (! $user || ! $user->can('request-area-transfers') || ! $this->isRejected()
+            || $this->payment_request_id !== null || ! $this->vehicle) {
+            return false;
+        }
+
+        $fromArea = RfpRates::canonicalArea((string) $this->from_area);
+
+        return $fromArea !== ''
+            && $user->canAccessArea($fromArea)
+            && RfpRates::canonicalArea((string) $this->vehicle->region) === $fromArea
+            && $this->vehicle->transfer_status === self::STATUS_REJECTED
+            && $this->vehicle->isUnprocessedForTransfer(allowRejected: true)
             && ! $this->vehicle->activeTransferRequest()->exists()
             && (int) $this->vehicle->transferRequests()->max('id') === (int) $this->id;
     }

@@ -7,6 +7,7 @@ use App\Models\LtoRecord;
 use App\Models\User;
 use App\Services\LtoRequestWorkflow;
 use App\Services\RfpRates;
+use App\Support\UnifiedShowUrl;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -14,20 +15,25 @@ class AreaTransferShowTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        RfpRates::ensureModelFeeReferences();
+    }
+
     public function test_both_regions_can_view_pending_transfer_details_but_unrelated_users_cannot(): void
     {
         [$transfer, $source, $destination] = $this->pending();
         foreach ([$source, $this->user(User::ROLE_LTO_SUPERVISOR, 'NCR'), $destination, $this->user(User::ROLE_LTO_STAFF, 'SOUTH LUZON')] as $viewer) {
-            $this->actingAs($viewer)->get(route('transfers.show', $transfer))->assertOk()
-                ->assertViewIs('transfers.show')
+            $this->actingAs($viewer)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+                ->assertViewIs('lto.show')
                 ->assertViewHas('record', fn ($record) => $record->id === $transfer->lto_record_id)
-                ->assertViewHas('canAssign', false)
-                ->assertViewHas('canEditVehicle', false)
-                ->assertViewHas('canSubmitRegistrationRfp', false)
+                ->assertViewHas('transferSection.canAssign', false)
+                ->assertViewHas('transferSection.canEditVehicle', false)
+                ->assertViewHas('transferSection.canSubmitRegistrationRfp', false)
                 ->assertDontSee('Edit Vehicle')
                 ->assertDontSee('Submit RFP')
-                ->assertSee('id="transferTimelineTitle"', false)
-                ->assertSee('id="transferVehicleTitle"', false)
                 ->assertSee($transfer->vehicle->cs_no);
         }
         $this->actingAs($this->user(User::ROLE_LTO_SUPERVISOR, 'DAVAO'))
@@ -40,21 +46,21 @@ class AreaTransferShowTest extends TestCase
     {
         [$transfer, $source, $destination] = $this->accepted();
         foreach ([$source, $this->user(User::ROLE_LTO_SUPERVISOR, 'NCR')] as $viewer) {
-            $this->actingAs($viewer)->get(route('transfers.show', $transfer))->assertOk()
-                ->assertViewHas('canAssign', false)
-                ->assertViewHas('canEditVehicle', false)
-                ->assertViewHas('canSubmitRegistrationRfp', false)
+            $this->actingAs($viewer)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+                ->assertViewHas('transferSection.canAssign', false)
+                ->assertViewHas('transferSection.canEditVehicle', false)
+                ->assertViewHas('transferSection.canSubmitRegistrationRfp', false)
                 ->assertDontSee('Edit Vehicle')
                 ->assertDontSee('Submit RFP')
                 ->assertDontSee('action="'.route('transfers.assign', $transfer).'"', false);
             $this->get(route('transfers.index'))->assertOk()
-                ->assertSee('href="'.route('transfers.show', $transfer).'"', false)
+                ->assertSee('data-row-href="'.e(UnifiedShowUrl::forTransfer($transfer, $transfer->vehicle, $viewer, ['from' => 'transfers'])).'"', false)
                 ->assertSee('aria-label="View transfer for '.$transfer->vehicle->cs_no.'"', false);
         }
-        $this->actingAs($destination)->get(route('transfers.show', $transfer))->assertOk()
-            ->assertViewHas('canAssign', true)
-            ->assertViewHas('canEditVehicle', true)
-            ->assertViewHas('canSubmitRegistrationRfp', false)
+        $this->actingAs($destination)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertViewHas('transferSection.canAssign', true)
+            ->assertViewHas('transferSection.canEditVehicle', true)
+            ->assertViewHas('transferSection.canSubmitRegistrationRfp', false)
             ->assertSee('action="'.route('transfers.assign', $transfer).'"', false)
             ->assertSee('>Assign</summary>', false)
             ->assertSee('Edit Vehicle')
@@ -68,35 +74,32 @@ class AreaTransferShowTest extends TestCase
         [$transfer, $source, $destination] = $this->accepted();
         $assignee = $this->user(User::ROLE_LTO_STAFF, ' sl ');
         $this->assign($destination, $transfer, $assignee);
-        $this->actingAs($assignee)->get(route('transfers.show', $transfer))->assertOk()
-            ->assertViewHas('canAssign', false)
-            ->assertViewHas('canEditVehicle', true)
-            ->assertViewHas('canSubmitRegistrationRfp', true)
-            ->assertSee('Edit Vehicle')
-            ->assertSee('Submit RFP')
-            ->assertSee(route('lto.index', ['compose_record' => $transfer->lto_record_id, 'compose_type' => 'registration']));
+        $this->actingAs($assignee)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertViewHas('transferSection.canAssign', false)
+            ->assertViewHas('transferSection.canEditVehicle', true)
+            ->assertViewHas('transferSection.canSubmitRegistrationRfp', true)
+            ->assertSee('Edit Vehicle');
         $this->get(route('lto.index', ['compose_record' => $transfer->lto_record_id, 'compose_type' => 'registration']))
             ->assertOk()->assertSee($transfer->vehicle->cs_no);
-        $this->actingAs($destination)->get(route('transfers.show', $transfer))->assertOk()
-            ->assertViewHas('canAssign', true)
-            ->assertViewHas('canSubmitRegistrationRfp', false)
+        $this->actingAs($destination)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertViewHas('transferSection.canAssign', true)
+            ->assertViewHas('transferSection.canSubmitRegistrationRfp', false)
             ->assertSee('>Reassign</summary>', false)
             ->assertDontSee('Submit RFP');
 
         $this->assign($destination, $transfer, $destination);
         $this->actingAs($assignee)->get(route('transfers.show', $transfer))->assertNotFound();
-        $this->actingAs($destination)->get(route('transfers.show', $transfer))->assertOk()
-            ->assertViewHas('canAssign', true)
-            ->assertViewHas('canSubmitRegistrationRfp', true)
-            ->assertSee('Submit RFP');
+        $this->actingAs($destination)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertViewHas('transferSection.canAssign', true)
+            ->assertViewHas('transferSection.canSubmitRegistrationRfp', true);
         $this->post(route('rfp.store'), [
             'request_type' => LtoRequestWorkflow::REGISTRATION,
             'brand' => 'HONDA', 'from_region' => 'SOUTH LUZON',
             'payment_mode' => 'Check', 'check_pay_to' => RfpRates::forArea('SOUTH LUZON')['payee'],
             'record_ids' => [$transfer->lto_record_id],
         ])->assertSessionHasNoErrors()->assertSessionHas('success');
-        $this->get(route('transfers.show', $transfer))->assertOk()
-            ->assertViewHas('canSubmitRegistrationRfp', false)
+        $this->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertViewHas('transferSection.canSubmitRegistrationRfp', false)
             ->assertDontSee('Submit RFP');
         $this->assertSame($source->id, $transfer->vehicle->fresh()->created_by);
     }
@@ -108,7 +111,7 @@ class AreaTransferShowTest extends TestCase
         $this->actingAs($destination)->post(route('transfers.assignment.undo', $transfer), [
             'assignment_version' => $transfer->fresh()->assignment_version,
             'return_to' => 'transfer',
-        ])->assertSessionHasNoErrors()->assertRedirect(route('transfers.show', $transfer));
+        ])->assertSessionHasNoErrors()->assertRedirect(UnifiedShowUrl::forTransfer($transfer, $transfer->vehicle, $destination, ['from' => 'transfers']));
         $this->assertNull($transfer->fresh()->assigned_to);
         $this->post(route('transfers.assign', $transfer), [
             'assigned_to' => $destination->id,
@@ -129,11 +132,11 @@ class AreaTransferShowTest extends TestCase
             'assigned_to' => $destination->id, 'responded_at' => now(),
         ]);
         $record->update(['region' => 'DAVAO', 'branch' => 'DAVAO']);
-        $this->actingAs($destination)->get(route('transfers.show', $transfer))->assertOk()
-            ->assertViewHas('canAssign', false)
-            ->assertViewHas('canEditVehicle', false)
-            ->assertViewHas('canSubmitRegistrationRfp', false)
-            ->assertViewHas('vehicleTransfers', fn ($events) => $events->count() === 2);
+        $this->actingAs($destination)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertViewHas('transferSection.canAssign', false)
+            ->assertViewHas('transferSection.canEditVehicle', false)
+            ->assertViewHas('transferSection.canSubmitRegistrationRfp', false)
+            ->assertViewHas('transferSection.vehicleTransfers', fn ($events) => $events->count() === 2);
     }
 
     public function test_historical_transfer_without_a_remaining_vehicle_is_readable(): void
@@ -143,11 +146,11 @@ class AreaTransferShowTest extends TestCase
             'from_area' => 'NCR', 'to_area' => 'SOUTH LUZON',
             'status' => AreaTransferRequest::STATUS_REJECTED, 'requested_by' => $source->id,
         ]);
-        $this->actingAs($source)->get(route('transfers.show', $transfer))->assertOk()
+        $this->actingAs($source)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
             ->assertViewHas('record', null)
-            ->assertViewHas('canEditVehicle', false)
-            ->assertViewHas('canSubmitRegistrationRfp', false)
-            ->assertViewHas('vehicleTransfers', fn ($events) => $events->count() === 1);
+            ->assertViewHas('transferSection.canEditVehicle', false)
+            ->assertViewHas('transferSection.canSubmitRegistrationRfp', false)
+            ->assertViewHas('transferSection.vehicleTransfers', fn ($events) => $events->count() === 1);
     }
 
     private function assign(User $supervisor, AreaTransferRequest $transfer, User $assignee): void
@@ -156,7 +159,7 @@ class AreaTransferShowTest extends TestCase
             'assigned_to' => $assignee->id,
             'assignment_version' => $transfer->fresh()->assignment_version,
             'return_to' => 'transfer',
-        ])->assertSessionHasNoErrors()->assertRedirect(route('transfers.show', $transfer));
+        ])->assertSessionHasNoErrors()->assertRedirect(UnifiedShowUrl::forTransfer($transfer, $transfer->vehicle, $supervisor, ['from' => 'transfers']));
     }
 
     private function accepted(): array

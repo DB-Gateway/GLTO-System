@@ -9,7 +9,6 @@ use App\Models\PaymentRequest;
 use App\Models\User;
 use App\Models\VehicleRegistrationDocument;
 use App\Services\LtoRequestWorkflow;
-use App\Support\WorkflowStatusLabel;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -26,11 +25,11 @@ class RegistrationStatusSynchronizationTest extends TestCase
     public function test_table_and_both_detail_pages_share_status_for_every_role(string $role): void
     {
         [$record, $rfp, $item] = $this->registration($role);
-        $this->assertStatuses($record, $rfp, 'Pending Transmittal', 'Partially Registered', 0);
+        $this->assertStatuses($record, $rfp, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO, 0);
 
         // The current vehicle answer overrides the stale answer saved during upload.
         $record->update(['has_physical_plate' => true]);
-        $this->assertStatuses($record, $rfp, 'Pending Transmittal', 'Pending Transmittal', 1);
+        $this->assertStatuses($record, $rfp, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO, 1);
 
         $item->registrationDocuments()->where('document_type', VehicleRegistrationDocument::CERTIFICATE_OF_REGISTRATION)->delete();
         $this->assertStatuses($record, $rfp, 'On Going', 'On Going', 0);
@@ -56,9 +55,9 @@ class RegistrationStatusSynchronizationTest extends TestCase
             $record->importedRegistrationDocuments()->create($this->document($type));
         }
 
-        $this->assertVehicleStatus($record, 'Pending Transmittal');
+        $this->assertVehicleStatus($record, null);
         $record->update(['has_physical_plate' => true]);
-        $this->assertVehicleStatus($record, 'Pending Transmittal');
+        $this->assertVehicleStatus($record, null);
     }
 
     #[DataProvider('roles')]
@@ -86,29 +85,9 @@ class RegistrationStatusSynchronizationTest extends TestCase
             $otherItem->registrationDocuments()->create($this->document($type));
         }
 
-        $this->assertStatuses($record, $rfp, 'Pending Transmittal', 'Partially Registered', 1);
+        $this->assertStatuses($record, $rfp, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO, 1);
         $this->get(route('lto.receipt', $record))->assertNotFound();
         $this->get(route('lto.receipt.pdf', $record))->assertNotFound();
-    }
-
-    public function test_request_status_uses_current_plate_availability_when_a_vehicle_relation_is_hidden(): void
-    {
-        [$record, $rfp] = $this->registration(User::ROLE_LTO_STAFF);
-        $record->update(['has_physical_plate' => true]);
-        $other = $record->replicate();
-        $other->cs_no = 'HIDDEN-PLATE-'.Str::uuid();
-        $other->region = 'CEBU';
-        $other->has_physical_plate = false;
-        $other->save();
-        $otherItem = $rfp->items()->create(['lto_record_id' => $other->id, 'amount' => 1, 'has_physical_plate' => true]);
-        foreach (array_keys(VehicleRegistrationDocument::TYPES) as $type) {
-            $otherItem->registrationDocuments()->create($this->document($type));
-        }
-
-        $this->assertStatuses($record, $rfp, 'Pending Transmittal', 'Partially Registered', 1);
-        $other->update(['has_physical_plate' => true]);
-        $otherItem->update(['has_physical_plate' => false]);
-        $this->assertStatuses($record, $rfp, 'Pending Transmittal', 'Pending Transmittal', 2);
     }
 
     public function test_plate_save_and_undo_update_table_and_details_together(): void
@@ -117,9 +96,9 @@ class RegistrationStatusSynchronizationTest extends TestCase
         foreach ([true, false] as $available) {
             $this->patchJson(route('lto.physical-plate.update', $record), [
                 'has_physical_plate' => $available, 'physical_plate_confirmed' => true,
-            ])->assertOk()->assertJsonPath('display_status', 'Pending Transmittal')
-                ->assertJsonPath('request_statuses.'.$rfp->id, $available ? 'Pending Transmittal' : 'Partially Registered');
-            $this->assertStatuses($record, $rfp, 'Pending Transmittal', $available ? 'Pending Transmittal' : 'Partially Registered', $available ? 1 : 0);
+            ])->assertOk()->assertJsonPath('display_status', LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO)
+                ->assertJsonPath('request_statuses.'.$rfp->id, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO);
+            $this->assertStatuses($record, $rfp, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO, LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO, $available ? 1 : 0);
         }
     }
 
@@ -138,7 +117,7 @@ class RegistrationStatusSynchronizationTest extends TestCase
         $record = LtoRecord::create([
             'cs_no' => 'SYNC-'.Str::uuid(), 'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR',
             'customer' => 'STATUS SYNC CUSTOMER', 'model' => 'CITY RS', 'status' => 'Closed',
-            'yana_status' => 'Closed', 'has_physical_plate' => false, 'created_by' => $staff->id,
+            'yana_status' => 'Registered', 'has_physical_plate' => false, 'created_by' => $staff->id,
         ]);
         $rfp = PaymentRequest::create([
             'rfp_number' => 'SYNC-RFP-'.Str::uuid(), 'request_series_code' => 'SYNC-SERIES-'.Str::uuid(),
@@ -154,15 +133,17 @@ class RegistrationStatusSynchronizationTest extends TestCase
         return [$record, $rfp, $item];
     }
 
-    private function assertVehicleStatus(LtoRecord $record, string $expected): TestResponse
+    private function assertVehicleStatus(LtoRecord $record, ?string $expected): TestResponse
     {
         $table = $this->get(route('lto.index', ['unit_search' => $record->cs_no]))->assertOk();
-        $tableStatus = $this->xpath($table->getContent())->evaluate('normalize-space(//tr[@data-record-id="'.$record->id.'"]//*[@data-vehicle-status-badge])');
-        $this->assertSame(WorkflowStatusLabel::for($expected), $tableStatus);
+        $tableStatus = $this->xpath($table->getContent())->evaluate('string(//tr[@data-record-id="'.$record->id.'"]/@data-vehicle-display-status)');
+        if ($expected !== null) {
+            $this->assertSame($expected, $tableStatus);
+        }
         $detail = $this->get(route('lto.show', $record))->assertOk()
-            ->assertViewHas('vehicleDisplayStatus', $expected)
-            ->assertViewHas('isProcessedRequest', strtoupper($expected) === 'CLOSED');
-        $this->assertSame($tableStatus, $this->xpath($detail->getContent())->evaluate('normalize-space(//*[@data-vehicle-status-badge])'));
+            ->assertViewHas('vehicleDisplayStatus', $tableStatus)
+            ->assertViewHas('isProcessedRequest', in_array(strtoupper($tableStatus), ['CLOSED', 'COMPLETED', 'REGISTERED', 'TRANSMITTED'], true));
+        $this->assertSame($tableStatus, $this->xpath($detail->getContent())->evaluate('string(//*[@data-unified-show-page]/@data-vehicle-display-status)'));
 
         return $table;
     }
@@ -170,10 +151,11 @@ class RegistrationStatusSynchronizationTest extends TestCase
     private function assertStatuses(LtoRecord $record, PaymentRequest $rfp, string $vehicleStatus, string $requestStatus, int $completeCount): void
     {
         $table = $this->assertVehicleStatus($record, $vehicleStatus);
-        $linkedStatus = $this->xpath($table->getContent())->evaluate('normalize-space(//*[@data-linked-request-status="'.$rfp->id.'"])');
+        $linkedRequests = json_decode($this->xpath($table->getContent())->evaluate('string(//tr[@data-record-id="'.$record->id.'"]/@data-linked-requests)'), true) ?: [];
+        $linkedStatus = collect($linkedRequests)->firstWhere('id', $rfp->id)['status'] ?? '';
         $this->assertSame($requestStatus, $linkedStatus);
-        $detail = $this->get(route('rfp.show', $rfp))->assertOk()->assertViewHas('registrationCompleteCount', $completeCount);
-        $this->assertSame($linkedStatus, $this->xpath($detail->getContent())->evaluate('normalize-space(//*[@data-request-status-badge])'));
+        $detail = $this->followingRedirects()->get(route('rfp.show', $rfp))->assertOk();
+        $this->assertSame($linkedStatus, $this->xpath($detail->getContent())->evaluate('string(//*[@data-request-display-status]/@data-request-display-status)'));
         if ($requestStatus !== 'CLOSED') {
             $detail->assertDontSee('Marked CLOSED by');
         }

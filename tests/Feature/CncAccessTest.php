@@ -76,7 +76,7 @@ class CncAccessTest extends TestCase
             $this->get(route('lto.show', $local))->assertOk()->assertSee($local->customer)
                 ->assertDontSee($foreign->customer)->assertDontSee($mixedRequest->rfp_number);
             $this->get(route('lto.show', $foreign))->assertNotFound();
-            $this->get(route('rfp.show', $localRequest))->assertOk()->assertSee($localRequest->rfp_number);
+            $this->followingRedirects()->get(route('rfp.show', $localRequest))->assertOk()->assertSee($local->customer);
             $this->get(route('rfp.show', $foreignRequest))->assertForbidden();
             $this->get(route('rfp.show', $mixedRequest))->assertForbidden();
             $this->getJson(route('rfp.activity', $foreignRequest))->assertForbidden();
@@ -127,7 +127,7 @@ class CncAccessTest extends TestCase
         ] as [$cnc, $local, $foreign, $localForm, $foreignForm]) {
             $this->actingAs($cnc)->get(route('customer-transmittals.index', ['view' => 'forms']))->assertOk()
                 ->assertSee($localForm->reference())->assertDontSee($foreignForm->reference());
-            $this->get(route('customer-transmittals.show', $localForm))->assertOk();
+            $this->followingRedirects()->get(route('customer-transmittals.show', $localForm))->assertOk();
             $this->get(route('customer-transmittals.show', $foreignForm))->assertNotFound();
             $this->get(route('customer-transmittals.preview', $localForm))->assertOk();
             $this->get(route('customer-transmittals.preview', $foreignForm))->assertNotFound();
@@ -227,7 +227,7 @@ class CncAccessTest extends TestCase
         return LtoRecord::create([
             'brand' => 'HONDA', 'model' => 'CITY', 'customer' => $csNo.' CUSTOMER', 'cs_no' => $csNo,
             'branch' => 'HONDA CARS '.$region, 'region' => $region,
-            'status' => 'For Request', 'yana_status' => 'For Request',
+            'status' => 'For Request', 'yana_status' => 'For Request', 'outstanding_balance' => 10000,
         ]);
     }
 

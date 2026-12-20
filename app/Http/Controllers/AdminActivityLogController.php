@@ -9,6 +9,7 @@ use App\Services\AdminActivityUndoService;
 use App\Services\AdminUndoPrerequisiteService;
 use App\Support\SchemaCache;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Gate;
 
 /** IT-Admin-only activity log viewer and universal action undo endpoint. */
@@ -100,7 +101,16 @@ class AdminActivityLogController extends Controller
         }
 
         $perPage = $request->boolean('modal') ? 50 : 25;
-        $logs = $query->paginate($perPage)->withQueryString();
+        $displayLogs = $this->collapseRequestLogs($query->get(), $prerequisites);
+        $currentPage = LengthAwarePaginator::resolveCurrentPage();
+        $logs = new LengthAwarePaginator(
+            $displayLogs->forPage($currentPage, $perPage)->values(),
+            $displayLogs->count(),
+            $perPage,
+            $currentPage,
+            ['path' => $request->url(), 'query' => $request->query()],
+        );
+        $logs->withQueryString();
         $logMeta = $prerequisites->annotateLogs($logs->getCollection(), $request->user());
 
         if ($request->boolean('modal') || $request->ajax()) {
@@ -160,6 +170,40 @@ class AdminActivityLogController extends Controller
             'dateFrom',
             'dateTo',
         ));
+    }
+
+    /**
+     * Keep the audit rows intact in storage, but show one request-level row in the
+     * Activity Logs screen. The representative is the latest active undoable action
+     * so an older action cannot be selected out of order.
+     */
+    private function collapseRequestLogs($logs, AdminUndoPrerequisiteService $prerequisites)
+    {
+        $rows = [];
+        $requestGroups = [];
+
+        foreach ($logs->sortByDesc('id') as $log) {
+            $groupKey = $prerequisites->groupKeyForLog($log);
+            if ($groupKey !== null && str_starts_with($groupKey, 'rfp:')) {
+                $requestGroups[$groupKey][] = $log;
+            } else {
+                $rows[] = $log;
+            }
+        }
+
+        foreach ($requestGroups as $entries) {
+            if (count($entries) === 1) {
+                $rows[] = $entries[0];
+
+                continue;
+            }
+
+            $representative = collect($entries)->first(fn (UserActivityLog $entry) => $entry->canBeUndone())
+                ?? $entries[0];
+            $rows[] = $representative;
+        }
+
+        return collect($rows)->sortByDesc('id')->values();
     }
 
     public function undo(Request $request, UserActivityLog $log, AdminActivityUndoService $undoService, AdminUndoPrerequisiteService $prerequisites)

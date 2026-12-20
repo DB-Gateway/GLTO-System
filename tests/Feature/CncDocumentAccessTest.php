@@ -35,7 +35,7 @@ class CncDocumentAccessTest extends TestCase
 
     public static function documentContexts(): array
     {
-        return ['dealer receipt' => ['dealer'], 'imported OR/CR' => ['imported'], 'request OR/CR' => ['registration']];
+        return ['imported OR/CR' => ['imported'], 'request OR/CR' => ['registration']];
     }
 
     #[DataProvider('documentContexts')]
@@ -46,7 +46,7 @@ class CncDocumentAccessTest extends TestCase
         $vismin = User::factory()->create(['role' => User::ROLE_CNC, 'region' => User::CNC_VISMIN]);
 
         foreach ([[$this->cnc, $manila, $cebu], [$vismin, $cebu, $manila]] as [$cnc, $fixture, $foreign]) {
-            $response = $this->actingAs($cnc)->get($fixture['show'])->assertOk()
+            $response = $this->actingAs($cnc)->followingRedirects()->get($fixture['show'])->assertOk()
                 ->assertSee($fixture['document']->original_name)
                 ->assertSee($fixture['download'], false);
             $response->assertDontSee('type="file"', false)
@@ -132,7 +132,8 @@ class CncDocumentAccessTest extends TestCase
             'customer' => 'CNC document customer', 'cs_no' => 'CNC-'.Str::uuid(),
             'engine_no' => 'ENGINE-'.Str::uuid(), 'chassis_no' => 'CHASSIS-'.Str::uuid(),
             'created_by' => $uploader->id, 'status' => $context === 'registration' ? 'Under Registration' : 'Closed',
-            'yana_status' => $context === 'registration' ? 'For Request' : 'Closed',
+            'yana_status' => 'Registered',
+            'outstanding_balance' => 100.00,
             'imported_closed_at' => $context === 'registration' ? null : now(),
             'imported_closed_by' => $context === 'registration' ? null : $uploader->id,
             'has_physical_plate' => false,

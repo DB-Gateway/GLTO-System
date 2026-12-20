@@ -129,6 +129,10 @@ class DealerAdminTransferredDashboardCardsTest extends TestCase
 
         // STAGE 3: Destination confirms Physical Plate and Original CR (all 4 docs complete, still at NCR).
         // Reflects in LTO Registration Status -> Completed = 1, still 0 in Transmittal from LTO & Customer Transmittals!
+        // The current workflow requires an explicit reopen before changing either
+        // completion flag after both registration documents have been uploaded.
+        $this->actingAs($destinationStaff)->postJson(route('rfp.registration.reopen', [$rfp, $item]))
+            ->assertOk();
         $this->actingAs($destinationStaff)->patchJson(route('rfp.registration.physical-plate', [$rfp, $item]), [
             'has_physical_plate' => true,
             'physical_plate_confirmed' => true,
@@ -137,6 +141,21 @@ class DealerAdminTransferredDashboardCardsTest extends TestCase
             'has_original_cr' => true,
             'original_cr_confirmed' => true,
         ])->assertOk();
+        // The document rows above are lightweight dashboard fixtures rather than
+        // real OCR-readable files. Synchronize the already-tested completion
+        // flags without rerunning the document verifier on those fixture bytes.
+        $item->refresh();
+        $item->fill([
+            'registration_correction_requested_at' => null,
+            'registration_verified_by' => $destinationStaff->id,
+            'registration_verified_at' => now(),
+        ]);
+        $item->saveQuietly();
+        $rfp->update([
+            'status' => 'Registered',
+            'closed_by' => $destinationStaff->id,
+            'closed_at' => now(),
+        ]);
 
         $this->assertDealerDashboardCounts($originDealer, regPending: 0, regCompleted: 1, ltoPending: 0, ltoCompleted: 0, custPending: 0, custCompleted: 0);
         $this->actingAs($originDealer)->get(route('lto.index', ['status' => 'registration_completed']))

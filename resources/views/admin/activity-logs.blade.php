@@ -152,7 +152,9 @@
         try { data = JSON.parse(trigger.getAttribute('data-activity-detail') || 'null'); } catch { return; }
         if (!data) return;
 
-        titleEl.textContent = `Log #${data.id}${data.step_label ? ` (Step ${data.step_label})` : ''} · ${data.module} · ${data.action}`;
+        titleEl.textContent = data.grouped
+            ? `Request action group (${data.group_count} actions) · ${data.module}`
+            : `Log #${data.id}${data.step_label ? ` (Step ${data.step_label})` : ''} · ${data.module} · ${data.action}`;
         subtitleEl.textContent = `${data.timestamp} · ${data.user} · IP: ${data.ip}`;
 
         const nodes = [];
@@ -178,6 +180,10 @@
         };
 
         addCard('Summary', `${data.description} (Subject: ${data.subject}, Route: ${data.method} ${data.route})`);
+        if (data.grouped && Array.isArray(data.group_entries)) {
+            const history = data.group_entries.map(entry => `${entry.step_label} · ${entry.description}${entry.undone ? ' (undone)' : ''}`).join('\n');
+            addCard(`All actions in this request (${data.group_count})`, history || 'No request actions found.');
+        }
         if (data.blocker) {
             addCard('Undo Prerequisite', data.blocker);
         }

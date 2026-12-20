@@ -15,6 +15,7 @@ class EnsureGmUser extends Command
     {
         $this->call(BranchGmAccountsSeeder::class);
         $this->info('Branch GM accounts are synchronized with the dealership roster. Existing credentials were preserved.');
+        $this->info('Existing branch GM credentials were preserved; newly provisioned accounts require a password change.');
 
         return self::SUCCESS;
     }

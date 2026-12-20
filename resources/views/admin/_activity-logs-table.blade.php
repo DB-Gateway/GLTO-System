@@ -5,7 +5,7 @@
                 <th style="width:155px;">Date &amp; Time (PHT)</th>
                 <th style="width:160px;">User</th>
                 <th style="width:105px;">Module</th>
-                <th style="width:82px;text-align:center;">Step</th>
+                <th style="width:110px;text-align:center;">Request group</th>
                 <th>Action &amp; Description</th>
                 <th style="width:135px;">Subject</th>
                 <th style="width:120px;">Status</th>
@@ -25,9 +25,15 @@
                     ];
                     $stepLabel = $meta['step_label'] ?? null;
                     $firstBlocker = $meta['blockers'][0] ?? null;
+                    $isGrouped = (bool) ($meta['grouped'] ?? false);
+                    $groupCount = (int) ($meta['group_count'] ?? 0);
+                    $groupEntries = $meta['group_entries'] ?? [];
                     $detailPayload = [
                         'id' => $log->id,
                         'step_label' => $stepLabel,
+                        'grouped' => $isGrouped,
+                        'group_count' => $groupCount,
+                        'group_entries' => $groupEntries,
                         'timestamp' => $timestamp.' PHT',
                         'user' => $log->user_name.($log->user_role ? ' ('.$log->user_role.')' : ''),
                         'module' => $log->module,
@@ -55,7 +61,12 @@
                     </td>
                     <td><span class="activity-log-badge activity-log-badge--module">{{ $log->module }}</span></td>
                     <td style="text-align:center;white-space:nowrap;">
-                        @if($stepLabel)
+                        @if($isGrouped)
+                            <span class="activity-log-badge activity-log-badge--step"
+                                title="{{ $groupCount }} actions are represented by one request log. The next eligible action is checked against its prerequisites.">
+                                {{ $groupCount }} actions
+                            </span>
+                        @elseif($stepLabel)
                             <span class="activity-log-badge {{ $meta['status'] === 'undone' ? 'activity-log-badge--step-undone' : 'activity-log-badge--step' }}"
                                 title="Action {{ $meta['step'] }} of {{ $meta['total'] }} done on {{ $log->subject_label ?: 'this record' }}">
                                 {{ $stepLabel }}
@@ -67,7 +78,14 @@
                         @endif
                     </td>
                     <td>
-                        <div style="font-weight:600;font-size:12.5px;color:#0f172a;">{{ $log->description }}</div>
+                        <div style="font-weight:600;font-size:12.5px;color:#0f172a;">
+                            @if($isGrouped)
+                                Request action group ({{ $groupCount }} actions)
+                                <div style="font-size:11.5px;font-weight:500;color:#475569;margin-top:2px;">Next: {{ $log->description }}</div>
+                            @else
+                                {{ $log->description }}
+                            @endif
+                        </div>
                         <div style="font-size:11px;color:#64748b;font-family:monospace;">{{ $log->action }}@if($log->ip_address) · {{ $log->ip_address }}@endif</div>
                         @if($meta['status'] === 'blocked' && $firstBlocker)
                             <div class="activity-log-prereq">
@@ -80,7 +98,7 @@
                     </td>
                     <td style="font-family:monospace;font-size:12px;">
                         @if($log->payment_request_id)
-                            <a href="{{ route('admin.activity-logs.index', ['request_id' => $log->payment_request_id]) }}" title="Filter all steps for this request" style="color:#1d4ed8;text-decoration:underline;">{{ $log->subject_label ?: ('RFP #'.$log->payment_request_id) }}</a>
+                            <a href="{{ route('admin.activity-logs.index', ['request_id' => $log->payment_request_id]) }}" title="Filter all actions for this request" style="color:#1d4ed8;text-decoration:underline;">{{ $log->subject_label ?: ('RFP #'.$log->payment_request_id) }}</a>
                         @else
                             {{ $log->subject_label ?: '—' }}
                         @endif
@@ -104,10 +122,10 @@
                                 data-activity-detail="{{ json_encode($detailPayload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) }}">
                                 Details
                             </button>
-                            @if(in_array($meta['status'], ['ready', 'blocked'], true))
+                            @if($meta['status'] === 'ready')
                                 @php
-                                    $confirmPrereqNote = $meta['status'] === 'blocked' && !empty($meta['blocker_summary'])
-                                        ? ' Prerequisite(s) will be undone/cleared automatically first: '.$meta['blocker_summary']
+                                    $confirmPrereqNote = $isGrouped
+                                        ? " This request contains {$groupCount} logged actions; only the next eligible action will be undone."
                                         : '';
                                 @endphp
                                 <form method="POST" action="{{ route('admin.activity-logs.undo', $log) }}" style="margin:0;"
@@ -117,8 +135,10 @@
                                     data-confirm-accept="Confirm Undo"
                                     data-confirm-tone="danger">
                                     @csrf
-                                    <button type="submit" class="btn btn-secondary btn-sm" style="color:#dc2626;border-color:#fca5a5;" @if(!empty($meta['blocker_summary'])) title="Will auto-resolve prerequisite: {{ $meta['blocker_summary'] }}" @endif>Undo{{ $stepLabel ? ' ('.$stepLabel.')' : '' }}</button>
+                                    <button type="submit" class="btn btn-secondary btn-sm" style="color:#dc2626;border-color:#fca5a5;">Undo{{ $isGrouped ? ' next' : ($stepLabel ? ' ('.$stepLabel.')' : '') }}</button>
                                 </form>
+                            @elseif($meta['status'] === 'blocked' && $firstBlocker)
+                                <span class="activity-log-badge activity-log-badge--blocked" title="{{ $meta['blocker_summary'] }}">Undo blocked</span>
                             @endif
                         </div>
                     </td>

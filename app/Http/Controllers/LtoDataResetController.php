@@ -10,13 +10,16 @@ use App\Models\LtoRecord;
 use App\Models\ManualVehicleDocument;
 use App\Models\PaymentRequest;
 use App\Models\PaymentRequestItem;
+use App\Models\UserActivityLog;
 use App\Models\VehicleImportDraft;
 use App\Models\VehicleRegistrationDocument;
 use App\Services\ResetLtoData;
+use App\Services\UserActivityLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Throwable;
@@ -37,6 +40,7 @@ class LtoDataResetController extends Controller
                 'Timeline transfer history' => AreaTransferRequest::count(),
                 'LTO notifications' => LtoNotification::count(),
                 'RFP number sequences' => DB::table('payment_request_sequences')->count(),
+                'Activity logs' => Schema::hasTable('user_activity_logs') ? UserActivityLog::count() : 0,
             ],
         ]);
     }
@@ -58,6 +62,10 @@ class LtoDataResetController extends Controller
         ], [
             'confirmation.in' => 'Type RESET LTO DATA exactly to confirm the reset.',
         ]);
+
+        // The reset request itself must not recreate an activity log after the
+        // selected logs have just been deleted by the reset service.
+        UserActivityLogger::skipRequest($request);
 
         try {
             $counts = $reset->reset($validated['reset_targets']);
@@ -94,7 +102,7 @@ class LtoDataResetController extends Controller
         }
 
         return redirect()->route('admin.lto-data-reset.index')->with('success', sprintf(
-            'LTO reset removed %d records, %d saved import drafts, %d payment requests, %d payment items, %d registration documents, %d timeline transfers, %d notifications, and %d saved RFP sequences. Uploaded OR/CR files and staged import files were also removed. Request numbers, series, and operational database IDs restart at 1.',
+            'LTO reset removed %d records, %d saved import drafts, %d payment requests, %d payment items, %d registration documents, %d timeline transfers, %d notifications, %d activity logs, and %d saved RFP sequences. Uploaded OR/CR files and staged import files were also removed. Request numbers, series, and operational database IDs restart at 1.',
             $counts['lto_records'],
             $counts['vehicle_import_drafts'],
             $counts['payment_requests'],
@@ -102,6 +110,7 @@ class LtoDataResetController extends Controller
             $counts['vehicle_registration_documents'] + $counts['imported_registration_documents'] + $counts['dealer_receipt_documents'] + $counts['manual_vehicle_documents'],
             $counts['area_transfer_requests'],
             $counts['lto_notifications'],
+            $counts['user_activity_logs'],
             $counts['payment_request_sequences'],
         ));
     }

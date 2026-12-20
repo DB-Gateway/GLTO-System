@@ -107,7 +107,7 @@ class AreaTransferController extends Controller
             'transferRequests.respondedBy',
         ];
 
-        $outgoingQuery = $this->workflow->visibleTransfers($user, 'all');
+        $outgoingQuery = $this->latestVisibleTransfers($user, 'all');
 
         $this->applyTransferFilters(
             $outgoingQuery,
@@ -147,9 +147,8 @@ class AreaTransferController extends Controller
             && $legacyFromArea === ''
             && $legacyToArea === '';
 
-        $availableVehiclesQuery = $this->workflow->visibleRecords($user)
-            ->unprocessedForTransfer()
-            ->withoutPendingTransfer();
+        $availableVehiclesQuery = $this->workflow->visibleRecordsForTransferRetry($user)
+            ->unprocessedForTransfer(allowRejected: true);
 
         if (! $isGlobalUser) {
             if ($accessibleAreas === []) {
@@ -355,10 +354,9 @@ class AreaTransferController extends Controller
         $transferableVehicleIds = [];
         $autoFilterTransferVehicleIds = [];
         if ($user->can('request-area-transfers') && $pageRecordIds !== []) {
-            $pageTransferableQuery = $this->workflow->visibleRecords($user)
+            $pageTransferableQuery = $this->workflow->visibleRecordsForTransferRetry($user)
                 ->whereKey($pageRecordIds)
-                ->unprocessedForTransfer()
-                ->withoutPendingTransfer();
+                ->unprocessedForTransfer(allowRejected: true);
             if (! $isGlobalUser) {
                 if ($accessibleAreas === []) {
                     $pageTransferableQuery->whereRaw('1 = 0');
@@ -428,6 +426,30 @@ class AreaTransferController extends Controller
             'hasAnyIncomingBatchTransfers',
             'regions', 'assignees', 'transferType', 'transferArea', 'activeStatusFilter', 'autoFilterTransferVehicleIds'
         ));
+    }
+
+    private function latestVisibleTransfers(User $user, string $tab = 'all'): Builder
+    {
+        $base = $this->workflow->visibleTransfers($user, $tab);
+
+        return (clone $base)->where(function (Builder $latest) use ($base) {
+            $latest->whereIn(
+                'area_transfer_requests.id',
+                (clone $base)
+                    ->whereNotNull('area_transfer_requests.lto_record_id')
+                    ->selectRaw('MAX(area_transfer_requests.id)')
+                    ->groupBy('area_transfer_requests.lto_record_id')
+            )->orWhereIn(
+                'area_transfer_requests.id',
+                (clone $base)
+                    ->whereNull('area_transfer_requests.lto_record_id')
+                    ->whereNotNull('area_transfer_requests.payment_request_id')
+                    ->selectRaw('MAX(area_transfer_requests.id)')
+                    ->groupBy('area_transfer_requests.payment_request_id')
+            )->orWhere(fn (Builder $orphan) => $orphan
+                ->whereNull('area_transfer_requests.lto_record_id')
+                ->whereNull('area_transfer_requests.payment_request_id'));
+        });
     }
 
     private function applyTransferFilters(
@@ -773,7 +795,7 @@ class AreaTransferController extends Controller
                 return back()->with('error', 'Select at least one vehicle to transfer.');
             }
 
-            $vehicleQuery = $this->workflow->visibleRecords($user);
+            $vehicleQuery = $this->workflow->visibleRecordsForTransferRetry($user);
             $records = $vehicleQuery->whereIn('id', $targetIds)->get();
             if ($records->isEmpty() || $records->count() !== count($targetIds)) {
                 abort(404);
@@ -788,18 +810,17 @@ class AreaTransferController extends Controller
                 if ($fromArea === $destArea) {
                     return back()->with('error', "Destination area must be different from current area ({$fromArea}).");
                 }
-                if ($record->isAwaitingTransfer()) {
+                $latestTransfer = $record->latestTransferRequest;
+                $canStartNewTransferAfterRejection = $latestTransfer?->canRequestAnotherTransferBy($user) ?? false;
+                if ($record->isAwaitingTransfer() && ! $canStartNewTransferAfterRejection) {
                     $ongoing = $record->unresolvedTransferRequest();
                     $redirect = $ongoing
                         ? redirect(UnifiedShowUrl::forTransfer($ongoing, $record, $user, ['from' => NavigationContext::TRANSFERS], $ongoing->isRejected() ? '#transfer-reason' : '#section-transfer'))
                         : back();
-                    return $redirect->with('error', "Vehicle {$record->cs_no} has an ongoing transfer. Resolve the rejected transfer or cancel it from its transfer details before starting another request.");
+                    return $redirect->with('error', "Vehicle {$record->cs_no} has a transfer that is still awaiting resolution. Refresh the transfer list before starting another request.");
                 }
-                if (in_array($record->transfer_status, ['Transferred', 'Returned'], true)
-                    || $record->transferRequests()->where('status', AreaTransferRequest::STATUS_ACCEPTED)->exists()) {
-                    return back()->with('error', "Vehicle {$record->cs_no} has already been transferred and cannot be transferred to another area.");
-                }
-                if (! $record->isUnprocessedForTransfer() || strtoupper(trim((string) $this->workflow->vehicleDisplayStatus($record, $user))) !== 'FOR REQUEST') {
+                if (! $record->isUnprocessedForTransfer($canStartNewTransferAfterRejection)
+                    || (! $canStartNewTransferAfterRejection && strtoupper(trim((string) $this->workflow->vehicleDisplayStatus($record, $user))) !== 'FOR REQUEST')) {
                     return back()->with('error', "Vehicle {$record->cs_no} cannot be transferred. Only unprocessed vehicles can be transferred.");
                 }
             }
@@ -813,9 +834,27 @@ class AreaTransferController extends Controller
             $createdTransferIds = [];
             $beforeVehicles = [];
 
-            DB::transaction(function () use ($records, $firstRecord, $brand, $destArea, $requestedSeriesCode, $request, $user, $validated, $files, &$duplicateError, &$seriesCode, &$createdTransferIds, &$beforeVehicles) {
+            DB::transaction(function () use ($records, $targetIds, $firstRecord, $brand, $destArea, $requestedSeriesCode, $request, $user, $validated, $files, &$duplicateError, &$seriesCode, &$createdTransferIds, &$beforeVehicles) {
                 RfpSeries::lockScope($brand, $destArea);
-                LtoRecord::query()->whereKey($records->modelKeys())->orderBy('id')->lockForUpdate()->get();
+                $records = LtoRecord::query()->whereKey($records->modelKeys())
+                    ->with(['activeTransferRequest', 'latestTransferRequest'])
+                    ->orderBy('id')->lockForUpdate()->get();
+                if ($records->count() !== count($targetIds)) {
+                    throw ValidationException::withMessages(['record_ids' => 'One or more vehicles are no longer available for transfer. Refresh the vehicle list.']);
+                }
+                foreach ($records as $record) {
+                    $latestTransfer = $record->latestTransferRequest;
+                    $canStartNewTransferAfterRejection = $latestTransfer?->canRequestAnotherTransferBy($user) ?? false;
+                    $fromArea = RfpRates::canonicalArea((string) $record->region);
+                    if ($fromArea === $destArea
+                        || ($record->isAwaitingTransfer() && ! $canStartNewTransferAfterRejection)
+                        || ! $record->isUnprocessedForTransfer($canStartNewTransferAfterRejection)
+                        || (! $canStartNewTransferAfterRejection && strtoupper(trim((string) $this->workflow->vehicleDisplayStatus($record, $user))) !== 'FOR REQUEST')) {
+                        throw ValidationException::withMessages(['record_ids' => "Vehicle {$record->cs_no} is no longer available for this transfer. Refresh the vehicle list."]);
+                    }
+                }
+                $firstRecord = $records->first();
+                $brand = $firstRecord->brand ?: 'HONDA';
 
                 $seriesCode = $requestedSeriesCode;
                 if ($seriesCode === '') {
@@ -1367,7 +1406,7 @@ class AreaTransferController extends Controller
                 $preservedSeries = trim((string) ($vehicle->request_series_code ?: $transfer->request_series_code));
 
                 $beforeTransfer = $transfer->only(['return_transmittal_id', 'return_accepted_at', 'return_accepted_by', 'return_accepted_destination']);
-                $beforeVehicle = $vehicle->only(['region', 'branch', 'request_series_code', 'transfer_status', 'transferred_transmittal_id', 'customer_transmittal_id']);
+                $beforeVehicle = $vehicle->only(['region', 'branch', 'status', 'request_series_code', 'transfer_status', 'transferred_transmittal_id', 'customer_transmittal_id']);
 
                 $transfer->update([
                     'return_transmittal_id' => $returnForm?->id ?? $transfer->return_transmittal_id,
@@ -1382,6 +1421,12 @@ class AreaTransferController extends Controller
                     'transfer_status' => 'Returned',
                     'updated_by' => $user->id,
                 ];
+                if (in_array(strtoupper(trim((string) $vehicle->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)
+                    && ! $vehicle->hasBlockingShortPayment()) {
+                    $vehicleUpdates['status'] = $vehicle->registrationRequirementsComplete()
+                        ? 'Registered'
+                        : 'Under Registration';
+                }
                 if ($preservedSeries !== '') {
                     $vehicleUpdates['request_series_code'] = $preservedSeries;
                 }
@@ -1570,12 +1615,14 @@ class AreaTransferController extends Controller
     {
         $user = $request->user();
         abort_unless(strtolower(trim((string) $user->status)) === 'active', 403);
-        abort_unless($transfer->canBeCancelledBy($user), 403, 'You are not authorized to cancel this transfer request.');
 
         $validated = $request->validate([
             'response_notes' => 'nullable|string|max:1000',
             'return_to' => ['nullable', Rule::in(['transfer'])],
         ]);
+
+        abort_unless(! $transfer->isRejected() && $transfer->canBeCancelledBy($user), 403,
+            'You are not authorized to cancel this transfer request.');
 
         $cancelNotes = trim((string) ($validated['response_notes'] ?? '')) ?: 'Cancelled by requester';
         $wasAccepted = false;
@@ -1587,7 +1634,8 @@ class AreaTransferController extends Controller
                 PaymentRequest::whereKey($transfer->payment_request_id)->lockForUpdate()->firstOrFail();
             }
             $transfer = AreaTransferRequest::whereKey($transfer->id)->lockForUpdate()->firstOrFail();
-            abort_unless($transfer->canBeCancelledBy($user), 403, 'This transfer has changed. Refresh its details before cancelling it.');
+            abort_unless(! $transfer->isRejected() && $transfer->canBeCancelledBy($user), 403,
+                'This transfer has changed. Refresh its details before cancelling it.');
             $beforeCancelTransfer = $transfer->getAttributes();
             $beforeCancelRecord = $transfer->vehicle?->getAttributes();
             $beforeCancelRfp = $transfer->paymentRequest ? [$transfer->paymentRequest->id => $transfer->paymentRequest->only(['transfer_status', 'transfer_from_area', 'transfer_to_area'])] : [];
@@ -1653,17 +1701,7 @@ class AreaTransferController extends Controller
                 return;
             }
 
-            if ($transfer->isRejected()) {
-                $history = $transfer->undo_history ?? [];
-                $history[] = [
-                    'action' => 'cancel_rejected', 'cancelled_at' => now()->toIso8601String(),
-                    'cancelled_by' => $user->id, 'cancelled_by_name' => $user->name,
-                    'reason' => $cancelNotes, 'previous_status' => AreaTransferRequest::STATUS_REJECTED,
-                ];
-                $changes['undo_history'] = $history;
-            } else {
-                $changes += ['responded_by' => $user->id, 'responded_at' => now(), 'response_notes' => $cancelNotes];
-            }
+            $changes += ['responded_by' => $user->id, 'responded_at' => now(), 'response_notes' => $cancelNotes];
             $transfer->update($changes);
 
             if ($transfer->vehicle) {

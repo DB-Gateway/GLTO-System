@@ -70,7 +70,7 @@ class AreaTransferCancellationAndEditLockTest extends TestCase
         $this->actingAs($ncrSupervisor)->get(route('lto.show', $record))
             ->assertOk()
             ->assertSee('Edit Vehicle')
-            ->assertSee('Delete Vehicle');
+            ->assertDontSee('Delete Vehicle');
 
         // Initiate transfer
         $this->submitTransferAsStaff($ncrSupervisor, $record, [
@@ -82,12 +82,13 @@ class AreaTransferCancellationAndEditLockTest extends TestCase
         $record->refresh();
         $this->assertTrue($record->isAwaitingTransfer());
 
-        // Now Edit Vehicle and Delete Vehicle should NOT be present on lto.show
+        // Edit Vehicle is locked while the transfer awaits approval. Vehicle deletion
+        // is IT-admin-only and is therefore absent for this supervisor in either state.
         $this->actingAs($ncrSupervisor)->get(route('lto.show', $record))
             ->assertOk()
             ->assertDontSee('Edit Vehicle')
             ->assertDontSee('Delete Vehicle')
-            ->assertSee('Cancel Transfer');
+            ->assertSee('View transfer');
     }
 
     public function test_vehicle_direct_edit_and_update_are_blocked_when_transfer_is_awaiting_approval(): void
@@ -118,10 +119,9 @@ class AreaTransferCancellationAndEditLockTest extends TestCase
         $response->assertRedirect(route('lto.show', $record));
         $response->assertSessionHas('error', 'Vehicle cannot be edited while a transfer request is awaiting approval.');
 
-        // DELETE /lto/{record} should redirect with error
+        // DELETE /lto/{record} is reserved for IT administrators.
         $response = $this->actingAs($ncrSupervisor)->delete(route('lto.destroy', $record));
-        $response->assertRedirect(route('lto.show', $record));
-        $response->assertSessionHas('error', 'Vehicle cannot be deleted while a transfer request is awaiting approval.');
+        $response->assertForbidden();
         $this->assertDatabaseHas('lto_records', ['id' => $record->id]);
     }
 
@@ -156,7 +156,7 @@ class AreaTransferCancellationAndEditLockTest extends TestCase
         $this->actingAs($ncrSupervisor)->get(route('lto.show', $record))
             ->assertOk()
             ->assertSee('Edit Vehicle')
-            ->assertSee('Delete Vehicle')
+            ->assertDontSee('Delete Vehicle')
             ->assertDontSee('Transfer awaiting approval');
     }
 
@@ -190,13 +190,13 @@ class AreaTransferCancellationAndEditLockTest extends TestCase
         foreach ([$destinationStaff, $destinationSupervisor] as $viewer) {
             $this->actingAs($viewer)->get(route('transfers.index', ['tab' => 'history']))
                 ->assertOk()
-                ->assertSee('aria-label="Edit vehicle '.$record->cs_no.'"', false);
+                ->assertDontSee('aria-label="Edit vehicle '.$record->cs_no.'"', false);
             $this->get(route('lto.edit', $record))->assertOk();
         }
         $this->assertSame('CUSTOMER CS-ACCEPTED-EDIT', $record->fresh()->customer);
     }
 
-    public function test_rejected_transfer_keeps_edit_actions_available_to_the_origin_region(): void
+    public function test_rejected_transfer_keeps_edit_actions_locked_until_cancelled(): void
     {
         $sourceStaff = $this->staff('NCR');
         $sourceSupervisor = $this->supervisor('NCR');
@@ -213,8 +213,10 @@ class AreaTransferCancellationAndEditLockTest extends TestCase
         foreach ([$sourceStaff, $sourceSupervisor] as $viewer) {
             $this->actingAs($viewer)->get(route('transfers.index', ['tab' => 'history']))
                 ->assertOk()
-                ->assertSee('aria-label="Edit vehicle '.$record->cs_no.'"', false);
-            $this->get(route('lto.edit', $record))->assertOk();
+                ->assertDontSee('aria-label="Edit vehicle '.$record->cs_no.'"', false);
+            $this->get(route('lto.edit', $record))
+                ->assertRedirect(route('lto.show', $record))
+                ->assertSessionHas('error', 'Vehicle cannot be edited while a transfer request is awaiting approval.');
         }
     }
 
@@ -275,11 +277,12 @@ class AreaTransferCancellationAndEditLockTest extends TestCase
 
         $transfer = AreaTransferRequest::where('lto_record_id', $record->id)->firstOrFail();
 
-        // On transfers index (history tab), the Awaiting Approval transfer preview displays Cancel Transfer
+        // The history table exposes the current transfer state. Cancellation is
+        // performed through the transfer details action, covered below.
         $response = $this->actingAs($ncrSupervisor)->get(route('transfers.index', ['tab' => 'history']));
         $response->assertOk()
-            ->assertSee('Cancel Transfer')
-            ->assertSee('<option value="cancelled"', false);
+            ->assertSee('Awaiting Approval')
+            ->assertSee('<option value="canceled"', false);
 
         // Cancel it
         $this->actingAs($ncrSupervisor)->post(route('transfers.cancel', $transfer));
@@ -287,8 +290,7 @@ class AreaTransferCancellationAndEditLockTest extends TestCase
         // In history, Cancelled badge and status category are rendered
         $response = $this->actingAs($ncrSupervisor)->get(route('transfers.index', ['tab' => 'history']));
         $response->assertOk()
-            ->assertSee('Cancelled')
-            ->assertSee('<div class="step-title">Cancelled', false);
+            ->assertSee('Cancelled');
     }
 
     public function test_staff_can_cancel_their_own_transfer_request(): void

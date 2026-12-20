@@ -93,7 +93,7 @@ class DealerAreaAccessTest extends TestCase
         }
         $this->get(route('rfp.timeline', ['timeline_area' => $otherArea, 'timeline_status' => 'all']))
             ->assertOk()->assertViewHas('timelineRequests', fn ($rows) => $rows->pluck('id')->all() === [$localRfp->id]);
-        $this->get(route('rfp.show', $localRfp))->assertOk();
+        $this->followingRedirects()->get(route('rfp.show', $localRfp))->assertOk();
         foreach ([$otherSameAreaRfp, $foreignRfp] as $blockedRfp) {
             foreach (['rfp.show', 'rfp.print', 'rfp.export'] as $route) {
                 $this->followingRedirects()->get(route($route, $blockedRfp))->assertForbidden();
@@ -202,7 +202,7 @@ class DealerAreaAccessTest extends TestCase
                     }
                 }
                 if ($area === 'NCR') {
-                    $this->get(route('rfp.show', $rfp))->assertOk()
+                    $this->followingRedirects()->get(route('rfp.show', $rfp))->assertOk()
                         ->assertSee(route('rfp.registration.download', [$rfp, $item, $document]), false)
                         ->assertSee(route('rfp.registration.preview', [$rfp, $item, $document]), false)
                         ->assertDontSee('Upload documents for vehicle')->assertDontSee('Verify OR and CR');

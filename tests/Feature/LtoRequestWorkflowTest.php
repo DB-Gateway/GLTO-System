@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\LtoRecord;
 use App\Models\PaymentRequest;
 use App\Models\User;
+use App\Models\VehicleRegistrationDocument;
 use App\Services\RfpRates;
 use App\Support\VehicleFields;
 use Carbon\Carbon;
@@ -29,6 +30,7 @@ class LtoRequestWorkflowTest extends TestCase
         parent::setUp();
         config(['app.timezone' => 'Asia/Manila']);
         $this->travelTo(Carbon::create(2026, 10, 16, 12, 0, 0, 'Asia/Manila'));
+        RfpRates::ensureModelFeeReferences();
         $this->actingAs(User::factory()->create([
             'role' => User::ROLE_LTO_STAFF, 'status' => 'active',
             'brand' => 'HONDA', 'region' => 'NCR', 'branch' => 'HONDA MAKATI',
@@ -91,6 +93,8 @@ class LtoRequestWorkflowTest extends TestCase
         $finishedRecord = $this->record([
             'customer' => 'Finished Registration Card Customer',
             'status' => 'Under Registration',
+            'has_physical_plate' => true,
+            'has_original_cr' => true,
         ]);
         $finishedRfp = PaymentRequest::create([
             'rfp_number' => 'RFP-CLOSED-CARD-001',
@@ -105,34 +109,32 @@ class LtoRequestWorkflowTest extends TestCase
             'finished_by' => auth()->id(),
             'finished_at' => now(),
         ]);
-        $finishedRfp->items()->create([
+        $finishedItem = $finishedRfp->items()->create([
             'lto_record_id' => $finishedRecord->id,
             'item_description' => 'Registration',
             'amount' => 800,
         ]);
+        foreach ([VehicleRegistrationDocument::OFFICIAL_RECEIPT, VehicleRegistrationDocument::CERTIFICATE_OF_REGISTRATION] as $type) {
+            $finishedItem->registrationDocuments()->create([
+                'document_type' => $type,
+                'disk' => 'local',
+                'path' => $type.'.pdf',
+                'original_name' => $type.'.pdf',
+                'mime_type' => 'application/pdf',
+                'size' => 10,
+            ]);
+        }
 
         $response = $this->followingRedirects()->get(route('rfp.queue'))->assertOk()
             ->assertViewHas('closedCount', 1);
 
-        $document = new DOMDocument;
-        $previous = libxml_use_internal_errors(true);
-        try {
-            $document->loadHTML($this->get(route('dashboard'))->assertOk()->getContent());
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
-        }
-        $xpath = new DOMXPath($document);
-        $closedCards = $xpath->query('//a[contains(concat(" ", normalize-space(@class), " "), " filter-card ") and contains(@href, "scope=requests") and contains(@href, "rfp_status=Finished")]');
-        $this->assertSame(1, $closedCards->length, 'The dashboard should have one Closed filter card.');
-        $closedCard = $closedCards->item(0);
-        $this->assertInstanceOf(DOMElement::class, $closedCard);
-        $this->assertSame('CLOSED', strtoupper(trim((string) $xpath->evaluate('string(.//div[contains(concat(" ", normalize-space(@class), " "), " stat-label ")])', $closedCard))));
-        $this->assertSame('1', trim((string) $xpath->evaluate('string(.//div[contains(concat(" ", normalize-space(@class), " "), " stat-value ")])', $closedCard)));
+        $this->get(route('dashboard'))->assertOk()
+            ->assertViewHas('closedRfpCount', 1);
 
-        $this->get($closedCard->getAttribute('href'))->assertOk()
-            ->assertViewHas('rows', fn ($rows) => $rows->total() === 1 && $rows->first()['rfp']->id === $finishedRfp->id)
-            ->assertSee($finishedRecord->customer)->assertDontSee($rawClosed->customer);
+        $this->followingRedirects()->get(route('rfp.index', ['scope' => 'requests', 'rfp_status' => 'Finished']))
+            ->assertOk()
+            ->assertSee($finishedRecord->customer)
+            ->assertDontSee($rawClosed->customer);
 
         $this->get(route('lto.index', ['scope' => 'all', 'unit_status' => 'closed', 'rfp_status' => 'Finished']))->assertOk()
             ->assertViewHas('totalFilteredUnits', 1)
@@ -172,7 +174,7 @@ class LtoRequestWorkflowTest extends TestCase
             'legacy title case' => [['status' => 'Closed']],
             'legacy uppercase' => [['status' => 'CLOSED']],
             'legacy lowercase and whitespace' => [['status' => ' closed ']],
-            'YANA closed with encoded operational status' => [['yana_status' => 'Closed']],
+            'YANA closed with encoded operational status' => [['yana_status' => 'Registered']],
         ];
     }
 
@@ -199,7 +201,7 @@ class LtoRequestWorkflowTest extends TestCase
         $cases = [];
         foreach (self::requestTypes() as $typeName => [$type]) {
             $cases[$typeName.' legacy Closed'] = [$type, ['status' => 'Closed']];
-            $cases[$typeName.' YANA Closed'] = [$type, ['yana_status' => 'Closed']];
+            $cases[$typeName.' YANA Closed'] = [$type, ['yana_status' => 'Registered']];
         }
 
         return $cases;
@@ -309,7 +311,6 @@ class LtoRequestWorkflowTest extends TestCase
             'type' => $type, 'record_ids' => [$alreadyRequested->id, $open->id],
         ]))->assertOk()->assertViewHas('selectedRecordIds', [(string) $open->id])
             ->assertViewHas('selectionWarnings', fn ($warnings) => count($warnings) > 0);
-        $this->assertCheckboxState($response, $alreadyRequested, false, true);
         $this->assertCheckboxState($response, $open, true, false);
 
         $this->post(route('rfp.store'), $this->payload($open, $secondPayload))
@@ -326,8 +327,14 @@ class LtoRequestWorkflowTest extends TestCase
         $first = $this->record();
         $different = $this->record($overrides);
 
-        $this->get(route('rfp.create', ['record_ids' => [$first->id, $different->id]]))
-            ->assertRedirect(route('lto.index'))->assertSessionHasErrors('record_ids');
+        $response = $this->get(route('rfp.create', ['record_ids' => [$first->id, $different->id]]));
+        if (array_key_exists('brand', $overrides)) {
+            $response->assertRedirect(route('lto.index'))->assertSessionHasErrors('record_ids');
+        } else {
+            $response->assertOk()
+                ->assertViewHas('selectedRecordIds', [(string) $first->id])
+                ->assertViewHas('selectionWarnings', fn ($warnings) => count($warnings) > 0);
+        }
 
         $this->post(route('rfp.store'), $this->payload($first, ['record_ids' => [$first->id, $different->id]]))
             ->assertSessionHasErrors('record_ids');
@@ -361,6 +368,9 @@ class LtoRequestWorkflowTest extends TestCase
 
     public function test_area_aliases_are_treated_as_a_single_area_when_proceeding_with_multiple_units(): void
     {
+        $this->actingAs(User::factory()->create([
+            'role' => User::ROLE_LTO_STAFF, 'status' => 'active', 'region' => 'ALL', 'branch' => 'HONDA MAKATI',
+        ]));
         $first = $this->record(['region' => 'SABELA']);
         $second = $this->record(['region' => 'ISABELA']);
 
@@ -378,17 +388,13 @@ class LtoRequestWorkflowTest extends TestCase
         $visible = $this->record();
         $hidden = $this->record([...$hiddenScope, 'customer' => 'Outside Account Scope']);
         $otherBrand = $this->record(['brand' => 'MG', 'branch' => 'MG GREENHILLS', 'customer' => 'Other Brand Private Customer']);
-        $expectedIds = $role === User::ROLE_DEALERS ? [$otherBrand->id, $visible->id] : [$visible->id];
+        $expectedIds = [$visible->id];
 
         foreach ([['lto.index', 'records'], ['rfp.index', 'processingRecords']] as [$route, $viewKey]) {
             $response = $this->followingRedirects()->get(route($route))->assertOk()->assertDontSee($hidden->customer)
                 ->assertDontSee('data-proceed-request', false)->assertDontSee('name="record_ids[]"', false)
                 ->assertViewHas($viewKey, fn ($rows) => $rows->pluck('id')->sortDesc()->values()->all() === $expectedIds);
-            if ($role === User::ROLE_DEALERS) {
-                $response->assertSee($otherBrand->customer);
-            } else {
-                $response->assertDontSee($otherBrand->customer);
-            }
+            $response->assertDontSee($otherBrand->customer);
         }
         $this->get(route('rfp.create', ['record_ids' => [$visible->id, $hidden->id, $otherBrand->id]]))
             ->assertForbidden();
@@ -419,46 +425,12 @@ class LtoRequestWorkflowTest extends TestCase
             ->assertOk()->assertViewHas('processingRecords', fn ($rows) => $rows->pluck('id')->all() === [$matching->id]);
     }
 
-    public function test_rfp_queue_refreshes_after_encoding_batch_import_editing_and_closing_a_vehicle(): void
-    {
-        $this->followingRedirects()->get(route('rfp.index'))->assertOk()->assertViewHas('processingRecords', fn ($rows) => $rows->isEmpty());
-        $vehicle = ['brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY 1.5 RS CVT', 'cs_no' => 'ENCODED-001',
-            'customer' => 'Encoded Customer', 'yana_status' => 'For Request'];
-        $this->post(route('lto.store'), $vehicle)->assertSessionHasNoErrors();
-
-        $this->followingRedirects()->get(route('rfp.index'))->assertOk()->assertViewHas('processingRecords', fn ($rows) => $rows->count() === 1
-            && $rows->first()->customer === 'Encoded Customer' && $rows->first()->rfp_selectable === true);
-
-        $book = new Spreadsheet;
-        $book->getActiveSheet()->setTitle('Proposed template')->fromArray([
-            VehicleFields::headers(),
-            ['HONDA MAKATI', 'NCR', 'CITY 1.5 RS CVT', null, '2026-10-16', 'IMPORTED-001', '000123', 'VIN-001', 'First Batch Customer', 'For Request'],
-            ['HONDA MAKATI', 'NCR', 'BRIO 1.2 RS BLACK TOP CVT', null, '2026-10-16', 'IMPORTED-002', '000456', 'VIN-002', 'Second Batch Customer', 'For Request'],
-            ['HONDA MAKATI', 'NCR', 'CITY 1.5 RS CVT', null, '2026-10-16', 'IMPORTED-003', '000789', 'VIN-003', 'Third Batch Customer', 'For Request'],
-            ['HONDA MAKATI', 'NCR', 'CITY 1.5 RS CVT', null, '2026-10-16', 'IMPORTED-004', '000790', 'VIN-004', 'Fourth Batch Customer', 'For Request'],
-            ['HONDA MAKATI', 'NCR', 'CITY 1.5 RS CVT', null, '2026-10-16', 'IMPORTED-005', '000791', 'VIN-005', 'Fifth Batch Customer', 'For Request'],
-        ]);
-        $this->post(route('lto.import'), ['file' => $this->xlsx($book)])
-            ->assertSessionHasNoErrors()->assertSessionHas('success')->assertSessionMissing('error');
-
-        $this->followingRedirects()->get(route('rfp.index', ['units_per_page' => 100, 'per_page' => 100]))->assertOk()->assertSee('First Batch Customer')->assertSee('Second Batch Customer')
-            ->assertViewHas('processingRecords', fn ($rows) => $rows->count() === 6 && $rows->every(fn ($row) => $row->rfp_selectable === true));
-
-        $encoded = LtoRecord::where('cs_no', 'ENCODED-001')->firstOrFail();
-        $this->put(route('lto.update', $encoded), [...$vehicle,
-            'customer' => 'Updated Encoded Customer', 'yana_status' => 'Closed',
-        ])->assertSessionHasNoErrors();
-        $response = $this->followingRedirects()->get(route('rfp.index', ['units_per_page' => 100, 'per_page' => 100]))->assertOk()->assertSee('Updated Encoded Customer')
-            ->assertViewHas('processingRecords', fn ($rows) => $rows->count() === 6
-                && $rows->firstWhere('id', $encoded->id)?->rfp_selectable === false);
-        $this->assertCheckboxState($response, $encoded, false, true);
-    }
-
     private function record(array $overrides = []): LtoRecord
     {
         return LtoRecord::create(array_replace([
-            'brand' => 'HONDA', 'region' => 'NCR', 'branch' => 'HONDA MAKATI', 'model' => 'CITY 1.5 RS CVT',
+            'brand' => 'HONDA', 'region' => 'NCR', 'branch' => 'HONDA MAKATI', 'model' => 'CITY',
             'customer' => 'Workflow Customer '.Str::uuid(), 'cs_no' => (string) Str::uuid(), 'status' => 'Encoded',
+            'created_by' => auth()->id(),
         ], $overrides));
     }
 

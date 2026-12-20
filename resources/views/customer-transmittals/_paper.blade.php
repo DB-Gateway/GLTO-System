@@ -41,7 +41,25 @@
     $paperDate = $date ?? now('Asia/Manila')->format('M d, Y');
     $paperPreparedBy = $preparedBy ?? '';
     $paperReceivedBy = $receivedBy ?? '';
-    $paperColCount = 8;
+    $paperDocumentColumns = [
+        'or' => 'OR',
+        'cr_copy' => 'CR Copy',
+        'original_cr' => 'CR Original',
+        'physical_plate' => 'Physical Plate',
+    ];
+    $paperVisibleDocuments = match (true) {
+        $isPhysicalPlatePaper => ['physical_plate'],
+        $isFinancingPaper, $isOriginalCrPaper => ['original_cr'],
+        $isOrCrPaper => ['or', 'cr_copy'],
+        $isTransferReturnPaper => collect($paperVehicles)
+            ->flatMap(fn ($vehicle) => $vehicle['preview_documents'] ?? $vehicle['transmitted_documents'] ?? [])
+            ->unique()->values()->all(),
+        $isDocumentPaper => collect($paperVehicles)
+            ->flatMap(fn ($vehicle) => $vehicle['preview_documents'] ?? $vehicle['transmitted_documents'] ?? [])
+            ->unique()->values()->all(),
+        default => ['or', 'cr_copy', 'original_cr', 'physical_plate'],
+    };
+    $paperDocumentColumnWidth = count($paperVisibleDocuments) > 0 ? 34 / count($paperVisibleDocuments) : 0;
     $transmittalLabel = auth()->user()->transmittalLabel();
 @endphp
 <article class="transmittal-paper" data-customer-transmittal data-paper-type="{{ $paperType }}">
@@ -63,8 +81,17 @@
     <p class="transmittal-subtitle">{{ $paperSubtitle }}</p>
     <div class="transmittal-table-wrap">
         <table class="transmittal-vehicles">
-                <colgroup><col style="width:4%"><col style="width:22%"><col style="width:22%"><col style="width:18%"><col style="width:8%"><col style="width:8%"><col style="width:9%"><col style="width:9%"></colgroup>
-                <thead><tr><th scope="col">#</th><th scope="col">Customer Name</th><th scope="col">Vehicle / CS No.</th><th scope="col">Plate / MV File No.</th><th scope="col">OR</th><th scope="col">CR Copy</th><th scope="col">CR Original</th><th scope="col">Physical Plate</th></tr></thead>
+                <colgroup>
+                    <col style="width:4%"><col style="width:22%"><col style="width:22%"><col style="width:18%">
+                    @foreach($paperDocumentColumns as $document => $label)
+                        <col data-transmittal-document-column="{{ $document }}" @if(!in_array($document, $paperVisibleDocuments, true)) hidden @endif style="width:{{ $paperDocumentColumnWidth }}%">
+                    @endforeach
+                </colgroup>
+                <thead><tr><th scope="col">#</th><th scope="col">Customer Name</th><th scope="col">Vehicle / CS No.</th><th scope="col">Plate / MV File No.</th>
+                    @foreach($paperDocumentColumns as $document => $label)
+                        <th scope="col" data-transmittal-document-column="{{ $document }}" @if(!in_array($document, $paperVisibleDocuments, true)) hidden @endif>{{ $label }}</th>
+                    @endforeach
+                </tr></thead>
             @foreach($paperVehicles as $vehicle)
                 @php
                     $checklistVehicle = $isPreview && isset($vehicle['preview_documents'])
@@ -80,8 +107,10 @@
                         <td><strong>{{ $vehicle['customer'] ?? '-' }}</strong></td>
                         <td><strong>{{ $vehicle['brand'] ?? '' }} {{ $vehicle['model'] ?? '-' }}</strong><br>CS: {{ $vehicle['cs_no'] ?? '-' }}</td>
                         <td>{{ $vehicle['plate_assignment'] ?? '-' }}<br>MV: {{ $vehicle['mv_file_no'] ?? '-' }}</td>
-                        @foreach(['received_or', 'received_cr_photocopy', 'received_cr', 'received_plate'] as $item)
+                        @foreach(['received_or' => 'or', 'received_cr_photocopy' => 'cr_copy', 'received_cr' => 'original_cr', 'received_plate' => 'physical_plate'] as $item => $document)
                             <td class="availability"
+                                data-transmittal-document-column="{{ $document }}"
+                                @if(!in_array($document, $paperVisibleDocuments, true)) hidden @endif
                                 @if($isPreview)
                                     data-preview-doc="{{ $item }}"
                                     @if($item === 'received_cr')

@@ -264,7 +264,7 @@ class YanaFeeValidationTest extends TestCase
 
         $this->get(route('fees.index', ['brand' => 'HONDA', 'bu' => 'H411']))
             ->assertOk()
-            ->assertSee('<th>BU</th>', false)
+            ->assertSee('<th data-column-key="bu"', false)
             ->assertSee('H411')
             ->assertSee('BR-V S');
 

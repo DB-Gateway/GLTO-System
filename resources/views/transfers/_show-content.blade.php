@@ -100,7 +100,7 @@
                 </form>
             @endcan
 
-            @if($canAssign)
+            @if($canAssign && (!$embedded || request()->boolean('modal')))
                 <details class="transfer-show-assignment" data-snap-on-toggle=".transfer-show-assignment-panel" @if($errors->hasAny(['assigned_to', 'assignment_version'])) open data-snap-initial @endif>
                     <summary class="btn btn-secondary">{{ $transfer->assigned_to ? 'Reassign' : 'Assign' }}</summary>
                     <div class="transfer-show-assignment-panel">
@@ -123,30 +123,6 @@
                     </button>
                 </form>
             @endif
-            @if($canPrepareTransferredTransmittal ?? false)
-                <a href="{{ route('customer-transmittals.create', ['record_ids' => [$record->id], 'type' => \App\Models\CustomerTransmittal::TYPE_TRANSFERRED]) }}" class="btn btn-primary">Create Transmittal to {{ $transfer->from_area }} LTO</a>
-            @endif
-            @foreach($transferredForms as $rtForm)
-                @php
-                    $rtToArea = $rtForm->document_plan['to_area'] ?? $transfer->from_area;
-                    $rtLabel = 'Transmittal to '.$rtToArea.' LTO'.($transferredForms->count() > 1 ? ' ('.$rtForm->reference().')' : '');
-                    $rtIsSigned = $rtForm->isTransmitted() && filled($rtForm->path);
-                    $rtModalId = 'transfer-return-transmittal-modal-'.$transfer->id.'-'.$rtForm->id;
-                    $rtBtnClass = ($canPrepareTransferredTransmittal ?? false) ? 'btn btn-secondary' : 'btn btn-primary';
-                @endphp
-                @if($rtIsSigned)
-                    <button type="button"
-                            class="{{ $rtBtnClass }}"
-                            data-transfer-return-modal-open="{{ $rtModalId }}"
-                            aria-haspopup="dialog"
-                            aria-controls="{{ $rtModalId }}"
-                            aria-expanded="false">
-                        {{ $rtLabel }}
-                    </button>
-                @else
-                    <a href="{{ \App\Support\UnifiedShowUrl::forTransmittal($rtForm, $record ?? null, $user) }}" class="{{ $rtBtnClass }}">{{ $rtLabel }}</a>
-                @endif
-            @endforeach
             @if(!($canPrepareTransferredTransmittal ?? false) && $transferredForms->isEmpty() && $canOpenRegistrationRequest)
                 <a href="{{ route('lto.show', ['record' => $record, 'section' => 'request', 'rfp_id' => $registrationRequest->id, 'from' => 'transfers']) }}#section-request" class="btn btn-primary">Open Registration Request</a>
             @endif
@@ -208,6 +184,12 @@
                     <div><dt>Request series</dt><dd>{{ $transfer->request_series_code ?: '-' }}</dd></div>
                     <div><dt>Requested by</dt><dd>{{ $transfer->requestedBy?->name ?: '-' }}</dd></div>
                     <div><dt>Requested on</dt><dd>{{ $transfer->created_at->copy()->timezone('Asia/Manila')->format('M d, Y · g:i A') }}</dd></div>
+                    @if($transfer->isRejected() || $transfer->isCancelled())
+                        @php
+                            $transferDecisionAt = ($transfer->responded_at ?? $transfer->updated_at)?->copy()->timezone('Asia/Manila')->format('M d, Y · g:i A');
+                        @endphp
+                        <div><dt>{{ $transfer->isRejected() ? 'Rejected on' : 'Cancelled on' }}</dt><dd>{{ $transferDecisionAt ?: '-' }}</dd></div>
+                    @endif
                     <div><dt>Assigned to</dt><dd>{{ $transfer->assignedTo?->name ?: 'Unassigned' }}</dd></div>
                     @if($isReturnAccepted)
                         <div><dt>Return accepted by</dt><dd>{{ $transfer->returnAcceptedBy?->name ?: ($transfer->from_area.' LTO') }}</dd></div>

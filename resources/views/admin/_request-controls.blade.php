@@ -7,12 +7,15 @@
         $adminStepBadge = $adminUndoPlan['step_label'] ?? null;
         $adminUndoBlocker = $adminUndoPlan['blockers'][0] ?? null;
         $adminRemoveBlocker = $adminUndoPlan['remove_blockers'][0] ?? null;
+        $activityUndoBlocked = $adminUndoPlan['mode'] === 'activity_log' && ! $adminUndoPlan['allowed'];
     @endphp
     @if($adminUndoPlan['can_undo'])
         @php
-            $undoPrereqNote = $adminUndoBlocker
+            $undoPrereqNote = $activityUndoBlocked && $adminUndoBlocker
+                ? ' Undo is blocked until this prerequisite is undone: '.$adminUndoBlocker['message']
+                : ($adminUndoBlocker
                 ? ' Prerequisite(s) will be resolved automatically first: '.$adminUndoBlocker['message']
-                : '';
+                : '');
             $undoConfirmMsg = ($adminUndoPlan['mode'] === 'activity_log'
                 ? ($adminUndoPlan['will_delete_request']
                     ? "Undo step {$adminStepBadge} ({$adminUndoPlan['action_description']})? Because this is the creation step for {$adminRequestReference}, undoing it will remove the request and return its vehicle(s) to For Request."
@@ -20,7 +23,9 @@
                 : "Undo step {$adminStepBadge} for {$adminRequestReference} and return it to {$adminUndoPlan['target_label']}? This applies to every vehicle in this request. Existing files will be kept.")
                 .$undoPrereqNote;
             $undoTooltip = $adminUndoBlocker
-                ? "Step {$adminStepBadge} (auto-resolves prerequisite: {$adminUndoBlocker['message']})"
+                ? ($activityUndoBlocked
+                    ? "Blocked until prerequisite is undone: {$adminUndoBlocker['message']}"
+                    : "Step {$adminStepBadge} (auto-resolves prerequisite: {$adminUndoBlocker['message']})")
                 : ($adminUndoPlan['mode'] === 'activity_log'
                     ? "Step {$adminStepBadge}: {$adminUndoPlan['action_description']}"
                     : "Step {$adminStepBadge}: Return {$adminRequestReference} to {$adminUndoPlan['target_label']}");
@@ -35,7 +40,7 @@
                 @if(!empty($adminUndoPlan['log_id']))
                     <input type="hidden" name="activity_log_id" value="{{ $adminUndoPlan['log_id'] }}">
                 @endif
-                <button type="submit" class="btn btn-secondary" title="{{ $undoTooltip }}" aria-label="Undo last processing step ({{ $adminStepBadge }}) for request {{ $adminRequestReference }}" style="display:inline-flex;align-items:center;gap:6px;">
+                <button type="submit" class="btn btn-secondary" title="{{ $undoTooltip }}" aria-label="Undo last processing step ({{ $adminStepBadge }}) for request {{ $adminRequestReference }}" style="display:inline-flex;align-items:center;gap:6px;{{ $activityUndoBlocked ? 'opacity:0.6;cursor:not-allowed;' : '' }}" @if($activityUndoBlocked) disabled @endif>
                     <span>Undo Last Step</span>
                     @if($adminStepBadge)
                         <span style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:9999px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;background:{{ $adminUndoBlocker ? '#fef3c7' : '#eff6ff' }};color:{{ $adminUndoBlocker ? '#92400e' : '#1d4ed8' }};border:1px solid {{ $adminUndoBlocker ? '#fcd34d' : '#bfdbfe' }};">{{ $adminStepBadge }}</span>
@@ -170,7 +175,9 @@
                         try { data = JSON.parse(trigger.getAttribute('data-activity-detail') || 'null'); } catch { return; }
                         if (!data) return;
 
-                        dTitle.textContent = `Log #${data.id}${data.step_label ? ` (Step ${data.step_label})` : ''} · ${data.module} · ${data.action}`;
+                        dTitle.textContent = data.grouped
+                            ? `Request action group (${data.group_count} actions) · ${data.module}`
+                            : `Log #${data.id}${data.step_label ? ` (Step ${data.step_label})` : ''} · ${data.module} · ${data.action}`;
                         dSubtitle.textContent = `${data.timestamp} · ${data.user} · IP: ${data.ip}`;
 
                         const nodes = [];
@@ -196,6 +203,10 @@
                         };
 
                         addCard('Summary', `${data.description} (Subject: ${data.subject}, Route: ${data.method} ${data.route})`);
+                        if (data.grouped && Array.isArray(data.group_entries)) {
+                            const history = data.group_entries.map(entry => `${entry.step_label} · ${entry.description}${entry.undone ? ' (undone)' : ''}`).join('\n');
+                            addCard(`All actions in this request (${data.group_count})`, history || 'No request actions found.');
+                        }
                         if (data.blocker) addCard('Undo Prerequisite', data.blocker);
                         if (data.undone_at) addCard('Undo Record', `Undone on ${data.undone_at} PHT by ${data.undone_by || 'IT Admin'}${data.undo_notes ? ` — Notes: ${data.undo_notes}` : ''}`);
                         if (data.before !== null && data.before !== undefined) addCard('Previous State (Before)', data.before, true);

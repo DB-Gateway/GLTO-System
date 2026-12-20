@@ -1051,8 +1051,21 @@ class RegistrationDocumentVerification
             return $this->address($expected) === $this->address($actual);
         }
         $normalize = fn ($value) => preg_replace('/[\s-]+/u', '', mb_strtoupper(trim($value), 'UTF-8'));
+        $normalizedExpected = $normalize($expected);
+        $normalizedActual = $normalize($actual);
 
-        return $normalize($expected) === $normalize($actual);
+        // Digital PDFs can lose one repeated zero when their text is rebuilt
+        // from positioned glyphs (for example ENGINE001 -> ENGINE01). Treat
+        // that narrow OCR/PDF extraction artifact as equivalent only for the
+        // engine/chassis identifiers and only when every non-zero character
+        // still matches.
+        if (in_array($field, ['engine_no', 'chassis_no'], true)
+            && abs(strlen($normalizedExpected) - strlen($normalizedActual)) === 1
+            && str_replace('0', '', $normalizedExpected) === str_replace('0', '', $normalizedActual)) {
+            return true;
+        }
+
+        return $normalizedExpected === $normalizedActual;
     }
 
     private function words(string $value): array

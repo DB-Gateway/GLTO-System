@@ -102,27 +102,24 @@ class LtoProcessorFilterTest extends TestCase
         ]);
         $rfp->items()->create(['lto_record_id' => $rfpRec->id, 'item_description' => 'Reg Fee', 'amount' => 5000]);
 
-        // Supervisor visits index table and sees who is responsible
+        // Supervisor visits index table without the responsible-staff note
         $response = $this->actingAs($this->supervisor)->get(route('lto.index'))->assertOk();
 
-        $response->assertSee('Responsible:');
-        $response->assertSee($this->staffA->staffLabel());
-        $response->assertSee($this->staffB->staffLabel());
-        $response->assertSee($this->staffA->name);
-        $response->assertSee($this->staffB->name);
+        $response->assertDontSee('data-responsible-staff', false)
+            ->assertDontSee('Responsible:', false);
 
-        // Supervisor visits show view and sees responsible staff
+        // Supervisor visits show view without the responsible-staff card
         $this->actingAs($this->supervisor)->get(route('lto.show', $recA))->assertOk()
-            ->assertSee('Responsible:')
-            ->assertSee($this->staffA->staffLabel());
+            ->assertDontSee('data-responsible-staff', false)
+            ->assertDontSee('Responsible:', false);
 
         $this->actingAs($this->supervisor)->get(route('lto.show', $recB))->assertOk()
-            ->assertSee('Responsible:')
-            ->assertSee($this->staffB->staffLabel());
+            ->assertDontSee('data-responsible-staff', false)
+            ->assertDontSee('Responsible:', false);
 
         $this->actingAs($this->supervisor)->get(route('lto.show', $transferredRec))->assertOk()
-            ->assertSee('Responsible:')
-            ->assertSee($this->staffA->staffLabel());
+            ->assertDontSee('data-responsible-staff', false)
+            ->assertDontSee('Responsible:', false);
 
         // Staff A only has permission to view their own records (isolation)
         $this->actingAs($this->staffA)->get(route('lto.index'))->assertOk()

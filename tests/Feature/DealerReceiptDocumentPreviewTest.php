@@ -61,7 +61,7 @@ class DealerReceiptDocumentPreviewTest extends TestCase
     public static function nonDealerRoles(): array
     {
         return array_map(fn (string $role) => [$role], [User::ROLE_LTO_STAFF, User::ROLE_LTO_SUPERVISOR,
-            User::ROLE_LTO_ADMIN, User::ROLE_IT_ADMIN, User::ROLE_GM, User::ROLE_CNC]);
+            User::ROLE_IT_ADMIN, User::ROLE_CNC]);
     }
 
     public function test_guests_and_inactive_dealers_cannot_preview_documents(): void
@@ -115,6 +115,7 @@ class DealerReceiptDocumentPreviewTest extends TestCase
     public function test_cnc_download_access_remains_available_without_dealer_preview_permission(): void
     {
         [$record, $document] = $this->document();
+        $record->update(['outstanding_balance' => 100]);
         $cnc = User::factory()->create(['role' => User::ROLE_CNC, 'status' => 'active', 'region' => User::CNC_LUZON]);
         $this->actingAs($cnc)->get(route('lto.receipt-documents.download', [$record, $document]))->assertOk()->assertDownload($document->original_name);
         $this->get(route('lto.receipt-documents.preview', [$record, $document]))->assertForbidden();

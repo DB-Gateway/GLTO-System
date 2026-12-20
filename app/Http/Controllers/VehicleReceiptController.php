@@ -63,10 +63,14 @@ class VehicleReceiptController extends Controller
         abort_unless($this->receipt->eligible($record), 404, 'Vehicle receipt is not available.');
 
         $item = $this->receipt->registrationItem($record);
-        if ($item && $item->payment_request_id) {
-            $requestVisible = $this->workflow->visibleRequests($user)->whereKey($item->payment_request_id)->exists()
-                || ($item->paymentRequest && $this->workflow->isReturnedTransferRegistrationRequest($item->paymentRequest, $record));
-            abort_unless($requestVisible, 404);
+        if ($item && $item->payment_request_id && $record->hasReturnedTransfer()) {
+            // eligible() already verified the record and all linked requests.
+            // Only returned-transfer registrations need this additional
+            // exception because registrationItem() intentionally loads the
+            // full returned history instead of the normal visible-request
+            // subset.
+            abort_unless($item->paymentRequest
+                && $this->workflow->isReturnedTransferRegistrationRequest($item->paymentRequest, $record), 404);
         }
     }
 

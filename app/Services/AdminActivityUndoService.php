@@ -34,8 +34,7 @@ class AdminActivityUndoService
         }
 
         $stepLabel = null;
-        $autoResolved = [];
-        $summary = DB::transaction(function () use ($log, $admin, $notes, &$stepLabel, &$autoResolved): string {
+        $summary = DB::transaction(function () use ($log, $admin, $notes, &$stepLabel): string {
             $locked = UserActivityLog::query()->whereKey($log->id)->lockForUpdate()->firstOrFail();
             if ($locked->undone_at !== null) {
                 throw ValidationException::withMessages([
@@ -51,34 +50,16 @@ class AdminActivityUndoService
             $eval = $this->prerequisites->evaluateLogUndo($locked, $admin);
             $stepLabel = $eval['step_label'] ?? null;
 
-            // Seamlessly auto-undo any later active undoable actions in the same request/subject group (strict LIFO order).
-            $visited = [$locked->id => true];
-            $laterLogs = $this->laterActiveGroupLogs($locked);
-            foreach ($laterLogs as $laterLog) {
-                if (isset($visited[$laterLog->id])) {
-                    continue;
-                }
-                $visited[$laterLog->id] = true;
-                $laterLocked = UserActivityLog::query()->whereKey($laterLog->id)->lockForUpdate()->first();
-                if (! $laterLocked || ! $laterLocked->canBeUndone()) {
-                    continue;
-                }
-                $laterPayload = is_array($laterLocked->undo_payload) ? $laterLocked->undo_payload : [];
-                $laterPrereqs = $this->autoResolveHandlerPrerequisites((string) $laterLocked->undo_handler, $laterPayload, $admin);
-                $autoResolved = array_merge($autoResolved, $laterPrereqs);
-                $laterSummary = $this->dispatchUndoHandler((string) $laterLocked->undo_handler, $laterPayload, $admin);
-                $laterLocked->update([
-                    'undone_at' => now(),
-                    'undone_by' => $admin->id,
-                    'undone_by_name' => $admin->name,
-                    'undo_notes' => "Auto-undone as prerequisite before undoing log #{$locked->id}.",
+            // The prerequisite evaluation is authoritative.  Never silently undo another
+            // activity log or clear a linked record here: the administrator must undo the
+            // displayed prerequisite first and then retry this action.
+            if (! ($eval['allowed'] ?? false)) {
+                throw ValidationException::withMessages([
+                    'undo' => $eval['blocker_summary'] ?: 'Undo is blocked until its prerequisite is undone.',
                 ]);
-                $autoResolved[] = "Undid later action #{$laterLocked->id}: {$laterSummary}";
             }
 
             $payload = is_array($locked->undo_payload) ? $locked->undo_payload : [];
-            $prereqNotes = $this->autoResolveHandlerPrerequisites((string) $locked->undo_handler, $payload, $admin);
-            $autoResolved = array_merge($autoResolved, $prereqNotes);
 
             $result = $this->dispatchUndoHandler((string) $locked->undo_handler, $payload, $admin);
 
@@ -86,14 +67,8 @@ class AdminActivityUndoService
                 'undone_at' => now(),
                 'undone_by' => $admin->id,
                 'undone_by_name' => $admin->name,
-                'undo_notes' => filled($notes)
-                    ? trim((string) $notes)
-                    : ($autoResolved !== [] ? 'Prerequisites resolved automatically.' : null),
+                'undo_notes' => filled($notes) ? trim((string) $notes) : null,
             ]);
-
-            if ($autoResolved !== []) {
-                return $result.' (Prerequisites resolved: '.count($autoResolved).')';
-            }
 
             return $result;
         }, RfpSeries::TRANSACTION_ATTEMPTS);
@@ -106,7 +81,7 @@ class AdminActivityUndoService
             subject: $log,
             subjectLabel: $log->subject_label ?: ("Log #{$log->id}"),
             beforeState: ['undone_log_id' => $log->id, 'original_action' => $log->action, 'step' => $stepLabel],
-            afterState: ['summary' => $summary, 'notes' => $notes, 'auto_resolved' => $autoResolved],
+            afterState: ['summary' => $summary, 'notes' => $notes],
             actor: $admin,
             paymentRequestId: $log->payment_request_id,
             isAdminUndo: true,
@@ -155,134 +130,6 @@ class AdminActivityUndoService
                 'undo' => "Unsupported undo handler '{$handler}'.",
             ]),
         };
-    }
-
-    /** @return \Illuminate\Support\Collection<int, UserActivityLog> */
-    private function laterActiveGroupLogs(UserActivityLog $locked): \Illuminate\Support\Collection
-    {
-        $groupKey = $this->prerequisites->groupKeyForLog($locked);
-        if ($groupKey === null) {
-            return collect();
-        }
-
-        $query = UserActivityLog::query()
-            ->where('id', '>', $locked->id)
-            ->where('is_undoable', true)
-            ->whereNull('undone_at')
-            ->where('is_admin_undo', false)
-            ->orderByDesc('id');
-
-        if (str_starts_with($groupKey, 'rfp:')) {
-            $rfpId = (int) substr($groupKey, 4);
-            $query->where(function ($q) use ($rfpId) {
-                $q->where('payment_request_id', $rfpId)
-                    ->orWhere(fn ($sub) => $sub->where('subject_type', PaymentRequest::class)->where('subject_id', $rfpId));
-            });
-        } elseif (str_contains($groupKey, ':')) {
-            [$type, $id] = explode(':', $groupKey, 2);
-            $query->where('subject_type', $type)->where('subject_id', (int) $id);
-        } else {
-            return collect();
-        }
-
-        return $query->get();
-    }
-
-    /**
-     * Automatically and transactionally resolve cross-entity prerequisites so IT Admin undo never errors.
-     *
-     * @return array<int, string>
-     */
-    private function autoResolveHandlerPrerequisites(string $handler, array $payload, User $admin): array
-    {
-        $notes = [];
-
-        switch ($handler) {
-            case 'delete_short_payment_draft':
-                $draft = ShortPaymentDraft::query()->lockForUpdate()->find($payload['draft_id'] ?? 0);
-                if ($draft && $draft->status === ShortPaymentDraft::STATUS_GENERATED) {
-                    if ($draft->generated_rfp_id) {
-                        $genRfp = PaymentRequest::query()->lockForUpdate()->find($draft->generated_rfp_id);
-                        if ($genRfp) {
-                            $ref = $genRfp->request_series_code ?: $genRfp->rfp_number;
-                            $genRfp->delete();
-                            $notes[] = "Removed generated Short Payment {$ref}";
-                        }
-                    }
-                    $draft->update(['status' => ShortPaymentDraft::STATUS_DRAFT, 'generated_rfp_id' => null, 'generated_at' => null]);
-                }
-                break;
-
-            case 'undo_rfp_created':
-                $rfp = PaymentRequest::query()->with('items')->lockForUpdate()->find($payload['rfp_id'] ?? 0);
-                if ($rfp) {
-                    $notes = array_merge($notes, $this->resolveRequestPrerequisites($rfp, $admin, removeAllShortPayments: true, clearTransmittals: $rfp->request_type === LtoRequestWorkflow::REGISTRATION));
-                }
-                break;
-
-            case 'undo_rfp_state':
-                $rfpMap = is_array($payload['rfps'] ?? null) ? $payload['rfps'] : [];
-                if ($rfpMap === [] && ! empty($payload['rfp_id']) && is_array($payload['before'] ?? null)) {
-                    $rfpMap[(int) $payload['rfp_id']] = $payload['before'];
-                }
-                foreach ($rfpMap as $rfpId => $before) {
-                    $rfp = PaymentRequest::query()->with('items')->lockForUpdate()->find((int) $rfpId);
-                    if (! $rfp) {
-                        continue;
-                    }
-                    $targetStatus = is_array($before) && isset($before['status']) ? (string) $before['status'] : (string) $rfp->status;
-                    $clearTransmittals = $rfp->request_type === LtoRequestWorkflow::REGISTRATION
-                        && ! in_array($targetStatus, ['Closed', 'Completed', 'Registered', 'Finished'], true);
-                    $notes = array_merge($notes, $this->resolveRequestPrerequisites($rfp, $admin, removeAllShortPayments: false, clearTransmittals: $clearTransmittals));
-                }
-                break;
-
-            case 'undo_registration_document_uploaded':
-            case 'undo_registration_item_state':
-                $rfp = ! empty($payload['rfp_id']) ? PaymentRequest::query()->with('items')->lockForUpdate()->find((int) $payload['rfp_id']) : null;
-                if ($rfp) {
-                    $notes = array_merge($notes, $this->resolveRequestPrerequisites($rfp, $admin, removeAllShortPayments: false, clearTransmittals: false));
-                }
-                if (! empty($payload['record_id'])) {
-                    $notes = array_merge($notes, $this->clearBlockingTransmittalsForRecords([(int) $payload['record_id']], $admin));
-                }
-                break;
-
-            case 'undo_original_cr':
-            case 'undo_vehicle_updated':
-            case 'undo_imported_document_uploaded':
-                if (! empty($payload['record_id'])) {
-                    $notes = array_merge($notes, $this->clearBlockingTransmittalsForRecords([(int) $payload['record_id']], $admin));
-                }
-                break;
-
-            case 'undo_transmittal_created':
-            case 'undo_transmittal_state':
-                $trId = (int) ($payload['transmittal_id'] ?? 0);
-                if ($trId > 0) {
-                    $tr = CustomerTransmittal::query()->lockForUpdate()->find($trId);
-                    if ($tr) {
-                        $notes = array_merge($notes, $this->resolveTransmittalPrerequisites($tr, $admin, clearScan: $handler === 'undo_transmittal_created'));
-                    }
-                }
-                break;
-
-            case 'undo_vehicle_created':
-                $recId = (int) ($payload['record_id'] ?? 0);
-                if ($recId > 0) {
-                    $notes = array_merge($notes, $this->clearBlockingTransmittalsForRecords([$recId], $admin));
-                    $linkedRfpIds = PaymentRequestItem::query()->where('lto_record_id', $recId)->pluck('payment_request_id')->unique()->all();
-                    foreach (PaymentRequest::query()->whereKey($linkedRfpIds)->orderByDesc('id')->lockForUpdate()->get() as $linkedRfp) {
-                        $notes = array_merge($notes, $this->resolveRequestPrerequisites($linkedRfp, $admin, removeAllShortPayments: true, clearTransmittals: false));
-                        $linkedRfp->delete();
-                        $notes[] = 'Removed linked RFP '.($linkedRfp->request_series_code ?: $linkedRfp->rfp_number);
-                    }
-                    AreaTransferRequest::query()->where('lto_record_id', $recId)->delete();
-                }
-                break;
-        }
-
-        return $notes;
     }
 
     /**

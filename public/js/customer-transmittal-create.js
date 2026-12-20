@@ -8,6 +8,14 @@
     const physicalPlateOption = documentFields?.querySelector('[data-transmittal-include-physical-plate]');
     const routing = documentFields?.querySelector('[data-transmittal-document-routing]');
 
+    function syncPaperDocumentColumns(documents) {
+        if (!preview) return;
+        const visibleDocuments = new Set(documents);
+        preview.querySelectorAll('[data-transmittal-document-column]').forEach(column => {
+            column.hidden = !visibleDocuments.has(column.dataset.transmittalDocumentColumn);
+        });
+    }
+
     function syncDocumentOptions(selectedVehicles) {
         if (!documentFields || !originalCrOption || !physicalPlateOption) return;
 
@@ -63,6 +71,10 @@
         const includesOriginalCr = isCnc ? true : originalCrOption.checked;
         const includesPhysicalPlate = isCnc ? false : physicalPlateOption.checked;
         const destination = isCnc ? 'CNC' : 'Dealer';
+
+        syncPaperDocumentColumns(isCnc
+            ? ['original_cr']
+            : ['or', 'cr_copy', ...(includesOriginalCr ? ['original_cr'] : []), ...(includesPhysicalPlate ? ['physical_plate'] : [])]);
 
         if (routing) {
             if (isCnc) {
@@ -139,6 +151,9 @@
         if (paperDestination) paperDestination.textContent = stage.destination;
         const paperArticle = preview.querySelector('[data-customer-transmittal]');
         if (paperArticle) paperArticle.dataset.paperType = type;
+        syncPaperDocumentColumns(stage.isCnc
+            ? ['original_cr']
+            : ['or', 'cr_copy', ...(stage.includesOriginalCr ? ['original_cr'] : []), ...(stage.includesPhysicalPlate ? ['physical_plate'] : [])]);
         preview.querySelectorAll('[data-preview-doc="received_or"], [data-preview-doc="received_cr_photocopy"]').forEach(cell => {
             cell.textContent = stage.isCnc ? 'No' : 'Yes';
         });
@@ -292,6 +307,9 @@
                 const isCnc = destinationSelect.value === 'financing';
                 const currentType = isCnc ? 'financing' : 'cash';
                 hiddenTypeInput.value = currentType;
+                syncPaperDocumentColumns(isCnc
+                    ? ['original_cr']
+                    : ['or', 'cr_copy', 'original_cr', 'physical_plate']);
                 paperOriginalCrCells.forEach(cell => {
                     const hasOrigCr = cell.dataset.previewOriginalCrConfirmed === 'true';
                     const hasOutstanding = cell.dataset.previewHasOutstanding === 'true';

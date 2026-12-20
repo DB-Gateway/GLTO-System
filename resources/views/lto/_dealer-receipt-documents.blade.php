@@ -394,7 +394,7 @@
                     @if($canPreviewCustomerReceipt && $isVehicleReceiptEligible)
                         @include('lto._receipt-button', ['receiptRecord' => $record, 'receiptIconOnly' => false, 'receiptDraftForm' => $isCustomerReceivingOperator && $dealerReceiptConfirmation ? 'dealer-receiving-form-'.$record->id : null])
                     @else
-                        <button type="button" class="btn btn-primary btn-sm" disabled title="Receipt printing is available after the signed LTO transmittal is uploaded and registration is complete.">
+                        <button type="button" class="btn btn-primary btn-sm" disabled title="Receipt printing is available after the signed LTO transmittal is uploaded and registration documents are complete.">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6zM18 12h.01"/></svg>
                             <span>Print receipt</span>
                         </button>
@@ -485,6 +485,17 @@
                     <p>{{ $message }}</p>
                 @endforeach
             </div>
+        @endif
+
+        @if((float) ($record->outstanding_balance ?? 0) <= 0
+            && $record->dealerReceiptSaved()
+            && ! $record->dealerReceiptComplete()
+            && $record->dealer_received_or_at !== null
+            && $record->dealer_received_plate_at !== null
+            && $record->dealer_received_cr_at === null)
+            <p class="dealer-receipt-balance-note" role="status">
+                The outstanding balance is 0.00. CR must also be received to complete this checklist.
+            </p>
         @endif
 
         @if($isParallelMultiStage && $visibleReceivingColumnsCount > 1)

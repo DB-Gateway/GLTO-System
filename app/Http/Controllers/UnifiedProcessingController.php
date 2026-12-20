@@ -411,17 +411,35 @@ class UnifiedProcessingController extends Controller
     /** Bounded suggestions reuse the table's filters without rendering or counting the entire index. */
     private function searchResults(Request $request, Builder $units, Builder $requests, string $scope, bool $filterRequestsByVehicle)
     {
-        $recordIds = (clone $units)->select('lto_records.id');
+        // Materialize the bounded vehicle scope once. Reusing the complete workflow
+        // subquery for every document lookup can exceed SQLite's parser stack and
+        // produces unnecessarily large SQL for live-search suggestions.
+        $recordIds = (clone $units)
+            ->select('lto_records.id')
+            ->limit(500)
+            ->pluck('lto_records.id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
         if ($scope === 'unrequested') {
             $requests->whereRaw('1 = 0');
         } elseif ($filterRequestsByVehicle) {
-            $requests->whereHas('items', fn (Builder $items) => $items->whereIn('lto_record_id', $recordIds));
+            if ($recordIds === []) {
+                $requests->whereRaw('1 = 0');
+            } else {
+                $requests->whereHas('items', fn (Builder $items) => $items->whereIn('lto_record_id', $recordIds));
+            }
         }
-        $requestIds = (clone $requests)->select('payment_requests.id');
+        $requestIds = (clone $requests)
+            ->select('payment_requests.id')
+            ->limit(500)
+            ->pluck('payment_requests.id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
 
         $user = $request->user();
         $isCnc = $user->isCNC();
         $vehicles = (clone $units)
+            ->whereIn('lto_records.id', $recordIds)
             ->latest('lto_records.id')->limit(6)->get()
             ->map(fn ($record) => [
                 'title' => $record->cs_no ?: 'Vehicle #'.$record->id,
@@ -449,7 +467,7 @@ class UnifiedProcessingController extends Controller
             ]);
         $requestFiles = VehicleRegistrationDocument::query()
             ->join('payment_request_items as search_items', 'search_items.id', '=', 'vehicle_registration_documents.payment_request_item_id')
-            ->joinSub($requestIds, 'matching_requests', 'matching_requests.id', '=', 'search_items.payment_request_id')
+            ->whereIn('search_items.payment_request_id', $requestIds)
             ->select('vehicle_registration_documents.*')
             ->with('paymentRequestItem.paymentRequest:id,rfp_number')->latest('vehicle_registration_documents.id')->limit(6)->get()
             ->map(fn ($document) => [
@@ -607,7 +625,9 @@ class UnifiedProcessingController extends Controller
 
     private function unitQuery($user, string $search, string $brand, string $branch, string $area, ?User $processorUser = null, bool $unassigned = false, string $bank = ''): Builder
     {
-        $query = $this->workflow->visibleRecords($user);
+        $query = $user->can('create-payment-requests')
+            ? $this->workflow->visibleRecordsForRegistration($user)
+            : $this->workflow->visibleRecords($user);
         if ($brand !== '') {
             $normalizedBrand = mb_strtoupper(VehicleBrands::normalize($brand));
             $query->whereRaw("UPPER(TRIM(COALESCE(lto_records.brand, ''))) = ?", [$normalizedBrand]);
@@ -906,7 +926,7 @@ class UnifiedProcessingController extends Controller
             })->orWhere(function (Builder $imported) {
                 $imported->whereNotNull('lto_records.imported_closed_at')
                     ->whereIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['CLOSED', 'COMPLETED', 'REGISTERED', 'ON GOING', 'ONGOING'])
-                    ->whereIn(DB::raw('UPPER(TRIM(lto_records.yana_status))'), ['CLOSED', 'COMPLETED', 'REGISTERED'])
+                    ->whereRaw("UPPER(TRIM(lto_records.yana_status)) = 'REGISTERED'")
                     ->where(function (Builder $missingDocuments) {
                         $missingDocuments->whereDoesntHave('importedRegistrationDocuments', fn (Builder $documents) => $documents
                             ->where('document_type', 'official_receipt'))
@@ -933,11 +953,21 @@ class UnifiedProcessingController extends Controller
         } elseif (in_array(strtolower($status), ['pending transmittal', 'pending transit', 'incomplete transmittal', 'partial completed'], true)) {
             $query->where('request_type', LtoRequestWorkflow::REGISTRATION)
                 ->whereNotIn('payment_requests.status', ['Cancelled', 'Rejected'])
-                ->where(fn (Builder $requests) => $this->workflow->closedRegistrationRequests($requests)
-                    ->orWhereHas('items.record', fn (Builder $records) => $records->whereNotNull('customer_transmittal_id'))
-                    ->orWhere(fn (Builder $ready) => $ready->has('items')->whereDoesntHave('items', fn (Builder $items) => $items
-                        ->whereDoesntHave('record', fn (Builder $records) => $records->where('has_physical_plate', true)->withRegistrationDocuments()))))
-                ->whereHas('items.record', fn (Builder $records) => $this->workflow->pendingTransitUnits($records));
+                ->whereDoesntHave('shortPaymentRfps', fn (Builder $shortPayments) => $shortPayments
+                    ->whereNotIn('status', ['Cancelled', 'Rejected', 'Paid', 'Released', 'Accomplished', 'Closed', 'Completed', 'Registered', 'Finished']))
+                ->whereHas('items', fn (Builder $items) => $items
+                    ->whereNull('registration_correction_requested_at')
+                    ->whereHas('registrationDocuments', fn (Builder $documents) => $documents->where('document_type', 'official_receipt'))
+                    ->whereHas('registrationDocuments', fn (Builder $documents) => $documents->where('document_type', 'certificate_of_registration'))
+                    ->whereHas('record', fn (Builder $records) => $records
+                        ->where(function (Builder $pending) {
+                            $pending->whereNull('customer_transmittal_id')
+                                ->orWhere('has_physical_plate', false)
+                                ->orWhereNull('has_physical_plate')
+                                ->orWhere('has_original_cr', false)
+                                ->orWhereNull('has_original_cr')
+                                ->orWhereHas('customerTransmittal', fn (Builder $form) => $form->where('status', '!=', 'Transmitted'));
+                        })));
         } elseif (strcasecmp($status, 'Transmitted') === 0) {
             $this->workflow->closedRegistrationRequests($query)
                 ->whereDoesntHave('items', fn (Builder $items) => $items

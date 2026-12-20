@@ -27,10 +27,10 @@ class SupervisorTransferAssignmentTest extends TestCase
                 ->assertViewHas('historyTransfers', fn ($rows) => $rows->isEmpty());
         }
         $this->actingAs($supervisor)->get(route('transfers.index', ['tab' => 'history']))->assertOk()
-            ->assertSee('No staff member has access until this transfer is assigned.')
+            ->assertSee('Unassigned');
+        $this->actingAs($supervisor)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
             ->assertSee('action="'.route('transfers.assign', $transfer).'"', false)
             ->assertSee($first->name)->assertSee($second->name)->assertSee('(Myself)');
-        $this->get(route('lto.show', $transfer->lto_record_id))->assertOk();
     }
 
     public function test_assignee_choices_include_only_active_local_staff_and_the_current_supervisor(): void
@@ -41,20 +41,19 @@ class SupervisorTransferAssignmentTest extends TestCase
         $this->user(User::ROLE_LTO_STAFF, 'SOUTH LUZON', 'inactive');
         $this->user(User::ROLE_LTO_SUPERVISOR);
         $this->user(User::ROLE_DEALERS);
-        $response = $this->actingAs($supervisor)->get(route('transfers.index'))->assertOk()
-            ->assertViewHas('assignees', function ($users) use ($supervisor, $first, $second, $alias) {
+        $response = $this->actingAs($supervisor)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertViewHas('transferSection.assignees', function ($users) use ($supervisor, $first, $second, $alias) {
                 $this->assertEqualsCanonicalizing([$supervisor->id, $first->id, $second->id, $alias->id], $users->modelKeys());
 
                 return true;
-            })
-            ->assertSee('form="incoming_accept_form_'.$transfer->id.'"', false);
+            });
         $document = new \DOMDocument;
         $previous = libxml_use_internal_errors(true);
         $document->loadHTML($response->getContent());
         libxml_clear_errors();
         libxml_use_internal_errors($previous);
         $xpath = new \DOMXPath($document);
-        $this->assertSame(1, $xpath->query('//select[@name="assigned_to" and @form="incoming_accept_form_'.$transfer->id.'" and @required]')->length);
+        $this->assertSame(1, $xpath->query('//select[@name="assigned_to" and @id="transfer_review_assignee" and @required]')->length);
         $this->assertSame(0, $xpath->query('//input[@id="request_series_code_incoming_'.$transfer->id.'"]')->length);
     }
 
@@ -69,7 +68,8 @@ class SupervisorTransferAssignmentTest extends TestCase
         }
         $this->assign($supervisor, $transfer, $staff);
         $this->get(route('transfers.index', ['tab' => 'history', 'selected_history' => $transfer->id]))->assertOk()
-            ->assertViewHas('historyTransfers', fn ($rows) => $rows->currentPage() === 2 && $rows->contains('id', $transfer->id))
+            ->assertViewHas('historyTransfers', fn ($rows) => $rows->currentPage() === 2 && $rows->contains('id', $transfer->id));
+        $this->actingAs($supervisor)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
             ->assertSee('action="'.route('transfers.assign', $transfer).'"', false)
             ->assertSee('Undo last assignment');
     }
@@ -85,7 +85,7 @@ class SupervisorTransferAssignmentTest extends TestCase
         $this->assign($supervisor, $transfer, $second);
         $this->assertAccess($first, $transfer, false);
         $this->assertAccess($second, $transfer, true);
-        $this->actingAs($supervisor)->get(route('transfers.index', ['tab' => 'history']))->assertOk()
+        $this->actingAs($supervisor)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
             ->assertSee('Undo last assignment');
 
         $this->undo($supervisor, $transfer);
@@ -106,7 +106,8 @@ class SupervisorTransferAssignmentTest extends TestCase
         $this->assign($supervisor, $transfer, $supervisor);
         $this->assertAccess($first, $transfer, false);
         $this->assertAccess($second, $transfer, false);
-        $this->actingAs($supervisor)->get(route('lto.show', $transfer->lto_record_id))->assertOk();
+        $this->actingAs($supervisor)->get(route('lto.show', $transfer->lto_record_id))->assertOk()
+            ->assertSee('>Reassign</summary>', false);
         $this->assign($supervisor, $transfer, $first);
         $this->assertAccess($first, $transfer, true);
         $this->undo($supervisor, $transfer);
@@ -155,10 +156,9 @@ class SupervisorTransferAssignmentTest extends TestCase
                 ->assertDontSee('data-transfer-assign-row="'.$transfer->id.'"', false);
         }
 
-        $this->actingAs($supervisor)->get(route('transfers.index'))->assertOk()
-            ->assertSee('data-transfer-assign-toggle="'.$transfer->id.'"', false)
-            ->assertSee('data-transfer-assign-row="'.$transfer->id.'"', false)
-            ->assertSee('action="'.route('transfers.assign', $transfer).'"', false);
+        $this->actingAs($supervisor)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertSee('action="'.route('transfers.assign', $transfer).'"', false)
+            ->assertSee('>Reassign</summary>', false);
     }
 
     public function test_invalid_assignees_and_stale_changes_leave_the_assignment_unchanged(): void
@@ -241,6 +241,7 @@ class SupervisorTransferAssignmentTest extends TestCase
     {
         [$transfer, $supervisor, $first, $second] = $this->accepted();
         $this->assign($supervisor, $transfer, $first);
+        RfpRates::ensureModelFeeReferences();
         $this->actingAs($first)->post(route('rfp.store'), [
             'request_type' => LtoRequestWorkflow::REGISTRATION, 'brand' => 'HONDA', 'from_region' => 'SOUTH LUZON',
             'payment_mode' => 'Check', 'check_pay_to' => RfpRates::forArea('SOUTH LUZON')['payee'],
@@ -259,11 +260,11 @@ class SupervisorTransferAssignmentTest extends TestCase
         $this->get(route('rfp.registration.download', [$rfp, $item, $document]))->assertForbidden();
         $this->post(route('rfp.registration.upload', [$rfp, $item]), [])->assertForbidden();
         $this->post(route('rfp.registration.undo', [$rfp, $item, $document]))->assertForbidden();
-        $this->actingAs($second)->get(route('rfp.show', $rfp))->assertOk();
+        $this->actingAs($second)->followingRedirects()->get(route('rfp.show', $rfp))->assertOk();
         $this->get(route('rfp.registration.download', [$rfp, $item, $document]))->assertOk()->assertDownload('or.pdf');
         $this->assertSame($first->id, $rfp->fresh()->requested_by);
         $this->undo($supervisor, $transfer);
-        $this->actingAs($first)->get(route('rfp.show', $rfp))->assertOk();
+        $this->actingAs($first)->followingRedirects()->get(route('rfp.show', $rfp))->assertOk();
         $this->actingAs($second)->get(route('rfp.show', $rfp))->assertForbidden();
     }
 

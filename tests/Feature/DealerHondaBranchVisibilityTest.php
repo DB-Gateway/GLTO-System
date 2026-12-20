@@ -46,7 +46,7 @@ class DealerHondaBranchVisibilityTest extends TestCase
             $this->get(route('lto.show', $record))->assertNotFound();
         }
         foreach ($ownRequests as $request) {
-            $this->get(route('rfp.show', $request))->assertOk();
+            $this->followingRedirects()->get(route('rfp.show', $request))->assertOk();
         }
         foreach ([...$otherRequests, $mixed] as $request) {
             $this->get(route('rfp.show', $request))->assertForbidden();
@@ -82,7 +82,7 @@ class DealerHondaBranchVisibilityTest extends TestCase
         $workflow = app(LtoRequestWorkflow::class);
         $this->assertEqualsCanonicalizing([$own->id, $uppercase->id], $workflow->visibleRecords($dealer)->pluck('id')->all());
         $this->assertEqualsCanonicalizing([$ownRequest->id, $uppercaseRequest->id], $workflow->visibleRequests($dealer)->pluck('id')->all());
-        $this->actingAs($dealer)->get(route('rfp.show', $ownRequest))->assertOk();
+        $this->actingAs($dealer)->followingRedirects()->get(route('rfp.show', $ownRequest))->assertOk();
         $this->get(route('rfp.show', $otherRequest))->assertForbidden();
     }
 

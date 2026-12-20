@@ -9,7 +9,7 @@ use App\Services\DealerReceivingStage;
 use App\Services\EmergencyUploadBackup;
 use App\Services\LtoRequestWorkflow;
 use App\Services\RequestActivityLock;
-use App\Services\VehicleReceipt;
+use App\Services\DealerReceiptWorkflow;
 use App\Support\NavigationContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -26,6 +26,15 @@ class DealerReceiptDocumentController extends Controller
         $this->authorizeRecord($request, $record);
         $stagesService = app(DealerReceivingStage::class);
         $rawSyncStages = $request->input('sync_stages');
+        // A saved receiving confirmation is a workflow lock. Check it before
+        // validating upload fields so replacement attempts cannot be masked by
+        // an unrelated missing/invalid file error.
+        if (! is_array($rawSyncStages) || $rawSyncStages === []) {
+            $preflightStage = $stagesService->resolve($record, $request->input('transmittal_stage'));
+            $stagesService->assertAvailable($record, $preflightStage);
+            abort_if($stagesService->saved($record, $preflightStage), 409,
+                'Undo the saved receiving confirmation before uploading or replacing receipt documents.');
+        }
         $validated = $request->validateWithBag('dealerReceiptDocuments', [
             'document_type' => ['required', Rule::in([DealerReceiptDocument::SIGNED_RECEIPT, DealerReceiptDocument::AUTHORIZATION_LETTER])],
             'document' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png',
@@ -51,7 +60,7 @@ class DealerReceiptDocumentController extends Controller
             abort_if($stagesService->saved($record, $stage), 409, 'Undo the saved receiving confirmation before uploading or replacing receipt documents.');
             $targetStages = [$stage];
         }
-        abort_unless(app(VehicleReceipt::class)->eligible($record), 404, 'Vehicle receipt is not available.');
+        abort_unless(app(DealerReceiptWorkflow::class)->eligible($record, $request->user()), 404, 'Dealer receiving is not available.');
         $baseDocumentType = $validated['document_type'];
         $validated['document_type'] = $stagesService->documentType($baseDocumentType, $stage);
 
@@ -84,7 +93,7 @@ class DealerReceiptDocumentController extends Controller
                             409, 'Undo the uploaded document before choosing a replacement.');
                         $stagesToUpload = [$stage];
                     }
-                    abort_unless(app(VehicleReceipt::class)->eligible($current), 404, 'Vehicle receipt is not available.');
+                    abort_unless(app(DealerReceiptWorkflow::class)->eligible($current, $request->user()), 404, 'Dealer receiving is not available.');
                     $file = $request->file('document');
                     $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
                     $name = preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?: 'document.'.$file->extension();
@@ -204,7 +213,7 @@ class DealerReceiptDocumentController extends Controller
                 $docsToDelete = collect([$current->dealerReceiptDocuments()->whereKey($document->id)->lockForUpdate()->firstOrFail()]);
             }
 
-            abort_unless(app(VehicleReceipt::class)->eligible($current), 404, 'Vehicle receipt is not available.');
+            abort_unless(app(DealerReceiptWorkflow::class)->eligible($current, $request->user()), 404, 'Dealer receiving is not available.');
             $files = [];
             foreach ($docsToDelete as $currentDocument) {
                 $docRow = $currentDocument->getAttributes();

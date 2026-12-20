@@ -24,7 +24,7 @@ class VehicleRegistrationController extends Controller
 
     public function activityStatus(Request $request, PaymentRequest $rfp): Response
     {
-        $this->authorizeDocumentViewer($request, $rfp);
+        $this->authorizeActivityViewer($request, $rfp);
         $conflict = $this->activityLock->checkRequest($rfp, $request->user());
 
         return response()->json([
@@ -35,6 +35,16 @@ class VehicleRegistrationController extends Controller
 
     public function acquireActivity(Request $request, PaymentRequest $rfp): Response
     {
+        $this->authorizeActivityViewer($request, $rfp);
+        $conflict = $this->activityLock->checkRequest($rfp, $request->user());
+        if ($conflict !== null) {
+            return response()->json([
+                'success' => false,
+                'in_conflict' => true,
+                'conflict' => $conflict,
+            ], 422);
+        }
+
         $this->authorizeProcessor($request, $rfp);
         $action = (string) $request->input('action', 'uploading registration documents');
         $conflict = $this->activityLock->acquireRequest($rfp, $request->user(), $action);
@@ -56,8 +66,11 @@ class VehicleRegistrationController extends Controller
 
     public function store(Request $request, PaymentRequest $rfp, PaymentRequestItem $item): Response
     {
+        $this->authorizeActivityViewer($request, $rfp);
+        $this->assertRequestActivityAvailable($rfp, $request);
         $this->authorizeProcessor($request, $rfp);
         $this->assertOwnership($rfp, $item);
+        abort_if($item->record?->isDestinationReturnedTransferViewer($request->user()) || $rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer records are view-only for the destination area.');
 
         $keepActivityLock = $request->boolean('keep_activity_lock');
 
@@ -165,6 +178,7 @@ class VehicleRegistrationController extends Controller
     {
         $this->authorizeProcessor($request, $rfp);
         $this->assertOwnership($rfp, $item);
+        abort_if($item->record?->isReadOnlyReturnedTransferFor($request->user()) || $rfp->isReadOnlyReturnedTransferFor($request->user()), 403, 'Returned transfer records are view-only for the destination area.');
         $request->validate([
             'has_physical_plate' => ['required', 'boolean'],
             'physical_plate_confirmed' => ['accepted'],
@@ -217,6 +231,7 @@ class VehicleRegistrationController extends Controller
     {
         $this->authorizeProcessor($request, $rfp);
         $this->assertOwnership($rfp, $item);
+        abort_if($item->record?->isReadOnlyReturnedTransferFor($request->user()) || $rfp->isReadOnlyReturnedTransferFor($request->user()), 403, 'Returned transfer records are view-only for the destination area.');
         $request->validate([
             'has_original_cr' => ['required', 'boolean'],
             'original_cr_confirmed' => ['accepted'],
@@ -283,6 +298,7 @@ class VehicleRegistrationController extends Controller
     {
         $this->authorizeProcessor($request, $rfp);
         $this->assertOwnership($rfp, $item);
+        abort_if($item->record?->isDestinationReturnedTransferViewer($request->user()) || $rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer records are view-only for the destination area.');
         return $this->activityLock->runWithRequestLock($rfp, $request->user(), $reopen ? 'reopening registration request' : 'saving registration request', function () use ($request, $rfp, $item, $reopen) {
             return $this->mutate($rfp, function () use ($rfp, $item, $request, $reopen) {
                 $itemBefore = ['registration_correction_requested_at' => $item->registration_correction_requested_at?->toDateTimeString()];
@@ -309,6 +325,7 @@ class VehicleRegistrationController extends Controller
     {
         $this->authorizeProcessor($request, $rfp);
         $this->assertOwnership($rfp, $item, $document);
+        abort_if($item->record?->isDestinationReturnedTransferViewer($request->user()) || $rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer records are view-only for the destination area.');
 
         return $this->activityLock->runWithRequestLock($rfp, $request->user(), 'removing a registration document', function () use ($request, $rfp, $item, $document) {
             return $this->mutate($rfp, function () use ($rfp, $item, $document, $request) {
@@ -409,6 +426,7 @@ class VehicleRegistrationController extends Controller
         $user = $request->user();
         abort_unless($this->isActive($request) && ($user->isLTOSupervisor() || $user->isLTOStaff()), 403);
         $this->ensureScopedRequestVisible($rfp, $request);
+        abort_if($rfp->isDestinationReturnedTransferFor($user), 403, 'Returned transfer records are view-only for the destination area.');
         $request->validate(['verified' => 'accepted'], [
             'verified.accepted' => 'Confirm that you have verified all documents are accurate before finishing this request.',
         ]);
@@ -445,6 +463,7 @@ class VehicleRegistrationController extends Controller
     {
         $this->authorizeSupervisor($request, $rfp);
         $this->assertOwnership($rfp, $item);
+        abort_if($item->record?->isDestinationReturnedTransferViewer($request->user()) || $rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer records are view-only for the destination area.');
 
         return $this->activityLock->runWithRequestLock($rfp, $request->user(), 'verifying registration documents', function () use ($rfp, $item, $request) {
             return $this->mutate($rfp, function () use ($rfp, $item, $request) {
@@ -472,6 +491,7 @@ class VehicleRegistrationController extends Controller
     public function close(Request $request, PaymentRequest $rfp): Response
     {
         $this->authorizeSupervisor($request, $rfp);
+        abort_if($rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer records are view-only for the destination area.');
 
         return $this->activityLock->runWithRequestLock($rfp, $request->user(), 'closing registration request', function () use ($rfp, $request) {
             return $this->mutate($rfp, function () use ($rfp, $request) {
@@ -507,6 +527,41 @@ class VehicleRegistrationController extends Controller
         abort_unless($this->isActive($request)
             && ($user->canProcessLTO() || $user->isDealerPortalViewer() || $user->isDealerGM() || $user->isCNC() || $user->isLTOAdmin() || $user->isGM() || (int) $rfp->requested_by === (int) $user->id), 403);
         $this->ensureScopedRequestVisible($rfp, $request, $item);
+    }
+
+    /**
+     * Activity polling is intentionally broader than document viewing for LTO
+     * processors: every active processor in the request's area must be able to
+     * see an existing lock held by a colleague, even when the request itself is
+     * assigned to somebody else. Mutating endpoints continue to use the
+     * narrower processor authorization below.
+     */
+    private function authorizeActivityViewer(Request $request, PaymentRequest $rfp): void
+    {
+        $user = $request->user();
+        abort_unless($this->isActive($request), 403);
+
+        if ($user && ($user->isLTOStaff() || $user->isLTOSupervisor())) {
+            abort_unless($user->canAccessArea((string) $rfp->from_region), 403);
+
+            return;
+        }
+
+        $this->authorizeDocumentViewer($request, $rfp);
+    }
+
+    private function assertRequestActivityAvailable(PaymentRequest $rfp, Request $request): void
+    {
+        $conflict = $this->activityLock->checkRequest($rfp, $request->user());
+        if ($conflict === null) {
+            return;
+        }
+
+        $otherUser = $conflict['user_name'] ?? 'Another user';
+        $otherAction = $conflict['action'] ?? 'updating';
+        throw ValidationException::withMessages([
+            'registration' => "Another user ({$otherUser}) is currently {$otherAction} on this request. Please wait until they finish to prevent conflicts.",
+        ]);
     }
 
     private function authorizeProcessor(Request $request, PaymentRequest $rfp): void

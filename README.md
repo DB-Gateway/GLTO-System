@@ -168,14 +168,14 @@ Run `php artisan users:ensure-cnc` to assign the existing CNC account to Luzon a
 
 CNC accounts can access vehicles and their documents only within their assigned group's processing areas.
 
-- **Luzon** covers NCR, South Luzon, North Luzon, Palawan, and Camarines Sur.
-- **VisMin (Visayas-Mindanao)** covers Negros, Isabela, Cagayan de Oro, Davao, and Cebu.
+- **Luzon** covers NCR, South Luzon, North Luzon, Palawan, Isabela, and Camarines Sur.
+- **VisMin (Visayas-Mindanao)** covers Negros, Cagayan de Oro, Davao, and Cebu.
 
 Run `php artisan test --filter=CncProvisioningTest` for account provisioning checks.
 
 ## GM account
 
-Run `php artisan users:ensure-gm` after applying migrations to provision a GM account when none exists. It prints the new username, email, and random password once. Repeating the command preserves an existing GM account and its credentials. ITAdmin can also assign the GM role through User Accounts.
+Run `php artisan users:ensure-gm` after applying migrations to provision one active, read-only GM account per dealership branch. Existing GM credentials are preserved; obsolete branch accounts are retired. If a branch's canonical username or email is already occupied, the command assigns a stable numeric suffix. ITAdmin can also assign the GM role through User Accounts.
 
 GM accounts can review the dashboard, vehicle records, and RFPs, and export CSV/XLSX/PDF files. They can update their own profile/password. Server-side route checks block fee management, record creation, imports, operational edits, approvals, deletions, and user management. Fee management is limited to active LTO Admins, including when an ITAdmin, Dealer, or GM opens the URL directly.
 

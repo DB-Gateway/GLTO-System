@@ -134,7 +134,7 @@ class ShortPaymentNoDocumentPrerequisiteTest extends TestCase
             'model' => 'CITY',
             'customer' => 'MARIA SANTOS',
             'status' => 'Closed',
-            'yana_status' => 'Closed',
+            'yana_status' => 'Registered',
             'imported_closed_at' => now(),
             'imported_closed_by' => $this->staff->id,
             'has_physical_plate' => false,

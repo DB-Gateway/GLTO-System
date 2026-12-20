@@ -18,12 +18,17 @@ class DealerReceiptWorkflow
             ->whereKey($record->id)->exists();
     }
 
-    public function eligibleUnits(Builder $query, ?User $user = null): Builder
+    public function eligibleUnits(
+        Builder $query,
+        ?User $user = null,
+        ?array $visibleRecordIds = null,
+        ?array $visibleRequestIds = null,
+    ): Builder
     {
         if ($user?->isDealerPortalViewer()) {
-            $query->whereIn('lto_records.id', $this->workflow->visibleRecords($user)->select('lto_records.id'))
+            $query->whereIn('lto_records.id', $visibleRecordIds ?? $this->workflow->visibleRecords($user)->select('lto_records.id'))
                 ->withoutActiveDestinationTransfer();
-            $this->workflow->withoutInaccessiblePaymentRequests($query, $user);
+            $this->workflow->withoutInaccessiblePaymentRequests($query, $user, $visibleRequestIds);
         }
 
         $signed = fn (Builder $form) => $form
@@ -39,9 +44,14 @@ class DealerReceiptWorkflow
             });
     }
 
-    public function completedUnits(Builder $query, ?User $user = null): Builder
+    public function completedUnits(
+        Builder $query,
+        ?User $user = null,
+        ?array $visibleRecordIds = null,
+        ?array $visibleRequestIds = null,
+    ): Builder
     {
-        return $this->eligibleUnits($query, $user)
+        return $this->eligibleUnits($query, $user, $visibleRecordIds, $visibleRequestIds)
             ->where('lto_records.has_physical_plate', true)
             ->where(function (Builder $plateTransmitted) {
                 $plateTransmitted
@@ -240,12 +250,25 @@ class DealerReceiptWorkflow
 
     public function doneRequests(Builder $query, ?User $user = null): Builder
     {
+        $visibleRequestIds = null;
+        $visibleRecordIds = null;
         if ($user?->isDealerPortalViewer()) {
-            $query->whereIn('payment_requests.id', $this->workflow->visibleRequests($user)->select('payment_requests.id'));
+            // Materialize both visibility boundaries once. Reusing the full
+            // visibleRequests() and visibleRecords() subqueries inside the
+            // per-item completedUnits() check can exceed SQLite's parser
+            // stack limit on the vehicle index.
+            $visibleRequestIds = $this->workflow->visibleRequests($user)->pluck('payment_requests.id')->all();
+            $visibleRecordIds = $this->workflow->visibleRecords($user)->pluck('lto_records.id')->all();
+            $query->whereIn('payment_requests.id', $visibleRequestIds);
         }
 
         return $this->workflow->closedRegistrationRequests($query)
             ->whereDoesntHave('items', fn (Builder $items) => $items
-                ->whereDoesntHave('record', fn (Builder $records) => $this->completedUnits($records, $user)));
+                ->whereDoesntHave('record', fn (Builder $records) => $this->completedUnits(
+                    $records,
+                    $user,
+                    $visibleRecordIds,
+                    $visibleRequestIds,
+                )));
     }
 }

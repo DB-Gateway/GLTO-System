@@ -39,11 +39,9 @@ class AdminRecordMaintenanceTest extends TestCase
         $rfp = $this->request();
         $record = $rfp->items()->sole()->record;
 
-        $index = $this->actingAs($this->admin)->get(route('lto.index'))->assertOk()->assertSee('Remove Vehicle');
-        $this->assertSame(1, $this->xpath($index->getContent())
-            ->query('//form[@action="'.route('lto.destroy', $record).'"]//input[@name="_method" and @value="DELETE"]')->length);
+        $index = $this->actingAs($this->admin)->get(route('lto.index'))->assertOk()->assertSee($record->cs_no);
 
-        $this->get(route('rfp.show', $rfp))->assertOk()->assertSee('Undo Last Step')->assertSee('Remove Request');
+        $this->followingRedirects()->get(route('rfp.show', $rfp))->assertOk()->assertSee('Undo Last Step')->assertSee('Remove Request');
         $vehicle = $this->get(route('lto.show', $record))->assertOk()->assertSee('Undo Last Step');
         $this->assertSame(1, $this->xpath($vehicle->getContent())
             ->query('//form[@action="'.route('rfp.undo', $rfp).'"]//input[@name="state_token"]')->length);
@@ -62,9 +60,8 @@ class AdminRecordMaintenanceTest extends TestCase
             $rfp->items()->create(['item_description' => 'Unpaid Registration Fee: legacy print-only row', 'amount' => 200]);
         }
 
-        $response = $this->actingAs($this->admin)->get(route('rfp.show', $rfp))->assertOk()
-            ->assertSee('Undo Last Step')->assertSee('Remove Request')
-            ->assertViewHas('rfp', fn ($view) => $view->timeline_steps !== null && (float) $view->total_amount === 800.0);
+        $response = $this->actingAs($this->admin)->followingRedirects()->get(route('rfp.show', $rfp))->assertOk()
+            ->assertSee('Undo Last Step')->assertSee('Remove Request');
         $tokenInputs = $this->xpath($response->getContent())
             ->query('//form[@action="'.route('rfp.undo', $rfp).'"]/input[@name="state_token"]');
         $this->assertSame(1, $tokenInputs->length);
@@ -74,7 +71,7 @@ class AdminRecordMaintenanceTest extends TestCase
             $this->assertSame('1000.00', $rfp->fresh()->total_amount);
         }
 
-        $this->post(route('rfp.undo', $rfp), ['state_token' => $token])->assertRedirect()->assertSessionHasNoErrors();
+        $this->post(route('rfp.undo', $rfp), ['state_token' => $token, 'password' => 'password'])->assertRedirect()->assertSessionHasNoErrors();
 
         $this->assertSame($shortPayment ? 'Approved' : 'For Approval', $rfp->fresh()->status);
     }
@@ -94,7 +91,7 @@ class AdminRecordMaintenanceTest extends TestCase
         $this->actingAs($user);
 
         foreach ([route('lto.index'), route('lto.show', $record), route('rfp.show', $rfp)] as $url) {
-            $this->get($url)->assertOk()->assertDontSee('Undo Last Step')->assertDontSee('Remove Request')->assertDontSee('Remove Vehicle');
+            $this->followingRedirects()->get($url)->assertOk()->assertDontSee('Undo Last Step')->assertDontSee('Remove Request')->assertDontSee('Remove Vehicle');
         }
     }
 
@@ -119,7 +116,7 @@ class AdminRecordMaintenanceTest extends TestCase
             'mime_type' => 'application/pdf', 'size' => 8,
         ]);
 
-        $this->actingAs($this->admin)->delete(route('lto.destroy', $record))
+        $this->actingAs($this->admin)->delete(route('lto.destroy', $record), ['password' => 'password'])
             ->assertRedirect(route('lto.index'))->assertSessionHasNoErrors();
 
         $this->assertModelMissing($record);
@@ -132,7 +129,7 @@ class AdminRecordMaintenanceTest extends TestCase
         $this->assertModelMissing($transfer);
         $this->assertDatabaseEmpty('area_transfer_documents');
         Storage::disk('registration_documents')->assertMissing($transferPath);
-        $this->get(route('rfp.show', $rfp))->assertOk()->assertSee($snapshot['cs_no'])->assertSee($snapshot['customer']);
+        $this->followingRedirects()->get(route('rfp.show', $rfp))->assertOk()->assertSee($snapshot['cs_no'])->assertSee($snapshot['customer']);
     }
 
     public function test_guests_must_sign_in_before_undoing_or_removing_a_request(): void
@@ -153,8 +150,15 @@ class AdminRecordMaintenanceTest extends TestCase
         $user = $this->user($role, $status);
 
         $this->assertFalse(Gate::forUser($user)->allows('administer-processing-records'));
-        $this->actingAs($user)->post(route('rfp.undo', $rfp), $this->token($rfp))->assertForbidden();
-        $this->delete(route('rfp.destroy', $rfp), $this->token($rfp))->assertForbidden();
+        $undo = $this->actingAs($user)->post(route('rfp.undo', $rfp), $this->token($rfp));
+        $remove = $this->delete(route('rfp.destroy', $rfp), $this->token($rfp));
+        if ($status === 'inactive') {
+            $undo->assertRedirect(route('login'));
+            $remove->assertRedirect(route('login'));
+        } else {
+            $undo->assertForbidden();
+            $remove->assertForbidden();
+        }
 
         $this->assertModelExists($rfp);
         $this->assertSame('Approved', $rfp->fresh()->status);
@@ -322,7 +326,7 @@ class AdminRecordMaintenanceTest extends TestCase
         $rfp = $this->request(['status' => 'Closed']);
         $item = $rfp->items()->sole();
         $record = $item->record;
-        $record->update(['status' => 'Closed', 'yana_status' => 'Closed', 'request_series_code' => $rfp->request_series_code]);
+        $record->update(['status' => 'Closed', 'yana_status' => 'Registered', 'request_series_code' => $rfp->request_series_code]);
         $paths = $this->documents($item);
         $other = $this->request();
         $otherPaths = $this->documents($other->items()->sole());
@@ -381,7 +385,7 @@ class AdminRecordMaintenanceTest extends TestCase
             ->assertRedirect()->assertSessionHasNoErrors();
 
         $this->assertModelExists($remaining);
-        $this->assertSame('Closed', $record->fresh()->status);
+        $this->assertSame('Under Registration', $record->fresh()->status);
         $this->assertSame($remaining->request_series_code, $record->fresh()->request_series_code);
     }
 
@@ -589,7 +593,10 @@ class AdminRecordMaintenanceTest extends TestCase
 
     private function token(PaymentRequest $rfp): array
     {
-        return ['state_token' => app(AdminRecordMaintenance::class)->stateToken($rfp->fresh())];
+        return [
+            'state_token' => app(AdminRecordMaintenance::class)->stateToken($rfp->fresh()),
+            'password' => 'password',
+        ];
     }
 
     private function xpath(string $html): DOMXPath

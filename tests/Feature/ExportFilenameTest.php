@@ -54,14 +54,15 @@ class ExportFilenameTest extends TestCase
             'name' => 'Spoofed User',
         ])->assertOk()->assertDownload('GLS_LTO_Table_Export_2026-10-29_03-04-05_Alyssa_Export_User.xlsx');
         $this->get(route('lto.export'))->assertOk()
-            ->assertDownload('GLS_Vehicles_2026-10-29_03-04-05_Alyssa_Export_User.xlsx');
+            ->assertDownload('GLS_YANA_Released_Report_2026-10-29_03-04-05_Alyssa_Export_User.xlsx');
         foreach (['queue', 'timeline'] as $scope) {
             $this->get(route('rfp.export.list', ['scope' => $scope, 'timeline_status' => 'all']))->assertOk()
                 ->assertDownload('GLS_RFPs_2026-10-29_03-04-05_Alyssa_Export_User.xlsx');
         }
 
-        $this->get(route('lto.index'))->assertOk()->assertSee(
-            'data-export-filename="GLS_LTO_Table_Export_2026-10-29_03-04-05_Alyssa_Export_User.xlsx"', false);
+        $this->get(route('lto.index'))->assertOk()
+            ->assertSee('href="'.route('lto.export').'"', false)
+            ->assertSee('title="Export vehicle information for importing"', false);
     }
 
     public function test_rfp_pdf_export_keeps_its_request_number_and_uses_the_exporters_name(): void

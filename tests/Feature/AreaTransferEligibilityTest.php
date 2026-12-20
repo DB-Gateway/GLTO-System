@@ -34,12 +34,12 @@ class AreaTransferEligibilityTest extends TestCase
             'closed' => [['status' => 'Closed']],
             'finished' => [['status' => 'Finished']],
             'processed' => [['status' => 'LTO Processed']],
-            'uploaded closed status' => [['yana_status' => 'Closed']],
+            'uploaded closed status' => [['yana_status' => 'Registered']],
             'short payment tracker' => [['short_payment_status' => 'For Approval']],
             'paid short payment' => [['short_payment_status' => 'Paid']],
             'imported registration' => [['imported_closed_at' => '2026-10-28 08:00:00']],
             'normalized closed' => [['status' => ' closed ']],
-            'normalized uploaded closed' => [['yana_status' => ' closed ']],
+            'normalized uploaded registered' => [['yana_status' => ' registered ']],
             'unknown status' => [['status' => 'Unknown']],
         ];
     }

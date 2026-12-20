@@ -15,7 +15,6 @@
         let pending = false;
 
         function requestLocked() {
-            if (rfpConfirmations) return false;
             return form
                 ? form.dataset.registrationSaved === 'true' && form.dataset.registrationEditing !== 'true'
                 : control.dataset.originalCrRequestLocked === 'true';
@@ -30,11 +29,15 @@
         }
 
         function confirmationLocked() {
-            return requestLocked() && !transmittalFiled();
+            return !rfpConfirmations && requestLocked() && !transmittalFiled();
+        }
+
+        function undoLocked() {
+            return rfpConfirmations ? transmittalFiled() : requestLocked();
         }
 
         function updateButtons() {
-            const locked = requestLocked();
+            const locked = undoLocked();
             confirm.textContent = confirmed ? 'Yes' : 'Confirm';
             confirm.classList?.toggle('is-confirmed-yes', confirmed);
             if (confirm.dataset) {
@@ -63,7 +66,7 @@
                         cancelText: 'Keep previous value',
                     })
                     : window.confirm(dialogMessage);
-                if (!proceed || (requestLocked() && !(available && transmittalFiled())) || requestSaving()) return;
+                if (!proceed || (undoLocked() && !available) || requestSaving()) return;
 
                 control.setAttribute('aria-busy', 'true');
                 status.hidden = false;

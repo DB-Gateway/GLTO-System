@@ -239,16 +239,16 @@ class RequestConcurrencyLockTest extends TestCase
         // Release lock
         $lockService->releaseRequest($rfp, $this->staff1);
 
-        // Staff 2 can now confirm plate availability successfully
+        // The lock is gone, but record ownership isolation still prevents a
+        // colleague from editing Staff 1's vehicle directly.
         $this->actingAs($this->staff2)
             ->patchJson(route('lto.physical-plate.update', $record), [
                 'has_physical_plate' => true,
                 'physical_plate_confirmed' => true,
             ])
-            ->assertOk()
-            ->assertJson(['has_physical_plate' => true]);
+            ->assertNotFound();
 
-        $this->assertTrue($record->fresh()->has_physical_plate);
+        $this->assertFalse($record->fresh()->has_physical_plate);
     }
 
     public function test_rfp_approval_and_rejection_are_blocked_when_request_is_locked_by_staff(): void

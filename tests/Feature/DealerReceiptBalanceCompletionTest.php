@@ -136,8 +136,7 @@ class DealerReceiptBalanceCompletionTest extends TestCase
         $this->confirm($record, cr: false)->assertSessionHasNoErrors();
         $this->get(route('lto.show', $record))->assertOk()
             ->assertSee('data-receipt-complete="true"', false)
-            ->assertSee('Receiving Complete · COMPLETED')
-            ->assertSee('✓ Step 1 Complete')
+            ->assertDontSee('dealer-receipt-completion-status', false)
             ->assertSee('CR may remain pending while an outstanding balance remains.');
         $this->get(route('dashboard'))->assertOk()
             ->assertViewHas('registeredVehicleCount', 0)
@@ -148,8 +147,7 @@ class DealerReceiptBalanceCompletionTest extends TestCase
         $this->get(route('lto.show', $record))->assertOk()
             ->assertSee('data-requires-cr="true"', false)
             ->assertSee('data-receipt-complete="false"', false)
-            ->assertSee('Receiving Saved (Incomplete)')
-            ->assertSee('Step 1 Incomplete')
+            ->assertDontSee('dealer-receipt-completion-status', false)
             ->assertSee('The outstanding balance is 0.00. CR must also be received to complete this checklist.');
         $this->get(route('dashboard'))->assertOk()
             ->assertViewHas('registeredVehicleCount', 1)
@@ -160,8 +158,7 @@ class DealerReceiptBalanceCompletionTest extends TestCase
         $this->confirm($zeroBalanceRecord, cr: false)->assertSessionHasNoErrors();
         $this->get(route('lto.show', $zeroBalanceRecord))->assertOk()
             ->assertSee('data-receipt-complete="false"', false)
-            ->assertSee('Receiving Saved (Incomplete)')
-            ->assertSee('Step 1 Incomplete');
+            ->assertDontSee('dealer-receipt-completion-status', false);
     }
 
     public function test_dealer_checklist_exposes_financing_and_outstanding_balance_attributes_for_cr_caution_prompt(): void

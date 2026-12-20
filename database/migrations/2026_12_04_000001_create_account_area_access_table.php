@@ -12,13 +12,13 @@ return new class extends Migration
         'NCR' => ['LUZON'],
         'SOUTH LUZON' => ['LUZON', 'SOUTH LUZON'],
         'NORTH LUZON' => ['LUZON', 'NORTH LUZON'],
-        'PALAWAN' => ['VISMIN'],
+        'PALAWAN' => ['LUZON'],
         'NEGROS' => ['VISMIN'],
         'ISABELA' => ['LUZON', 'NORTH LUZON'],
         'CAGAYAN DE ORO' => ['VISMIN'],
         'DAVAO' => ['VISMIN'],
         'CEBU' => ['VISMIN'],
-        'CAMARINES SUR' => ['VISMIN'],
+        'CAMARINES SUR' => ['LUZON'],
     ];
 
     public function up(): void

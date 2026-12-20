@@ -585,12 +585,12 @@ class PartialOtherLtoDeptTransmittalTest extends TestCase
             ])
             ->assertOk();
 
-        // Destination Supervisor sees Create Transmittal button on transfer show and transmits Physical Plate via Other LTO Dept.
+        // Transfer show no longer exposes the return-transmittal action button.
         $this->actingAs($destinationSupervisor)
             ->followingRedirects()
             ->get(route('transfers.show', $transfer))
             ->assertOk()
-            ->assertSee('Create Transmittal to SOUTH LUZON LTO');
+            ->assertDontSee('Create Transmittal to SOUTH LUZON LTO');
 
         $this->actingAs($destinationSupervisor)
             ->post(route('customer-transmittals.store'), $prepare)
@@ -641,20 +641,30 @@ class PartialOtherLtoDeptTransmittalTest extends TestCase
             ->post(route('customer-transmittals.upload', $step3), ['document' => $this->pdf('post-accept-step3-orig-cr.pdf')])
             ->assertSessionHasNoErrors();
 
-        // All 4 documents are now confirmed & transmitted by Destination -> vehicle leaves Destination's active records!
+        // All 4 documents are now confirmed & transmitted by Destination -> vehicle remains visible to Destination as view-only (completed transmittal, not pending).
         $this->actingAs($destinationSupervisor)
             ->get(route('lto.index'))
             ->assertOk()
-            ->assertDontSee($record->cs_no);
+            ->assertSee($record->cs_no);
         $this->actingAs($destinationStaff)
             ->get(route('lto.index'))
             ->assertOk()
-            ->assertDontSee($record->cs_no);
+            ->assertSee($record->cs_no);
         $this->actingAs($destinationSupervisor)
             ->get(route('dashboard'))
             ->assertOk()
             ->assertViewHas('registrationPendingCount', 0)
-            ->assertViewHas('pendingTransitCount', 0);
+            ->assertViewHas('pendingTransitCount', 0)
+            ->assertViewHas('transmittedCount', 1);
+        $this->actingAs($destinationSupervisor)
+            ->get(route('lto.edit', $record))
+            ->assertForbidden();
+        $this->actingAs($destinationStaff)
+            ->patchJson(route('rfp.registration.physical-plate', [$rfp, $item]), [
+                'has_physical_plate' => false,
+                'physical_plate_confirmed' => true,
+            ])
+            ->assertForbidden();
 
         // Origin sees all 3 Other LTO Dept. transmittals and can finish transmitting Plate + Original CR to Dealer.
         $this->assertCount(3, $transfer->fresh()->resolvedReturnTransmittals());

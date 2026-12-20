@@ -1037,13 +1037,20 @@
                 <tr>
                     <th scope="col" data-column-key="cs-no" data-default-width="160" data-min-width="130">CS No.</th>
                     <th scope="col" data-column-key="brand-model" data-default-width="210" data-min-width="180">Brand & Model</th>
-                    <th scope="col" data-column-key="branch-region" data-default-width="200" data-min-width="170">Branch / Region</th>
+                    @if($cncDashboard || $dealerDashboard)
+                        <th scope="col" data-column-key="mv-file-no" data-default-width="180" data-min-width="150">MV File No.</th>
+                    @else
+                        <th scope="col" data-column-key="branch-region" data-default-width="200" data-min-width="170">Branch / Region</th>
+                    @endif
                     <th scope="col" data-column-key="customer" data-default-width="240" data-min-width="180">Customer</th>
                     <th scope="col" data-column-key="release-date" data-default-width="150" data-min-width="130">Release Date</th>
-                    @if($cncDashboard)
-                        <th scope="col" data-column-key="outstanding-balance" data-default-width="180" data-min-width="150">Outstanding Balance</th>
+                    @if($cncDashboard || $dealerDashboard)
+                        <th scope="col" data-column-key="plate-number" data-default-width="170" data-min-width="140">Plate Number</th>
                     @else
                         <th scope="col" data-column-key="total-initial-fee" data-default-width="180" data-min-width="150">Total Initial Fee</th>
+                    @endif
+                    @if($cncDashboard)
+                        <th scope="col" data-column-key="outstanding-balance" data-default-width="180" data-min-width="150">Outstanding Balance</th>
                     @endif
                 </tr>
             </thead>
@@ -1095,21 +1102,28 @@
                                 </div>
                             </div>
                         </td>
-                        <td>
-                            <div>{{ $rec->branch ?: 'N/A' }}</div>
-                            <div style="font-size: 11px; color: #64748b;">{{ $rec->region }}</div>
-                        </td>
+                        @if($cncDashboard || $dealerDashboard)
+                            <td>{{ $rec->mv_file_no ?: '-' }}</td>
+                        @else
+                            <td>
+                                <div>{{ $rec->branch ?: 'N/A' }}</div>
+                                <div style="font-size: 11px; color: #64748b;">{{ $rec->region }}</div>
+                            </td>
+                        @endif
                         <td>{{ $rec->customer }}</td>
                         <td>{{ $rec->release_date?->format('M d, Y') ?: '-' }}</td>
-                        @if($cncDashboard)
-                            <td><strong>₱{{ number_format((float) ($rec->outstanding_balance ?? 0), 2) }}</strong></td>
+                        @if($cncDashboard || $dealerDashboard)
+                            <td>{{ $rec->plate_assignment ?: '-' }}</td>
                         @else
                             <td><strong>₱{{ number_format($rec->total_fee, 2) }}</strong></td>
+                        @endif
+                        @if($cncDashboard)
+                            <td><strong>₱{{ number_format((float) ($rec->outstanding_balance ?? 0), 2) }}</strong></td>
                         @endif
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="6" style="text-align: center; padding: 24px; color: #64748b;"><div class="lto-table-empty-state">No vehicles recorded yet.</div></td>
+                        <td colspan="{{ $cncDashboard ? 7 : 6 }}" style="text-align: center; padding: 24px; color: #64748b;"><div class="lto-table-empty-state">No vehicles recorded yet.</div></td>
                     </tr>
                 @endforelse
             </tbody>

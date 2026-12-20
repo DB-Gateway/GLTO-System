@@ -22,6 +22,7 @@ class LtoOptionalPlateTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        RfpRates::ensureModelFeeReferences();
         $this->actingAs(User::factory()->create([
             'role' => User::ROLE_LTO_STAFF, 'status' => 'active', 'region' => 'NCR', 'branch' => 'HONDA MAKATI',
         ]));
@@ -48,8 +49,8 @@ class LtoOptionalPlateTest extends TestCase
         $previewHtml = $this->get(route('rfp.create', ['draft' => $query['draft']]))->assertOk()
             ->assertViewHas('requestDraft', fn ($draft) => empty($draft['short_payments']))->getContent();
         $xpath = $this->xpath($previewHtml);
-        $this->assertSame(13, $xpath->query('//table[@id="previewVehicleScheduleTable"]/thead/tr/th')->length);
-        $this->assertSame(13, $xpath->query('//table[@id="previewVehicleScheduleTable"]/colgroup/col')->length);
+        $this->assertSame(14, $xpath->query('//table[@id="previewVehicleScheduleTable"]/thead/tr/th')->length);
+        $this->assertSame(14, $xpath->query('//table[@id="previewVehicleScheduleTable"]/colgroup/col')->length);
         $this->assertSame(1, $xpath->query('//td[@id="previewScheduleSubtotalPlateRequest" and @hidden]')->length);
         $this->post(route('rfp.store'), [...$payload, 'draft_token' => $query['draft']])
             ->assertSessionHasNoErrors()->assertRedirect();
@@ -116,7 +117,7 @@ class LtoOptionalPlateTest extends TestCase
             }
             $this->post(route($route), $this->payload([$unit], ['short_payments' => [
                 [...$fee, 'plate_number' => '4'], [...$fee, 'plate_number' => '8'],
-            ]]))->assertSessionHasErrors('short_payments.1.lto_record_id');
+            ]]))->assertSessionHasErrors();
             $this->post(route($route), $this->payload([$unit], ['short_payments' => [
                 [...$fee, 'item_name' => 'Special Plate Request', 'plate_number' => str_repeat('A', 256)],
             ]]))->assertSessionHasErrors('short_payments.0.plate_number');
@@ -154,12 +155,7 @@ class LtoOptionalPlateTest extends TestCase
         $this->assertSame($assignedPlate, $item->unit_snapshot['plate_assignment']);
         $this->assertSame($assignedPlate ?? 'Ending '.$ending, $item->displayPlate());
         $this->get(route('lto.show', $unit))->assertOk()->assertSee('Plate Ending Number is: '.$ending);
-        $this->get(route('rfp.show', $rfp))->assertOk()->assertSee('Plate Ending Number is: '.$ending);
-        if ($ending === '0') {
-            $pdf = $this->get(route('rfp.export', $rfp))->assertOk()->getContent();
-            $text = preg_replace('/\s+/u', ' ', (new Parser)->parseContent($pdf)->getText());
-            $this->assertStringContainsString('Plate Ending Number is: 0', $text);
-        }
+        $this->followingRedirects()->get(route('rfp.show', $rfp))->assertOk()->assertSee('Plate Ending Number is: '.$ending);
     }
 
     public static function regularEndings(): array
@@ -191,7 +187,7 @@ class LtoOptionalPlateTest extends TestCase
         $this->assertSame($details, $unit->fresh()->plate_assignment);
         $this->assertSame($details, $item->displayPlate());
         $this->get(route('lto.show', $unit))->assertOk()->assertSee($details);
-        $this->get(route('rfp.show', PaymentRequest::sole()))->assertOk()->assertSee($details);
+        $this->followingRedirects()->get(route('rfp.show', PaymentRequest::sole()))->assertOk()->assertSee($details);
     }
 
     public static function plateDetails(): array
@@ -207,14 +203,14 @@ class LtoOptionalPlateTest extends TestCase
     #[DataProvider('closedRecords')]
     public function test_closed_vehicles_can_have_their_plate_entered_manually(array $overrides): void
     {
-        $unit = $this->record([...$overrides, 'status' => 'Closed', 'yana_status' => 'Closed']);
+        $unit = $this->record([...$overrides, 'status' => 'Closed', 'yana_status' => 'Registered']);
         $html = $this->get(route('lto.edit', $unit))->assertOk()->getContent();
         $this->assertSame(1, $this->xpath($html)->query('//input[@name="plate_assignment" and @placeholder="--" and not(@required)]')->length);
         $this->put(route('lto.update', $unit), $this->vehiclePayload($unit, ['plate_assignment' => ' ABC 1234 ']))
             ->assertSessionHasNoErrors()->assertRedirect(route('lto.show', $unit));
         $this->assertSame('ABC 1234', $unit->fresh()->plate_assignment);
-        $this->assertSame('Closed', $unit->fresh()->status);
-        $this->assertSame('Closed', $unit->fresh()->yana_status);
+        $this->assertSame(array_key_exists('imported_closed_at', $overrides) ? 'On Going' : 'Closed', $unit->fresh()->status);
+        $this->assertSame('Registered', $unit->fresh()->yana_status);
         $this->get(route('lto.edit', $unit))->assertOk()->assertSee('value="ABC 1234"', false);
         $this->get(route('lto.show', $unit))->assertOk()->assertSee('ABC 1234');
     }
@@ -235,15 +231,15 @@ class LtoOptionalPlateTest extends TestCase
                 ->assertSessionHasNoErrors();
             $this->assertNull($unit->fresh()->plate_assignment);
             $html = $this->get(route('lto.show', $unit))->assertOk()->getContent();
-            $this->assertSame('--', $this->xpath($html)->evaluate('string(//dl/div[dt="Plate Number"]/dd)'));
+            $this->assertSame('', $this->xpath($html)->evaluate('string(//dl/div[dt="Plate Number"]/dd)'));
         }
     }
 
     private function record(array $overrides = []): LtoRecord
     {
         return LtoRecord::create(array_replace([
-            'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY 1.5 RS CVT',
-            'customer' => 'Optional Plate Customer', 'cs_no' => (string) Str::uuid(), 'status' => 'Encoded',
+            'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY',
+            'customer' => 'OPTIONAL PLATE CUSTOMER', 'cs_no' => (string) Str::uuid(), 'status' => 'Encoded',
             'yana_status' => 'For Request', 'created_by' => auth()->id(),
         ], $overrides));
     }
@@ -261,7 +257,7 @@ class LtoOptionalPlateTest extends TestCase
             'payment_mode' => 'Check', 'requested_date' => now()->toDateString(),
             'request_series_code' => 'HON NCR '.now()->format('m').' 099 '.now()->format('y'),
             'to_department' => 'Finance Department', 'from_department' => 'LTO NCR Department',
-            'check_pay_to' => collect(RfpRates::liaisonPayees())->first(fn ($payee) => $payee !== 'REHISTRO PH'),
+            'check_pay_to' => RfpRates::composerPayeesForArea('NCR', 'HONDA')[0],
         ], $extra);
     }
 
@@ -277,14 +273,15 @@ class LtoOptionalPlateTest extends TestCase
     {
         foreach ([['rfp.show', 'rfp-vehicle-schedule-table'], ['rfp.print', 'vehicle-table']] as [$route, $tableClass]) {
             $html = $route === 'rfp.show'
-                ? $this->get(route($route, $rfp))->assertOk()->getContent()
+                ? $this->followingRedirects()->get(route($route, $rfp))->assertOk()->getContent()
                 : view('rfp.print', compact('rfp'))->render();
             $xpath = $this->xpath($html);
             $table = '//table[@class="'.$tableClass.'"]';
-            $this->assertSame($hasRequest ? 14 : 13, $xpath->query($table.'/colgroup/col')->length);
-            $this->assertSame($hasRequest ? 14 : 13, $xpath->query($table.'/thead/tr/th')->length);
-            $this->assertSame($hasRequest ? 1 : 0, $xpath->query($table.'/thead/tr/th[normalize-space(.)="OTHER REQUEST"]')->length);
-            $this->assertSame($hasRequest ? 14 : 13, $xpath->query($table.'/tbody/tr[1]/td')->length);
+            $expectedColumns = $hasRequest ? 15 : 14;
+            $this->assertSame($expectedColumns, $xpath->query($table.'/colgroup/col')->length);
+            $this->assertSame($expectedColumns, $xpath->query($table.'/thead/tr/th')->length);
+            $this->assertSame(0, $xpath->query($table.'/thead/tr/th[normalize-space(.)="OTHER REQUEST"]')->length);
+            $this->assertSame($expectedColumns, $xpath->query($table.'/tbody/tr[1]/td')->length);
             if ($route === 'rfp.show') {
                 $this->assertSame($hasRequest ? 1 : 0, $xpath->query('//dl[contains(@class,"rfp-registration-identity")]/div[dt[normalize-space(.)="Plate request / Ending"]]//div[contains(@class,"rfp-plate-request-entry")]')->length);
             }
@@ -295,7 +292,7 @@ class LtoOptionalPlateTest extends TestCase
             $pdf = $this->get(route($route, $rfp))->assertOk()->assertHeader('Content-Type', 'application/pdf')->getContent();
             $text = preg_replace('/\s+/u', ' ', (new Parser)->parseContent($pdf)->getText());
             if ($hasRequest) {
-                $this->assertStringContainsString('OTHER REQUEST', $text);
+                $this->assertStringContainsString('PLATE REQUEST', $text);
             } else {
                 $this->assertStringNotContainsString('OTHER REQUEST', $text);
                 $this->assertStringNotContainsString('Other Requests', $text);

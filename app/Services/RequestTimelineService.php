@@ -677,7 +677,7 @@ class RequestTimelineService
             ];
         }
 
-        return $this->applyLifecycleProgress($steps, in_array($rfp->status, ['Cancelled', 'Rejected'], true), $user);
+        return $this->applyLifecycleProgress($steps, in_array($rfp->status, ['Cancelled', 'Rejected', 'Finished'], true), $user);
     }
 
     /**
@@ -1075,7 +1075,9 @@ class RequestTimelineService
 
         $documentsComplete = $progressItem?->registrationDocumentsComplete() ?? $record->registrationDocumentsComplete();
         $awaitingShortPaymentGeneration = ($registrationProgress?->isExpectingShortPayment() ?? false)
-            || (strtoupper(trim((string) $record->status)) === 'FOR SHORT PAYMENT' && ! ($registrationProgress?->hasActiveOrSettledShortPayment() ?? false));
+            || (strtoupper(trim((string) $record->status)) === 'FOR SHORT PAYMENT'
+                && ! ($registrationProgress?->hasActiveOrSettledShortPayment() ?? false)
+                && ! $record->hasDestinationTransferShortPayment());
         $isDocStepCompleted = $documentsComplete && $record->has_original_cr && ($isCncViewer || $record->has_physical_plate) && ! $awaitingShortPaymentGeneration;
         $isDocStepCurrent = ! $isDocStepCompleted && ($docs->isNotEmpty()
             || $awaitingShortPaymentGeneration
@@ -1117,7 +1119,7 @@ class RequestTimelineService
 
         $isClosed = $isDocStepCompleted && ! ($registrationProgress?->hasUnpaidShortPayments() ?? false) && ($isCncViewer
             || in_array(strtoupper(trim((string) $record->status)), ['CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'LTO PROCESSED'], true)
-            || in_array(strtoupper(trim((string) $record->yana_status)), ['CLOSED', 'COMPLETED', 'REGISTERED'], true)
+            || strtoupper(trim((string) $record->yana_status)) === 'REGISTERED'
             || ($registrationRfp && in_array($registrationRfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true)));
         if ($acceptedTransfer && $registrationProgress) {
             $isClosed = $isDocStepCompleted
@@ -1261,7 +1263,7 @@ class RequestTimelineService
             ],
         ];
 
-        if ($accepted) {
+        if ($accepted && ! $record->isDestinationReturnedTransferViewer($user)) {
             $steps['transmittal'] = [...$this->customerTransmittalStep(collect([$record]), $user, $record->cs_no), 'section' => 'transmittal'];
         }
 

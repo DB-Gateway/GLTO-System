@@ -254,7 +254,7 @@ class PendingVehicleImport
         return $this->withTokenLock($token, function () use ($request, $token, $row, $type) {
             $preview = $this->get($request, $token);
             $closedRow = collect($preview['rows'] ?? [])->first(fn ($entry) => (int) ($entry['row'] ?? 0) === $row
-                && in_array(($entry['values']['yana_status'] ?? null), ['Completed', 'Registered', 'Closed'], true));
+                && ($entry['values']['yana_status'] ?? null) === 'Registered');
             if (! $closedRow) {
                 throw ValidationException::withMessages(['row' => 'Choose a Registered record from this pending import.']);
             }
@@ -330,7 +330,7 @@ class PendingVehicleImport
         $documents = [];
         $disk = Storage::disk('local');
         foreach ($preview['rows'] ?? [] as $entry) {
-            if (! in_array(($entry['values']['yana_status'] ?? null), ['Completed', 'Registered', 'Closed'], true)) {
+            if (($entry['values']['yana_status'] ?? null) !== 'Registered') {
                 continue;
             }
             $row = (int) $entry['row'];

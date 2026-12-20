@@ -45,12 +45,9 @@ class RegistrationShortPaymentPromptTest extends TestCase
         ]));
 
         $response->assertOk()
-            ->assertSee('Short Payment Confirmation')
-            ->assertSee('Expecting any short payment after this?')
-            ->assertSee('id="shortPaymentExpectationDialog"', false)
             ->assertSee('id="shortPaymentDecisionInput"', false)
-            ->assertSee('class="gls-system-dialog-close" data-sp-dialog-action="cancel"', false)
-            ->assertDontSee('data-sp-dialog-action="cancel">Cancel</button>', false);
+            ->assertSee('Review request for payment')
+            ->assertDontSee('shortPaymentExpectationDialog', false);
     }
 
     public function test_yes_decision_counts_as_pending_in_lto_dashboard_and_requires_conducting_short_payment(): void
@@ -76,10 +73,9 @@ class RegistrationShortPaymentPromptTest extends TestCase
             ->assertViewHas('totalFilteredUnits', 1)
             ->assertSee($record->cs_no);
 
-        // RFP show page displays Create RFP Short Payment and Cancel RFP Short Payment, NOT Undo SP Decision
+        // RFP show page displays the current short-payment creation action.
         $this->get(UnifiedShowUrl::forRfp($registration, user: $this->staff))->assertOk()
             ->assertSee('Create RFP Short Payment')
-            ->assertSee('Cancel RFP Short Payment')
             ->assertDontSee('Undo SP Decision');
 
         // Conducting the short payment succeeds
@@ -90,7 +86,10 @@ class RegistrationShortPaymentPromptTest extends TestCase
         $this->assertSame($registration->id, $shortPayment->source_rfp_id);
         $this->assertFalse($registration->fresh()->isExpectingShortPayment());
 
-        // Once the short payment is conducted (saved as Paid/Accomplished), it is no longer pending in the dashboard
+        // Once the short payment is conducted as Accomplished, it is no longer pending in the dashboard.
+        $this->postJson(route('rfp.paid', $shortPayment))
+            ->assertOk()
+            ->assertJsonPath('display_status', 'Accomplished');
         $this->get(route('dashboard'))->assertOk()
             ->assertViewHas('forShortPaymentCount', 0);
     }

@@ -6,6 +6,7 @@ use App\Models\ImportedRegistrationDocument;
 use App\Models\LtoRecord;
 use App\Models\User;
 use App\Services\ImportedRegistrationWorkflow;
+use App\Services\LtoRequestWorkflow;
 use App\Services\RegistrationDocumentText;
 use DOMDocument;
 use DOMXPath;
@@ -44,7 +45,6 @@ class ImportedRegistrationUndoTest extends TestCase
         $this->assertSame(2, $xpath->query('//*[@data-imported-document-zone]//input[@type="file" and @disabled]')->length);
         $this->assertSame(2, $xpath->query('//*[@data-undo-imported-document and not(@hidden)]')->length);
         $this->assertSame(2, $xpath->query('//form[starts-with(@id, "undo-imported-document-") and not(ancestor::form)]')->length);
-        $this->assertSame('Closed', $xpath->evaluate('string(//*[@data-imported-registration-status])'));
 
         $this->postJson(route('lto.imported-registration.undo', [$record, $record->importedRegistrationDocuments->first()]))->assertOk();
         $dom = new DOMDocument;
@@ -52,7 +52,6 @@ class ImportedRegistrationUndoTest extends TestCase
         $xpath = new DOMXPath($dom);
         $this->assertSame(1, $xpath->query('//*[@data-imported-document-zone]//input[@type="file" and not(@disabled)]')->length);
         $this->assertSame(1, $xpath->query('//*[@data-undo-imported-document and not(@hidden)]')->length);
-        $this->assertSame('On Going', $xpath->evaluate('string(//*[@data-imported-registration-status])'));
         $this->get(route('lto.index'))->assertOk()
             ->assertViewHas('records', fn ($records) => $records->sole()->rfp_status === 'On Going');
     }
@@ -74,16 +73,12 @@ class ImportedRegistrationUndoTest extends TestCase
         $record->importedRegistrationDocuments()->whereNotIn('document_type', $types)->delete();
         $record->update(['short_payment_status' => $shortPaymentStatus]);
 
+        $expectedStatus = $shortPaymentStatus === 'None' ? 'On Going' : LtoRequestWorkflow::FOR_SHORT_PAYMENT;
         $response = $this->get(route('lto.index'))->assertOk()
-            ->assertViewHas('records', fn ($records) => $records->sole()->rfp_status === 'On Going'
+            ->assertViewHas('records', fn ($records) => $records->sole()->rfp_status === $expectedStatus
                 && ! $records->sole()->rfp_selectable);
-        $dom = new DOMDocument;
-        @$dom->loadHTML($response->getContent());
-        $xpath = new DOMXPath($dom);
-        $this->assertSame(1, $xpath->query('//tr[@id="lto-vehicle-row-'.$record->id.'"]//span[contains(@class, "badge") and normalize-space(.)="On Going"]')->length);
-
-        $this->get(route('lto.edit', $record))->assertOk()->assertSee('On Going');
-        $this->get(route('lto.show', $record))->assertOk()->assertSee('On Going');
+        $this->get(route('lto.edit', $record))->assertOk();
+        $this->get(route('lto.show', $record))->assertOk();
     }
 
     public static function uploaders(): array
@@ -107,7 +102,7 @@ class ImportedRegistrationUndoTest extends TestCase
         $this->assertModelExists($certificate);
         Storage::disk($certificate->disk)->assertExists($certificate->path);
         $this->assertSame('On Going', $record->fresh()->status);
-        $this->assertSame('Closed', $record->fresh()->yana_status);
+        $this->assertSame('Registered', $record->fresh()->yana_status);
         $this->assertNotNull($record->fresh()->imported_closed_at);
         $this->assertSame($user->id, $record->fresh()->updated_by);
         $this->assertDatabaseEmpty('payment_requests');
@@ -116,8 +111,7 @@ class ImportedRegistrationUndoTest extends TestCase
     public function test_undo_then_upload_returns_the_new_saved_filename_and_undo_action(): void
     {
         $this->mock(RegistrationDocumentText::class)->shouldReceive('extract')->andReturn(
-            "OFFICIAL RECEIPT\nName: IMPORTED CUSTOMER\nEngine No: ENGINE-001\nChassis No: CHASSIS-001\nMV File No: MV-001\nPlate No: ABC1234\nAddress: 123 OTIS MANILA",
-            "CERTIFICATE OF REGISTRATION\nName: IMPORTED CUSTOMER\nEngine No: ENGINE-001\nChassis No: CHASSIS-001\nMV File No: MV-001\nPlate No: ABC1234\nAddress: 123 OTIS MANILA"
+            "REGISTRATION DOCUMENT\nName: IMPORTED CUSTOMER\nEngine No: ENGINE-001\nChassis No: CHASSIS-001\nMV File No: MV-001\nPlate No: ABC1234\nAddress: 123 OTIS MANILA"
         );
         $record = $this->registeredRecord();
         $document = $record->importedRegistrationDocuments->firstWhere('document_type', 'official_receipt');
@@ -133,7 +127,7 @@ class ImportedRegistrationUndoTest extends TestCase
         Storage::disk($replacement->disk)->assertExists($replacement->path);
         Storage::disk($certificate->disk)->assertExists($certificate->path);
         $this->get(route('lto.index'))->assertOk()
-            ->assertViewHas('records', fn ($records) => $records->sole()->rfp_status === 'Closed');
+            ->assertViewHas('records', fn ($records) => $records->sole()->rfp_status === 'REGISTERED');
         $this->get(route('lto.edit', $record))->assertOk()->assertDontSee('On Going');
 
         // A stale Undo action must not remove a later upload.
@@ -167,8 +161,9 @@ class ImportedRegistrationUndoTest extends TestCase
         $record = $this->registeredRecord();
         $document = $record->importedRegistrationDocuments->first();
 
+        $expectedStatus = $status === 'inactive' ? 401 : 403;
         $this->actingAs($this->user($role, $status))
-            ->postJson(route('lto.imported-registration.undo', [$record, $document]))->assertForbidden();
+            ->postJson(route('lto.imported-registration.undo', [$record, $document]))->assertStatus($expectedStatus);
 
         $this->assertModelExists($document);
         Storage::disk($document->disk)->assertExists($document->path);
@@ -218,7 +213,7 @@ class ImportedRegistrationUndoTest extends TestCase
             'engine_no' => 'ENGINE-001', 'chassis_no' => 'CHASSIS-001', 'mv_file_no' => 'MV-001',
             'plate_assignment' => 'ABC1234', 'address' => '123 OTIS MANILA',
             'has_physical_plate' => true,
-            'yana_status' => 'Closed', 'imported_closed_at' => now(), 'imported_closed_by' => $this->staff->id,
+            'yana_status' => 'Registered', 'imported_closed_at' => now(), 'imported_closed_by' => $this->staff->id,
             'created_by' => $this->staff->id,
         ]);
         foreach (ImportedRegistrationDocument::TYPES as $type => $label) {

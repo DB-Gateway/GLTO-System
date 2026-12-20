@@ -81,7 +81,7 @@ class YanaImportUiTest extends TestCase
             'role' => User::ROLE_LTO_STAFF, 'status' => 'active', 'region' => 'NCR',
         ]);
         $response = $this->actingAs($staff)->get(route('lto.index', ['search' => 'YANA-UNIT', 'brand' => 'HONDA']))
-            ->assertOk()->assertSee('Export YANA')->assertSee('Import YANA')
+            ->assertOk()->assertSee('Export')->assertSee('Import')
             ->assertDontSee('Proposed template')->assertDontSee('lto/template', false);
         $document = new DOMDocument;
         @$document->loadHTML($response->getContent());

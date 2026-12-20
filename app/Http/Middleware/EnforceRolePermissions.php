@@ -14,7 +14,6 @@ class EnforceRolePermissions
         'customer-transmittals.index', 'customer-transmittals.show', 'customer-transmittals.preview', 'customer-transmittals.bank-receipt.preview',
         'dashboard',
         'lto.index', 'lto.search', 'lto.show', 'lto.export',
-        'lto.receipt', 'lto.receipt.pdf',
         'lto.imported-registration.download', 'lto.imported-registration.preview',
         'lto.manual-source.preview',
         'lto.receipt-documents.download', 'lto.receipt-documents.preview',
@@ -26,7 +25,7 @@ class EnforceRolePermissions
     private const VIEW_ROUTES = [
         'customer-transmittals.index', 'customer-transmittals.show', 'customer-transmittals.preview', 'customer-transmittals.print', 'customer-transmittals.export',
         'dashboard',
-        'lto.index', 'lto.search', 'lto.show', 'lto.export', 'lto.receipt', 'lto.receipt.pdf', 'lto.import.activity',
+        'lto.index', 'lto.search', 'lto.show', 'lto.export', 'lto.import.activity',
         'lto.imported-registration.download', 'lto.imported-registration.preview',
         'lto.manual-source.preview',
         'lto.receipt-documents.download', 'lto.receipt-documents.preview',

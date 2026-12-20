@@ -31,7 +31,7 @@ class StaffCodeTest extends TestCase
             ->assertSee('S1 - NCR')->assertSee('S2 - NCR')->assertSee('S3 - NCR')
             ->assertSee('S1 - CEBU')->assertSee('data-staff-code-preview', false);
         $this->get(route('users.index', ['search' => 'S3']))->assertOk()
-            ->assertSee('staff3@example.test')->assertDontSee('staff0@example.test');
+            ->assertSee('Staff 3')->assertDontSee('Staff 0');
         $this->assertNull($admin->fresh()->staff_code);
     }
 
@@ -70,7 +70,7 @@ class StaffCodeTest extends TestCase
         $this->assertSame('S3', User::factory()->create(['region' => 'NCR'])->staff_code);
     }
 
-    public function test_responsible_notes_display_the_code_and_area_without_the_staff_name(): void
+    public function test_responsible_staff_is_hidden_from_lto_tables_and_vehicle_details(): void
     {
         $supervisor = User::factory()->create(['role' => User::ROLE_LTO_SUPERVISOR, 'region' => 'NCR']);
         $staff = User::factory()->create(['region' => 'NCR', 'name' => 'Private Staff Name']);
@@ -80,13 +80,13 @@ class StaffCodeTest extends TestCase
             'status' => 'Encoded', 'yana_status' => 'For Request',
         ]);
         $this->actingAs($supervisor);
-        $response = $this->get(route('lto.index'))->assertOk()->assertSee('S1 - NCR');
-        preg_match_all('/<div[^>]*data-responsible-staff[^>]*>(.*?)<\/div>/s', $response->getContent(), $matches);
-        $this->assertNotEmpty($matches[1]);
-        $notes = implode(' ', $matches[1]);
-        $this->assertStringContainsString('S1 - NCR', $notes);
-        $this->assertStringNotContainsString($staff->name, $notes);
-        $this->get(route('lto.show', $record))->assertOk()->assertSee('S1 - NCR');
-        $this->get(route('dashboard'))->assertOk()->assertSee('Responsible: S1 - NCR');
+        $this->get(route('lto.index'))
+            ->assertOk()
+            ->assertDontSee('data-responsible-staff', false)
+            ->assertDontSee('Responsible:', false);
+        $this->get(route('lto.show', $record))
+            ->assertOk()
+            ->assertDontSee('data-responsible-staff', false)
+            ->assertDontSee('Responsible:', false);
     }
 }

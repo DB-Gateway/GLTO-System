@@ -34,7 +34,7 @@ class CncAccountManagementTest extends TestCase
         $this->assertTrue(Hash::check('GatewayCNC2026', $cnc->password));
 
         $this->get(route('users.index', ['role' => User::ROLE_CNC, 'region' => 'NCR']))->assertOk()
-            ->assertSee('CNC (Credit and Collection)')
+            ->assertSee('Credit and Collection')
             ->assertSee($cnc->username)
             ->assertSee('NCR')
             ->assertSee('SOUTH LUZON')

@@ -1,6 +1,6 @@
 @php
     $plateAvailable = (bool) $plateRecord->has_physical_plate;
-    $mayConfirmPlate = ($allowPlateUpdate ?? true) && auth()->user()->can('manage-vehicle-records') && !$plateRecord->isAwaitingTransfer();
+    $mayConfirmPlate = ($allowPlateUpdate ?? true) && auth()->user()->can('manage-vehicle-records') && !$plateRecord->isAwaitingTransfer() && !$plateRecord->isReadOnlyReturnedTransferFor(auth()->user());
 @endphp
 <div class="physical-plate-actions" data-saved-physical-plate
     @if($mayConfirmPlate) data-update-url="{{ route('lto.physical-plate.update', $plateRecord) }}" @endif>

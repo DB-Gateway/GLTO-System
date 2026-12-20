@@ -59,7 +59,7 @@ class NavigationTest extends TestCase
             'dashboard' => [User::ROLE_LTO_STAFF, 'dashboard', 'dashboard', 'Overview', 'lto.create', 'a'],
             'LTO records' => [User::ROLE_LTO_STAFF, 'lto.index', 'lto.index', 'Vehicles and Payment Requests', 'lto.import', 'form'],
             'payment requests' => [User::ROLE_LTO_STAFF, 'rfp.queue', 'lto.index', 'Vehicles and Payment Requests', 'lto.create', 'a'],
-            'fee references' => [User::ROLE_LTO_ADMIN, 'fees.index', 'fees.index', 'Schedule Of Fees', 'fees.index', 'form'],
+            'fee references' => [User::ROLE_LTO_ADMIN, 'fees.index', 'fees.index', 'Schedule of Fees', 'fees.index', 'form'],
             'user accounts' => [User::ROLE_IT_ADMIN, 'users.index', 'users.index', 'User Accounts', 'users.store', 'form'],
             'profile' => [User::ROLE_DEALERS, 'profile.edit', 'profile.edit', 'Profile', 'profile.update', 'form'],
             'data reset' => [User::ROLE_IT_ADMIN, 'admin.lto-data-reset.index', 'admin.lto-data-reset', 'Information kept', 'admin.lto-data-reset.destroy', 'form'],
@@ -78,6 +78,13 @@ class NavigationTest extends TestCase
             'role' => $role, 'status' => $status,
             'region' => $role === User::ROLE_DEALERS ? 'NCR' : null,
         ]);
+
+        if ($status !== 'active') {
+            $this->actingAs($user)->get(route('dashboard'))->assertRedirect(route('login'));
+            $this->actingAs($user)->get(route('fees.index'))->assertRedirect(route('login'));
+
+            return;
+        }
 
         $response = $this->actingAs($user)->get(route('dashboard'))->assertOk();
         $document = $this->document($response->getContent());
@@ -102,7 +109,7 @@ class NavigationTest extends TestCase
             $this->call($method, route('fees.index'))->assertStatus($canAccessFees ? 200 : 403);
         }
         if ($canAccessFees) {
-            $this->assertStringContainsString('LTO / PNP / MISC Rates', $feeLinks->item(0)->textContent);
+            $this->assertStringContainsString('Schedule of Fees', $feeLinks->item(0)->textContent);
         }
     }
 
@@ -130,7 +137,7 @@ class NavigationTest extends TestCase
 
     public function test_staff_can_still_look_up_fees_for_vehicle_and_payment_forms(): void
     {
-        $user = User::factory()->create(['role' => User::ROLE_LTO_STAFF, 'status' => 'active']);
+        $user = User::factory()->create(['role' => User::ROLE_LTO_STAFF, 'status' => 'active', 'region' => 'NCR']);
 
         $this->actingAs($user)->getJson(route('fees.lookup', ['region' => 'NCR']))
             ->assertOk()->assertJson(['success' => true]);

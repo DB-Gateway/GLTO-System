@@ -69,7 +69,8 @@ class DealerTransmittalAccessTest extends TestCase
         $this->get(route('lto.receipt.pdf', $record))->assertNotFound();
         $this->get(route('lto.receipt.pdf', [$record, 'download' => 1]))->assertNotFound();
         $this->get(route('lto.show', $record))->assertOk()
-            ->assertSee('Physical checklist is locked. Complete the LTO registration before confirming receipt.')
+            ->assertSee('Step 1 Locked (Awaiting Transmittal or Registration Incomplete)')
+            ->assertSee('Awaiting signed LTO transmittal.')
             ->assertSee('dealer-receipt-lock-overlay', false)
             ->assertDontSee('data-receipt-open', false)
             ->assertDontSee('name="document"', false);

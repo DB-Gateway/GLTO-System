@@ -30,8 +30,10 @@
         return $sameTypeCount > 1 && filled($series) ? "{$base} ({$series})" : $base;
     };
     $rfpModalId = 'rfp-document-modal';
+    $isDestinationReturnedRfp = $rfp->isDestinationReturnedTransferFor(auth()->user())
+        || (isset($record) && $record !== null && $record->isDestinationReturnedTransferViewer(auth()->user()));
 @endphp
-@if(auth()->user()->can('create-payment-requests') && $rfp->canCreateShortPayment() && !empty($shortPaymentRecordIds))
+@if(!$isDestinationReturnedRfp && auth()->user()->can('create-payment-requests') && $rfp->canCreateShortPayment() && !empty($shortPaymentRecordIds))
     @php
         $spDraftRecordIds = (isset($record) && $record !== null)
             ? [(int) $record->id]
@@ -80,7 +82,7 @@
     @if($rfp->status === 'Cancelled')
         <span class="badge rfp-status-cancelled" style="align-self:center;">Short Payment Cancelled</span>
     @endif
-@elseif(auth()->user()->can('mark-payment-requests-paid', $rfp) && $rfp->request_type !== 'LTO Registration Fees' && !in_array($rfp->status, ['Paid', 'Closed', 'Completed', 'Registered', 'Cancelled', 'Finished'], true))
+@elseif(!$isDestinationReturnedRfp && auth()->user()->can('mark-payment-requests-paid', $rfp) && $rfp->request_type !== 'LTO Registration Fees' && !in_array($rfp->status, ['Paid', 'Closed', 'Completed', 'Registered', 'Cancelled', 'Finished'], true))
     <form method="POST" action="{{ route('rfp.paid', $rfp) }}" style="margin:0" data-confirm="Mark this Request for Payment as paid?" data-confirm-title="Mark request as paid" data-confirm-accept="Mark as paid" data-confirm-tone="success">
         @csrf
         <button type="submit" class="btn btn-success">Mark as paid</button>

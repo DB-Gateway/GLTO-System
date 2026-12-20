@@ -54,7 +54,7 @@ trait CompilesLoops
             return "<?php if(empty{$expression}): ?>";
         }
 
-        $empty = '$__empty_'.$this->forElseCounter--;
+        $empty = '$__empty_'.$this->forElseCounter;
 
         return "<?php endforeach; \$__env->popLoop(); \$loop = \$__env->getLastLoop(); if ({$empty}): ?>";
     }

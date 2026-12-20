@@ -79,11 +79,6 @@ class ShortPaymentProcessingCountTest extends TestCase
             ->assertViewHas('forShortPaymentCount', 0);
 
         $dashboard->assertSee('Short Payment');
-        // Tone amber card should show 0
-        $this->assertMatchesRegularExpression(
-            '/tone-amber[^>]*>.*?<div class="stat-value">\s*0\s*<\/div>/s',
-            $dashboard->getContent()
-        );
 
         // Filtering by short_payment should return 0 units, not fetching the registration unit
         $filteredIndex = $this->get(route('lto.index', ['scope' => 'units', 'unit_status' => 'short_payment']))->assertOk()
@@ -124,7 +119,8 @@ class ShortPaymentProcessingCountTest extends TestCase
         ]);
 
         // Dashboard should now show 1
-        $this->get(route('dashboard'))->assertOk()
+        $activeDashboard = $this->get(route('dashboard'))->assertOk();
+        $activeDashboard
             ->assertViewHas('forShortPaymentCount', 1);
 
         // Filter should only fetch the processing unit

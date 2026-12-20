@@ -353,7 +353,7 @@ class DealerReceiptConfirmationTest extends TestCase
         $record = LtoRecord::create(array_replace([
             'brand' => 'HONDA', 'region' => 'NCR', 'branch' => 'HONDA MAKATI', 'model' => 'CITY RS',
             'customer' => 'Receipt Customer', 'cs_no' => 'DEALER-CONFIRM-'.Str::uuid(),
-            'status' => 'Closed', 'yana_status' => 'Closed', 'imported_closed_at' => now(),
+            'status' => 'Closed', 'yana_status' => 'Registered', 'imported_closed_at' => now(),
             'has_physical_plate' => true,
         ], $overrides));
         foreach (ImportedRegistrationDocument::TYPES as $type => $label) {

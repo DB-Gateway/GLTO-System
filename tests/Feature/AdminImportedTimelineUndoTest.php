@@ -20,7 +20,7 @@ class AdminImportedTimelineUndoTest extends TestCase
         $record = LtoRecord::create([
             'brand' => 'HONDA', 'branch' => 'HONDA MAKATI', 'region' => 'NCR', 'model' => 'CITY',
             'customer' => 'TEST CUSTOMER', 'cs_no' => 'IMPORTED-UNDO', 'status' => 'Closed',
-            'yana_status' => 'Closed', 'imported_closed_at' => now(), 'has_physical_plate' => true,
+            'yana_status' => 'Registered', 'imported_closed_at' => now(), 'has_physical_plate' => true,
         ]);
         $path = 'imported-registrations/test.pdf';
         Storage::disk('registration_documents')->put($path, '%PDF-1.4 original');

@@ -43,12 +43,12 @@ class YanaExportWorkflowTest extends TestCase
             try {
                 $sheet = $book->getActiveSheet();
                 $this->assertSame('Released Report LTO View', $sheet->getTitle());
-                $this->assertSame('O', $sheet->getHighestDataColumn());
-                $this->assertSame(array_column(VehicleFields::exportDefinitions($staff), 'label'), $sheet->rangeToArray('A1:O1')[0]);
+                $this->assertSame('P', $sheet->getHighestDataColumn());
+                $this->assertSame(array_column(VehicleFields::exportDefinitions($staff), 'label'), $sheet->rangeToArray('A1:P1')[0]);
                 $this->assertSame('0001', $sheet->getCell('F2')->getValue());
                 $this->assertSame('s', $sheet->getCell('F2')->getDataType());
-                $this->assertSame('n', $sheet->getCell('O2')->getDataType());
-                $this->assertEquals(1, $sheet->getCell('O2')->getValue());
+                $this->assertSame('n', $sheet->getCell('P2')->getDataType());
+                $this->assertEquals(1, $sheet->getCell('P2')->getValue());
                 $this->assertSame(1, $book->getSheetCount());
             } finally {
                 $book->disconnectWorksheets();

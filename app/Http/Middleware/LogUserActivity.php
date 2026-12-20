@@ -26,6 +26,12 @@ class LogUserActivity
         'profile.table-preferences.update',
         'profile.lto-table-preferences.update',
         'rfp.short-payment-draft.update',
+        // Backup downloads are read-only operations. They are already recorded
+        // in the application log by DatabaseBackupController; writing the
+        // catch-all activity row would mutate the very database being backed up.
+        'admin.database-backup.download',
+        'admin.database-backup.pending-uploads',
+        'admin.database-backup.snapshot',
     ];
 
     public function handle(Request $request, Closure $next): Response

@@ -293,7 +293,7 @@ class ImportedRegistrationWorkflow
         if ($record->isAwaitingTransfer()
             || ! $record->wasImportedClosed()
             || ! in_array(strtoupper(trim((string) $record->status)), ['CLOSED', 'COMPLETED', 'REGISTERED', 'ON GOING', 'ONGOING'], true)
-            || ! in_array(strtoupper(trim((string) $record->yana_status)), ['CLOSED', 'COMPLETED', 'REGISTERED'], true)) {
+            || strtoupper(trim((string) $record->yana_status)) !== 'REGISTERED') {
             throw ValidationException::withMessages([
                 'registration' => 'Direct OR/CR uploads are available only for vehicles imported as registered with Closed status.',
             ]);

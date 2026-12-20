@@ -181,7 +181,7 @@ class ProfileTest extends TestCase
         $this->assertCount(1, Storage::disk('public')->allFiles('profile-photos'));
     }
 
-    public function test_user_can_delete_their_account(): void
+    public function test_user_cannot_delete_their_account(): void
     {
         $user = User::factory()->create();
 
@@ -191,15 +191,13 @@ class ProfileTest extends TestCase
                 'password' => 'password',
             ]);
 
-        $response
-            ->assertSessionHasNoErrors()
-            ->assertRedirect('/');
+        $response->assertForbidden();
 
-        $this->assertGuest();
-        $this->assertNull($user->fresh());
+        $this->assertAuthenticatedAs($user);
+        $this->assertNotNull($user->fresh());
     }
 
-    public function test_deleting_an_account_removes_its_profile_photo(): void
+    public function test_denied_account_deletion_keeps_its_profile_photo(): void
     {
         Storage::fake('public');
         $user = User::factory()->create();
@@ -208,11 +206,11 @@ class ProfileTest extends TestCase
 
         $this->actingAs($user)->delete('/profile', [
             'password' => 'password',
-        ])->assertSessionHasNoErrors()->assertRedirect('/');
+        ])->assertForbidden();
 
-        $this->assertGuest();
-        $this->assertNull($user->fresh());
-        Storage::disk('public')->assertMissing($photoPath);
+        $this->assertAuthenticatedAs($user);
+        $this->assertNotNull($user->fresh());
+        Storage::disk('public')->assertExists($photoPath);
     }
 
     public function test_correct_password_must_be_provided_to_delete_account(): void
@@ -226,9 +224,7 @@ class ProfileTest extends TestCase
                 'password' => 'wrong-password',
             ]);
 
-        $response
-            ->assertSessionHasErrorsIn('userDeletion', 'password')
-            ->assertRedirect('/profile');
+        $response->assertForbidden();
 
         $this->assertNotNull($user->fresh());
     }

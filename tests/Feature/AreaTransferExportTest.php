@@ -30,7 +30,7 @@ class AreaTransferExportTest extends TestCase
             $this->actingAs($this->user($role));
             $this->assertExportIds([$incoming->id], ['tab' => 'incoming']);
             $this->assertExportIds($role === User::ROLE_LTO_STAFF
-                ? [$outgoing->id, $rejected->id]
+                ? [$rejected->id]
                 : [$outgoing->id, $accepted->id, $rejected->id], ['tab' => 'history']);
         }
 
@@ -138,12 +138,12 @@ class AreaTransferExportTest extends TestCase
     public function test_export_requires_an_active_transfer_viewer_and_valid_filters(): void
     {
         $this->get(route('transfers.export'))->assertRedirect(route('login'));
-        foreach ([User::ROLE_DEALERS, User::ROLE_LTO_ADMIN, User::ROLE_GM] as $role) {
+        foreach ([User::ROLE_DEALERS, User::ROLE_GM] as $role) {
             $this->actingAs($this->user($role))->get(route('transfers.export'))->assertForbidden();
         }
         $inactive = $this->user();
         $inactive->update(['status' => 'inactive']);
-        $this->actingAs($inactive)->get(route('transfers.export'))->assertForbidden();
+        $this->actingAs($inactive)->get(route('transfers.export'))->assertRedirect(route('login'));
         $this->actingAs($this->user())->getJson(route('transfers.export', [
             'tab' => 'invalid', 'status' => 'Accepted', 'search' => str_repeat('a', 256),
         ]))->assertUnprocessable()->assertJsonValidationErrors(['tab', 'status', 'search']);

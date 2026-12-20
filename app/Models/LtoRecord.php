@@ -412,10 +412,13 @@ class LtoRecord extends Model
         return $this->hasReturnedTransfer() && ! $this->hasAllTransferredDocumentsTransmitted();
     }
 
-    /** True when the viewer is in the destination area (not origin) for a returned transfer that still has missing documents. */
-    public function isDestinationFollowUpReturnFor(?User $user): bool
+    /** True when the viewer is in the destination area (not origin) for a transfer already returned to origin. */
+    public function isDestinationReturnedTransferViewer(?User $user): bool
     {
-        if (! $user || ! $this->hasIncompleteDestinationReturnTransfer()) {
+        if (! $user || ! $this->hasReturnedTransfer()) {
+            return false;
+        }
+        if (($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess()) {
             return false;
         }
 
@@ -429,6 +432,34 @@ class LtoRecord extends Model
             && ! $user->canAccessArea($fromArea);
     }
 
+    /** True when the viewer is a destination-area user whose returned transfer has all 4 documents transmitted (strict view-only). */
+    public function isReadOnlyReturnedTransferFor(?User $user): bool
+    {
+        return $this->isDestinationReturnedTransferViewer($user)
+            && ! $this->hasIncompleteDestinationReturnTransfer();
+    }
+
+    /** True when the viewer is in the destination area (not origin) for a returned transfer that still has missing documents. */
+    public function isDestinationFollowUpReturnFor(?User $user): bool
+    {
+        return $this->isDestinationReturnedTransferViewer($user)
+            && $this->hasIncompleteDestinationReturnTransfer();
+    }
+
+    /** Returned transfers where the given areas acted as the destination processing area (including view-only completed returns). */
+    public function scopeWithReturnedTransferForAreas(Builder $query, array $aliases, ?int $staffUserId = null): Builder
+    {
+        return $query->whereHas('latestAcceptedTransferRequest', function (Builder $transfer) use ($aliases, $staffUserId) {
+            $transfer->whereNotNull('area_transfer_requests.return_accepted_at')
+                ->whereIn(\Illuminate\Support\Facades\DB::raw('UPPER(TRIM(area_transfer_requests.to_area))'), $aliases)
+                ->whereRaw('UPPER(TRIM(area_transfer_requests.from_area)) != UPPER(TRIM(area_transfer_requests.to_area))');
+
+            if ($staffUserId !== null) {
+                $transfer->where('area_transfer_requests.assigned_to', $staffUserId);
+            }
+        });
+    }
+
     /** Returned transfers whose destination area still has missing or untransmitted Physical Plate / Original CR. */
     public function scopeWithIncompleteReturnedTransferForAreas(Builder $query, array $aliases, ?int $staffUserId = null): Builder
     {
@@ -440,15 +471,7 @@ class LtoRecord extends Model
             ->where('customer_transmittals.path', '!=', '');
 
         return $query
-            ->whereHas('latestAcceptedTransferRequest', function (Builder $transfer) use ($aliases, $staffUserId) {
-                $transfer->whereNotNull('area_transfer_requests.return_accepted_at')
-                    ->whereIn(\Illuminate\Support\Facades\DB::raw('UPPER(TRIM(area_transfer_requests.to_area))'), $aliases)
-                    ->whereRaw('UPPER(TRIM(area_transfer_requests.from_area)) != UPPER(TRIM(area_transfer_requests.to_area))');
-
-                if ($staffUserId !== null) {
-                    $transfer->where('area_transfer_requests.assigned_to', $staffUserId);
-                }
-            })
+            ->withReturnedTransferForAreas($aliases, $staffUserId)
             ->where(function (Builder $incomplete) use ($signedTransferred) {
                 $incomplete->where('lto_records.has_physical_plate', false)
                     ->orWhereNull('lto_records.has_physical_plate')
@@ -459,6 +482,121 @@ class LtoRecord extends Model
                     ->orWhereDoesntHave('transferredTransmittals', fn (Builder $form) => $signedTransferred($form)
                         ->whereJsonContains('customer_transmittals.document_plan->documents', 'original_cr'));
             });
+    }
+
+    /** Vehicles that have a non-cancelled short payment RFP created in the destination area of an accepted transfer. */
+    public function scopeWithDestinationTransferShortPayment(Builder $query): Builder
+    {
+        return $query->whereExists(function ($sub) {
+            $sub->select(\Illuminate\Support\Facades\DB::raw(1))
+                ->from('payment_request_items as dtsp_pri')
+                ->join('payment_requests as dtsp_pr', 'dtsp_pr.id', '=', 'dtsp_pri.payment_request_id')
+                ->join('area_transfer_requests as dtsp_atr', 'dtsp_atr.lto_record_id', '=', 'dtsp_pri.lto_record_id')
+                ->whereColumn('dtsp_pri.lto_record_id', 'lto_records.id')
+                ->where('dtsp_pr.request_type', LtoRequestWorkflow::SHORT_PAYMENT)
+                ->whereNotIn(\Illuminate\Support\Facades\DB::raw("UPPER(TRIM(COALESCE(dtsp_pr.status, '')))"), ['CANCELLED', 'REJECTED'])
+                ->where('dtsp_atr.status', AreaTransferRequest::STATUS_ACCEPTED)
+                ->whereRaw('UPPER(TRIM(dtsp_atr.from_area)) != UPPER(TRIM(dtsp_atr.to_area))')
+                ->whereRaw('UPPER(TRIM(dtsp_atr.to_area)) = UPPER(TRIM(dtsp_pr.from_region))');
+        });
+    }
+
+    public function hasDestinationTransferShortPayment(): bool
+    {
+        $transfer = $this->latestAcceptedTransferRequest;
+        if (! $transfer) {
+            return false;
+        }
+
+        $toArea = \App\Services\RfpRates::canonicalArea((string) $transfer->to_area);
+        $fromArea = \App\Services\RfpRates::canonicalArea((string) $transfer->from_area);
+        if ($toArea === '' || $toArea === $fromArea) {
+            return false;
+        }
+
+        $aliases = app(LtoRequestWorkflow::class)->areaAliases($toArea);
+
+        if ($this->relationLoaded('paymentRequests')) {
+            $found = $this->paymentRequests->contains(function (PaymentRequest $request) use ($aliases): bool {
+                return $request->request_type === LtoRequestWorkflow::SHORT_PAYMENT
+                    && ! in_array(strtoupper(trim((string) $request->status)), ['CANCELLED', 'REJECTED'], true)
+                    && in_array(strtoupper(trim((string) $request->from_region)), $aliases, true);
+            });
+            if ($found) {
+                return true;
+            }
+        }
+
+        if (! $this->exists) {
+            return false;
+        }
+
+        return $this->paymentRequests()
+            ->where('payment_requests.request_type', LtoRequestWorkflow::SHORT_PAYMENT)
+            ->whereNotIn(\Illuminate\Support\Facades\DB::raw("UPPER(TRIM(COALESCE(payment_requests.status, '')))"), ['CANCELLED', 'REJECTED'])
+            ->whereIn(\Illuminate\Support\Facades\DB::raw('UPPER(TRIM(payment_requests.from_region))'), $aliases)
+            ->exists();
+    }
+
+    /** True when the vehicle has an unsettled short payment that blocks transmittals (excluding destination-area transfer short payments). */
+    public function hasBlockingShortPayment(): bool
+    {
+        $settled = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'];
+        $terminalOrSettled = [...$settled, 'CANCELLED', 'REJECTED'];
+
+        $transfer = $this->latestAcceptedTransferRequest;
+        $destAreaAliases = [];
+        if ($transfer) {
+            $toArea = \App\Services\RfpRates::canonicalArea((string) $transfer->to_area);
+            $fromArea = \App\Services\RfpRates::canonicalArea((string) $transfer->from_area);
+            if ($toArea !== '' && $toArea !== $fromArea) {
+                $destAreaAliases = app(LtoRequestWorkflow::class)->areaAliases($toArea);
+            }
+        }
+
+        $isBlockingRfp = function (PaymentRequest $request) use ($terminalOrSettled, $destAreaAliases): bool {
+            if ($request->request_type !== LtoRequestWorkflow::SHORT_PAYMENT) {
+                return false;
+            }
+            if (in_array(strtoupper(trim((string) $request->status)), $terminalOrSettled, true)) {
+                return false;
+            }
+            if ($destAreaAliases !== [] && in_array(strtoupper(trim((string) $request->from_region)), $destAreaAliases, true)) {
+                return false;
+            }
+
+            return true;
+        };
+
+        if ($this->relationLoaded('paymentRequests')) {
+            if ($this->paymentRequests->contains($isBlockingRfp)) {
+                return true;
+            }
+        } elseif ($this->exists) {
+            $blockingQuery = $this->paymentRequests()
+                ->where('payment_requests.request_type', LtoRequestWorkflow::SHORT_PAYMENT)
+                ->whereNotIn(\Illuminate\Support\Facades\DB::raw("UPPER(TRIM(COALESCE(payment_requests.status, '')))"), $terminalOrSettled);
+            if ($destAreaAliases !== []) {
+                $blockingQuery->whereNotIn(\Illuminate\Support\Facades\DB::raw('UPPER(TRIM(payment_requests.from_region))'), $destAreaAliases);
+            }
+            if ($blockingQuery->exists()) {
+                return true;
+            }
+        }
+
+        $shortPaymentStatus = strtoupper(trim((string) $this->short_payment_status));
+        $hasRecordFlag = (
+            in_array(strtoupper(trim((string) $this->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)
+            && ! in_array($shortPaymentStatus, $terminalOrSettled, true)
+        )
+            || ((float) $this->short_payment_amount > 0 && ! in_array($shortPaymentStatus, $terminalOrSettled, true))
+            || in_array($shortPaymentStatus, ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED', 'FOR SHORT PAYMENT'], true);
+
+        if (! $hasRecordFlag) {
+            return false;
+        }
+
+        return ! $this->hasDestinationTransferShortPayment();
     }
 
     public function scopeWithoutActiveDestinationTransfer(Builder $query): Builder
@@ -1137,16 +1275,7 @@ class LtoRecord extends Model
             return false;
         }
 
-        $settled = ['PAID', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED'];
-        $shortPaymentStatus = strtoupper(trim((string) $this->short_payment_status));
-        if (((float) $this->short_payment_amount > 0 && ! in_array($shortPaymentStatus, $settled, true))
-            || in_array($shortPaymentStatus, ['FOR APPROVAL', 'APPROVED', 'PROCESSING', 'TO BE VERIFIED', 'RELEASED', 'FOR SHORT PAYMENT'], true)
-            || $this->paymentRequests->contains(fn (PaymentRequest $request) => $request->request_type === LtoRequestWorkflow::SHORT_PAYMENT
-                && ! in_array(strtoupper(trim((string) $request->status)), [...$settled, 'CANCELLED', 'REJECTED'], true))) {
-            return false;
-        }
-
-        return true;
+        return ! $this->hasBlockingShortPayment();
     }
 
     /** True when OR, CR Copy, Physical Plate, and Original CR are all confirmed and transmitted by LTO. */
@@ -1175,7 +1304,15 @@ class LtoRecord extends Model
         }
 
         if ((float) ($this->outstanding_balance ?? 0) > 0) {
-            return $this->hasOriginalCrTransmittedToCnc();
+            // An outstanding balance changes the dealer checklist: OR and
+            // physical plate are required, while CR may remain pending. The
+            // CNC original-CR gate applies only to financing transmittals.
+            $isFinancing = $this->customerTransmittal?->isFinancing()
+                || strtolower(trim((string) $this->transmittal_type)) === 'financing';
+
+            return $isFinancing
+                ? $this->hasOriginalCrTransmittedToCnc()
+                : ($this->customerTransmittal?->isTransmitted() ?? false);
         }
 
         return $this->customerTransmittal?->isTransmitted() ?? false;
@@ -1188,8 +1325,20 @@ class LtoRecord extends Model
             return $this->hasOriginalCrTransmittedToCnc() && $this->hasBankTransmittalCompleted();
         }
 
-        if ($this->isDestinationFollowUpReturnFor($user)) {
-            return false;
+        if ($this->isDestinationReturnedTransferViewer($user)) {
+            return $this->hasAllTransferredDocumentsTransmitted();
+        }
+
+        // Imported closed vehicles already carry their registration documents
+        // outside the payment-request workflow. Once the dealer has completed
+        // the receipt checklist, that handoff is complete even when the newer
+        // Original CR confirmation flag was not populated on the imported row.
+        if ($user?->isDealerPortalViewer()
+            && $this->wasImportedClosed()
+            && $this->dealerReceiptComplete()
+            && $this->hasTransmittedDealerForm()
+            && $this->hasPhysicalPlateTransmitted()) {
+            return true;
         }
 
         if (! $this->hasAllLtoDocumentsTransmitted()) {
@@ -1252,8 +1401,10 @@ class LtoRecord extends Model
             return LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO;
         }
 
-        if ($this->isDestinationFollowUpReturnFor($user)) {
-            return LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO;
+        if ($this->isDestinationReturnedTransferViewer($user)) {
+            return $this->hasAllTransferredDocumentsTransmitted()
+                ? 'Transmitted'
+                : LtoRequestWorkflow::PENDING_TRANSMITTAL_LTO;
         }
 
         if (! $this->customer_transmittal_id) {
@@ -1561,7 +1712,8 @@ class LtoRecord extends Model
     {
         return $this->registrationDocumentsComplete()
             && (bool) $this->has_physical_plate
-            && (bool) $this->has_original_cr;
+            && ((bool) $this->has_original_cr
+                || ($this->wasImportedClosed() && $this->importedRegistrationDocumentsComplete()));
     }
 
     public function registrationDocumentsComplete(): bool
@@ -1645,7 +1797,9 @@ class LtoRecord extends Model
     {
         return $query->withRegistrationDocuments()
             ->where('lto_records.has_physical_plate', true)
-            ->where('lto_records.has_original_cr', true);
+            ->where(fn (Builder $originalCr) => $originalCr
+                ->where('lto_records.has_original_cr', true)
+                ->orWhereNotNull('lto_records.imported_closed_at'));
     }
 
     public function latestPaymentRequest(): ?PaymentRequest
@@ -1696,7 +1850,7 @@ class LtoRecord extends Model
     /** True when the vehicle already has an active or completed Registration RFP (or was imported closed/registered). */
     public function hasSubmittedRegistrationRfp(): bool
     {
-        if (in_array(strtolower((string) $this->yana_status), ['closed', 'completed', 'registered'], true)
+        if (strtolower((string) $this->yana_status) === 'registered'
             || in_array(strtolower((string) $this->status), ['closed', 'completed', 'registered'], true)
             || $this->wasImportedClosed()) {
             return true;
@@ -1707,7 +1861,7 @@ class LtoRecord extends Model
 
     public function hasOngoingRegistrationRfp(): bool
     {
-        if (in_array(strtolower((string) $this->yana_status), ['closed', 'completed', 'registered'], true) || in_array(strtolower((string) $this->status), ['closed', 'completed', 'registered'], true)) {
+        if (strtolower((string) $this->yana_status) === 'registered' || in_array(strtolower((string) $this->status), ['closed', 'completed', 'registered'], true)) {
             return false;
         }
 
@@ -1724,17 +1878,24 @@ class LtoRecord extends Model
         return $this->hasMany(AreaTransferRequest::class, 'lto_record_id');
     }
 
-    /** Only units whose registration has not started and that have not already been transferred may change processing areas. */
-    public function scopeUnprocessedForTransfer(Builder $query): Builder
+    /** Only units whose registration has not started and that have no unresolved transfer may change processing areas. */
+    public function scopeUnprocessedForTransfer(Builder $query, bool $allowRejected = false): Builder
     {
+        $query = $allowRejected
+            ? $query
+                ->where(function (Builder $status) {
+                    $status->whereNull('lto_records.transfer_status')
+                        ->orWhereNotIn('lto_records.transfer_status', [AreaTransferRequest::STATUS_AWAITING_APPROVAL]);
+                })
+                ->whereDoesntHave('activeTransferRequest')
+                ->whereDoesntHave('paymentRequests', fn (Builder $requests) => $requests
+                    ->where(fn (Builder $pending) => $pending
+                        ->whereIn('payment_requests.transfer_status', [AreaTransferRequest::STATUS_AWAITING_APPROVAL, AreaTransferRequest::STATUS_REJECTED])
+                        ->orWhereHas('activeTransferRequest')
+                        ->orWhereHas('latestTransferRequest', fn (Builder $attempt) => $attempt->where('status', AreaTransferRequest::STATUS_REJECTED))))
+            : $query->withoutPendingTransfer();
+
         return $query
-            ->withoutPendingTransfer()
-            ->where(function (Builder $notTransferred) {
-                $notTransferred->whereNull('lto_records.transfer_status')
-                    ->orWhereNotIn('lto_records.transfer_status', ['Transferred', 'Returned']);
-            })
-            ->whereDoesntHave('transferRequests', fn (Builder $transfers) => $transfers
-                ->where('area_transfer_requests.status', AreaTransferRequest::STATUS_ACCEPTED))
             ->whereIn(DB::raw('UPPER(TRIM(lto_records.status))'), ['ENCODED', 'FOR REQUEST', 'RELEASED'])
             ->whereIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.yana_status, '')))"), ['', 'FOR REQUEST'])
             ->whereIn(DB::raw("UPPER(TRIM(COALESCE(lto_records.short_payment_status, '')))"), ['', 'NONE'])
@@ -1743,13 +1904,13 @@ class LtoRecord extends Model
                 ->whereNotIn(DB::raw("UPPER(TRIM(COALESCE(payment_requests.status, '')))"), ['CANCELLED', 'REJECTED']));
     }
 
-    public function isUnprocessedForTransfer(): bool
+    public function isUnprocessedForTransfer(bool $allowRejected = false): bool
     {
-        if ($this->rfp_unprocessed_for_transfer !== null) {
+        if (! $allowRejected && $this->rfp_unprocessed_for_transfer !== null) {
             return $this->rfp_unprocessed_for_transfer;
         }
 
-        return $this->newQuery()->unprocessedForTransfer()->whereKey($this->getKey())->exists();
+        return $this->newQuery()->unprocessedForTransfer($allowRejected)->whereKey($this->getKey())->exists();
     }
 
     public function isAwaitingTransfer(): bool

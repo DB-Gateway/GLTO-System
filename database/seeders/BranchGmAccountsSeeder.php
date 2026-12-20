@@ -17,16 +17,18 @@ class BranchGmAccountsSeeder extends Seeder
         DB::transaction(function () {
             $activeUsernames = [];
             foreach (VehicleBranches::dealerEntries() as $branch) {
-                $username = 'gm.'.Str::slug($branch['branch'], '');
-                $email = $username.'@glps.gateway.com';
-                $activeUsernames[] = $username;
+                $baseUsername = 'gm.'.Str::slug($branch['branch'], '');
 
                 $gm = User::where('role', User::ROLE_GM)
-                    ->where(function ($query) use ($username, $email, $branch) {
-                        $query->where('username', $username)
-                            ->orWhere('email', $email)
+                    ->where(function ($query) use ($baseUsername, $branch) {
+                        $query->where('username', $baseUsername)
+                            ->orWhere('email', $baseUsername.'@glps.gateway.com')
                             ->orWhereIn(DB::raw('UPPER(TRIM(branch))'), VehicleBranches::namesFor($branch['branch']));
                     })->first();
+
+                $username = $this->availableUsername($baseUsername, $gm?->id);
+                $email = $username.'@glps.gateway.com';
+                $activeUsernames[] = $username;
 
                 if (! $gm) {
                     $gm = new User();
@@ -50,5 +52,24 @@ class BranchGmAccountsSeeder extends Seeder
                 ->whereNotIn('username', $activeUsernames)
                 ->update(['status' => 'inactive']);
         });
+    }
+
+    private function availableUsername(string $baseUsername, ?int $exceptId = null): string
+    {
+        $candidate = $baseUsername;
+        $suffix = 2;
+
+        while (User::query()
+            ->where(function ($query) use ($candidate) {
+                $query->where('username', $candidate)
+                    ->orWhere('email', $candidate.'@glps.gateway.com');
+            })
+            ->when($exceptId !== null, fn ($query) => $query->where('id', '<>', $exceptId))
+            ->exists()) {
+            $candidate = $baseUsername.$suffix;
+            $suffix++;
+        }
+
+        return $candidate;
     }
 }

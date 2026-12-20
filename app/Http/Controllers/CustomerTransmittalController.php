@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\CustomerTransmittal;
+use App\Models\AreaTransferRequest;
 use App\Models\LtoRecord;
 use App\Services\CustomerTransmittalPdf;
 use App\Services\CustomerTransmittalWorkflow;
@@ -18,6 +19,7 @@ use App\Support\VehicleFields;
 use App\Support\WorkflowCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -126,15 +128,29 @@ class CustomerTransmittalController extends Controller
         $branches = $cachedTransmittalFilters['branches'];
         $banks = $cachedTransmittalFilters['banks'];
 
-        $units = null;
+        $paginatorOptions = [
+            'path' => $request->url(),
+            'query' => $request->query(),
+        ];
+        $units = new LengthAwarePaginator([], 0, $perPage, $request->integer('page', 1), $paginatorOptions);
         $linkedFormIds = collect();
         $dealerReceiptEligibleIds = collect();
         $dealerReceiptAwaitingIds = collect();
         $dealerReceiptCompletedIds = collect();
-        $transmittals = null;
+        $transmittals = new LengthAwarePaginator([], 0, $perPage, $request->integer('page', 1), $paginatorOptions);
         $hasPhysicalPlateOption = ! $isCnc && $typeFilter === CustomerTransmittal::TYPE_PHYSICAL_PLATE;
         $formsQuery = $this->workflow->visibleTransmittals($user);
         $visibleRequestIds = $this->requests->visibleRequests($user)->select('payment_requests.id');
+        $rejectedTransferRetries = $user->can('request-area-transfers')
+            ? $this->requests->rejectedTransfers($user)
+                ->whereNotNull('lto_record_id')
+                ->whereNull('payment_request_id')
+                ->with('vehicle')
+                ->latest('id')
+                ->get()
+                ->filter(fn (AreaTransferRequest $transfer) => $transfer->canRequestAnotherTransferBy($user))
+                ->values()
+            : collect();
 
         $signedForms = fn (Builder $form) => $form
             ->where('customer_transmittals.status', 'Transmitted')
@@ -169,13 +185,22 @@ class CustomerTransmittalController extends Controller
                                 ->where($initial->qualifyColumn('type'), CustomerTransmittal::TYPE_FINANCING)));
                 });
         };
-        $awaitingCncOriginalCr = function (Builder $query) {
+        $localAreaAliases = (($user->isLTOStaff() || $user->isLTOSupervisor() || $user->isLTOAdmin() || $user->isITAdmin())
+            && ! $user->hasAllAreaAccess()
+            && $user->accessibleAreas() !== [])
+            ? $this->requests->areasAliases($user->accessibleAreas())
+            : null;
+        $awaitingCncOriginalCr = function (Builder $query) use ($localAreaAliases) {
             $query->whereNull('lto_records.original_cr_transmittal_id')
+                ->withoutActiveDestinationTransfer()
                 ->whereRaw('COALESCE(lto_records.outstanding_balance, 0) > 0')
                 ->where(fn (Builder $notLegacyCnc) => $notLegacyCnc
                     ->whereNull('lto_records.customer_transmittal_id')
                     ->orWhereHas('customerTransmittal', fn (Builder $form) => $form
                         ->where('customer_transmittals.type', '!=', CustomerTransmittal::TYPE_FINANCING)));
+            if ($localAreaAliases !== null) {
+                $query->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $localAreaAliases);
+            }
         };
 
         if (! $showForms) {
@@ -234,9 +259,14 @@ class CustomerTransmittalController extends Controller
                                 ->select('lto_records.id'));
                     })->select('lto_records.id');
 
-                    $unitsQuery->where(function (Builder $units) use ($dealerFormIds, $dealerReadyFollowUpIds) {
-                        $units->where(fn (Builder $unprepared) => $unprepared->whereNull('lto_records.customer_transmittal_id')
-                            ->withoutActiveDestinationTransfer())
+                    $unitsQuery->where(function (Builder $units) use ($dealerFormIds, $dealerReadyFollowUpIds, $localAreaAliases) {
+                        $units->where(function (Builder $unprepared) use ($localAreaAliases) {
+                            $unprepared->whereNull('lto_records.customer_transmittal_id')
+                                ->withoutActiveDestinationTransfer();
+                            if ($localAreaAliases !== null) {
+                                $unprepared->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $localAreaAliases);
+                            }
+                        })
                             ->orWhereIn('lto_records.customer_transmittal_id', clone $dealerFormIds)
                             ->orWhereIn('lto_records.or_cr_transmittal_id', clone $dealerFormIds)
                             ->orWhereIn('lto_records.physical_plate_transmittal_id', clone $dealerFormIds)
@@ -533,6 +563,7 @@ class CustomerTransmittalController extends Controller
             'dealerReceiptEligibleIds' => $dealerReceiptEligibleIds,
             'dealerReceiptAwaitingIds' => $dealerReceiptAwaitingIds,
             'dealerReceiptCompletedIds' => $dealerReceiptCompletedIds,
+            'rejectedTransferRetries' => $rejectedTransferRetries,
             'vehicleFields' => $vehicleFields,
             'tablePreferences' => $tablePreferences,
             'areas' => $areas,

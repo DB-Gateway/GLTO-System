@@ -33,7 +33,7 @@ class RegionalAreaVisibilityTest extends TestCase
         $this->assertFalse($workflow->visibleRequests($creator)->whereKey($foreignRequest->id)->exists());
         $this->actingAs($creator)->get(route('lto.show', $record))->assertOk();
         $this->get(route('lto.show', $foreign))->assertNotFound();
-        $this->get(route('rfp.show', $request))->assertOk();
+        $this->followingRedirects()->get(route('rfp.show', $request))->assertOk();
         $this->get(route('rfp.show', $foreignRequest))->assertForbidden();
 
         // Another LTO Staff in the same region cannot see a colleague's NCR record or any foreign region record.
@@ -58,7 +58,7 @@ class RegionalAreaVisibilityTest extends TestCase
         $this->assertFalse($workflow->visibleRequests($supervisor)->whereKey($foreignRequest->id)->exists());
         $this->actingAs($supervisor)->get(route('lto.show', $record))->assertOk();
         $this->get(route('lto.show', $foreign))->assertNotFound();
-        $this->get(route('rfp.show', $request))->assertOk();
+        $this->followingRedirects()->get(route('rfp.show', $request))->assertOk();
         $this->get(route('rfp.show', $foreignRequest))->assertForbidden();
         $supervisor->update(['region' => null]);
         $this->assertSame(0, $workflow->visibleRecords($supervisor)->count());
@@ -90,9 +90,9 @@ class RegionalAreaVisibilityTest extends TestCase
             $admin = User::factory()->create(['role' => $role, 'region' => 'DAVAO']);
             $this->actingAs($admin)->get(route('dashboard'))->assertOk()->assertViewHas('totalUnits', 2)
                 ->assertViewHas('incomingTransferCount', 1);
-            $this->get(route('rfp.show', $request))->assertOk();
+            $this->followingRedirects()->get(route('rfp.show', $request))->assertOk();
             $this->get(route('transfers.index'))->assertOk()->assertSee($first->cs_no);
-            $this->get(route('transfers.show', $transfer))->assertOk();
+            $this->followingRedirects()->get(route('transfers.show', $transfer))->assertOk();
             $this->get(route('transfers.documents.download', [$transfer, $document]))->assertOk();
         }
     }

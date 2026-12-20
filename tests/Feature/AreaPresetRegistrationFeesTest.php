@@ -9,10 +9,12 @@ use App\Models\ModelFeeReference;
 use App\Models\PaymentRequest;
 use App\Models\User;
 use App\Services\LtoRequestWorkflow;
+use App\Services\RegistrationDocumentText;
 use App\Services\RfpRates;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -61,7 +63,7 @@ class AreaPresetRegistrationFeesTest extends TestCase
         $tpHtml = $this->get(route('fees.index', ['brand' => 'HONDA', 'search' => 'CITY', 'rate_channel' => 'third_party']))->assertOk()->getContent();
         $tpXpath = $this->xpath($tpHtml);
         $this->assertSame('REHISTRO PH', trim($tpXpath->evaluate('string('.$row.'/td[@data-preset-payee])')));
-        $this->assertSame('₱0.00', trim($tpXpath->evaluate('string('.$row.'/td[@data-preset-tp-pnp])')));
+        $this->assertSame('', trim($tpXpath->evaluate('string('.$row.'/td[@data-preset-tp-pnp])')));
         $this->assertSame('₱1,399.00', trim($tpXpath->evaluate('string('.$row.'/td[@data-preset-tp-service])')));
         $this->assertSame('₱60.00', trim($tpXpath->evaluate('string('.$row.'/td[@data-preset-tp-conv])')));
         $this->assertSame('₱2,459.00', trim($tpXpath->evaluate('string('.$row.'//strong[@data-preset-total])')));
@@ -120,18 +122,33 @@ class AreaPresetRegistrationFeesTest extends TestCase
         $this->getJson(route('fees.lookup', ['brand' => 'HONDA', 'model' => 'CITY', 'region' => 'CEB']))
             ->assertOk()->assertJson([
                 'lto_fee' => 1000, 'pnp_fee' => 30.75, 'misc_fee' => 20.25,
-                'convenience_fee' => 60, 'service_fee' => 0, 'total_fee' => 1111,
+                'convenience_fee' => 0, 'service_fee' => 0, 'total_fee' => 1051,
             ]);
+
+        $this->mock(RegistrationDocumentText::class)->shouldReceive('extract')->twice()->andReturn(
+            "OFFICIAL RECEIPT\nRECEIVED FROM: AREA PRESET CUSTOMER\nMV FILE NO.: AREAPRESETCREATE\n",
+            "CERTIFICATE OF REGISTRATION\nOWNER'S NAME: AREA PRESET CUSTOMER\nENGINE NO.: AREA-ENGINE\nCHASSIS NO.: AREA-CHASSIS\nMV FILE NO.: AREAPRESETCREATE\n"
+        );
+        $token = $this->postJson(route('lto.manual-document.extract'), [
+            'official_receipt' => UploadedFile::fake()->createWithContent('OR.pdf', '%PDF-1.4'),
+            'certificate_of_registration' => UploadedFile::fake()->createWithContent('CR.pdf', '%PDF-1.4'),
+        ])->assertOk()->assertJsonPath('matched', true)->json('token');
+
         $this->post(route('lto.store'), [
             'brand' => 'HONDA', 'branch' => 'HONDA CEBU CITY', 'region' => 'CEBU', 'model' => 'CITY',
-            'customer' => 'AREA PRESET CUSTOMER', 'cs_no' => 'AREA-PRESET-CREATE',
+            'customer' => 'AREA PRESET CUSTOMER', 'cs_no' => 'AREAPRESETCREATE',
+            'business_unit' => 'HONDA CEBU CITY',
+            'bu' => 'H001', 'site' => 'H001-Vehicle', 'release_date' => '2026-11-13',
+            'color' => 'WHITE', 'engine_no' => 'AREA-ENGINE', 'chassis_no' => 'AREA-CHASSIS',
+            'financing_company' => 'N/A', 'outstanding_balance' => '0.00', 'transmittal_type' => 'Cash',
+            'document_token' => $token, 'entry_reviewed' => '1',
             'pnp_fee' => 1, 'misc_fee' => 2, 'service_fee' => 9999,
         ])->assertSessionHasNoErrors()->assertRedirect();
         $record = LtoRecord::sole();
         $this->assertSame('30.75', $record->pnp_fee);
         $this->assertSame('20.25', $record->misc_fee);
         $this->assertSame('0.00', $record->service_fee);
-        $this->assertSame('1111.00', $record->total_fee);
+        $this->assertSame('1051.00', $record->total_fee);
     }
 
     #[DataProvider('preparers')]

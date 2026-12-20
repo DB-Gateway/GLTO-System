@@ -66,7 +66,7 @@ class YanaReleasedReportTest extends TestCase
         $preview['rows'][1]['values']['plate_assignment'] = 'UNTRUSTED';
         $result = app(VehicleSpreadsheet::class)->persist($preview, $user, LtoRecord::query());
         $this->assertSame(5, $result['imported']);
-        $record = LtoRecord::where('cs_no', 'YANA-002')->sole();
+        $record = LtoRecord::where('cs_no', 'YANA002')->sole();
         $this->assertSame('Financing', $record->transmittal_type);
         $this->assertSame('1.00', $record->outstanding_balance);
         $this->assertNull($record->plate_assignment);
@@ -117,12 +117,10 @@ class YanaReleasedReportTest extends TestCase
             } elseif (in_array($row['row'], [9, 10, 13], true)) {
                 $this->assertStringContainsString('Monjaro', $row['original_model']);
                 $this->assertNull($row['matched_fee_model']);
-                $this->assertSame([], $row['closest_models']);
-                $this->assertNotEmpty($row['brand_models']);
+                $this->assertNull($row['variant_suggestion']);
             } else {
                 $this->assertNull($row['matched_fee_model']);
-                $this->assertNotEmpty($row['closest_models']);
-                $this->assertNotEmpty($row['brand_models']);
+                $this->assertNotEmpty($row['variant_suggestion']);
             }
         }
         try {
@@ -141,7 +139,7 @@ class YanaReleasedReportTest extends TestCase
     {
         $record = LtoRecord::create([
             'brand' => 'MITSUBISHI', 'branch' => 'MITSUBISHI PILI', 'region' => 'CAMARINES SUR',
-            'model' => 'L300 C/C 2.2D MT 2026', 'color' => 'Polar White', 'cs_no' => 'YANA-001',
+            'model' => 'L300 C/C 2.2D MT 2026', 'color' => 'Polar White', 'cs_no' => 'YANA001',
             'customer' => 'ORIGINAL OWNER', 'status' => 'Registered', 'yana_status' => 'Registered',
             'imported_closed_at' => now(),
         ]);
@@ -181,16 +179,16 @@ class YanaReleasedReportTest extends TestCase
         $this->assertStringContainsString('Business Unit', implode(' ', $preview['rejected'][0]['reasons']));
     }
 
-    public function test_export_is_twelve_reimportable_columns_with_no_workflow_or_type_columns(): void
+    public function test_export_includes_vehicle_and_document_columns_without_workflow_columns(): void
     {
-        $this->assertCount(12, VehicleFields::exportDefinitions());
+        $this->assertCount(16, VehicleFields::exportDefinitions());
         $this->assertArrayNotHasKey('transmittal_type', VehicleFields::exportDefinitions());
         $this->assertArrayNotHasKey('yana_status', VehicleFields::exportDefinitions());
         $rows = $this->rows();
         $preview = app(VehicleSpreadsheet::class)->preview($this->workbook($rows));
         $user = User::factory()->create(['role' => User::ROLE_IT_ADMIN]);
         app(VehicleSpreadsheet::class)->persist($preview, $user, LtoRecord::query());
-        $export = [VehicleFields::headers()];
+        $export = [array_column(VehicleFields::exportDefinitions(), 'label')];
         foreach (LtoRecord::orderBy('id')->get() as $record) {
             $export[] = VehicleFields::exportRow($record);
         }
@@ -213,7 +211,7 @@ class YanaReleasedReportTest extends TestCase
         $preview = app(VehicleSpreadsheet::class)->preview($this->workbook($this->rows()));
         app(VehicleSpreadsheet::class)->persist($preview, $user, LtoRecord::query());
         LtoRecord::query()->update(['bu' => null, 'site' => null, 'business_unit' => null]);
-        $export = [VehicleFields::headers()];
+        $export = [array_column(VehicleFields::exportDefinitions(), 'label')];
         foreach (LtoRecord::orderBy('id')->get() as $record) {
             $export[] = VehicleFields::exportRow($record);
         }
@@ -243,7 +241,7 @@ class YanaReleasedReportTest extends TestCase
     {
         $rows = [VehicleFields::headers()];
         foreach (['0', '1.00', '0.01', '₱1,234.50', ''] as $index => $balance) {
-            $rows[] = ['CM01', 'CM01-Vehicle', '2026-11-12', 'L300 C/C 2.2D MT 2026', 'Polar White', sprintf('YANA-%03d', $index + 1), '0012345', '00012345678901234', $index ? 'TEST BANK' : null, 'Customer '.($index + 1), 'Mitsubishi CamSur', $balance];
+            $rows[] = ['CM01', 'CM01-Vehicle', '2026-11-12', 'L300 C/C 2.2D MT 2026', 'Polar White', sprintf('YANA%03d', $index + 1), '0012345', '00012345678901234', $index ? 'TEST BANK' : null, 'Customer '.($index + 1), 'Mitsubishi CamSur', $balance];
         }
 
         return $rows;

@@ -13,7 +13,7 @@ class VehicleImportHintsTest extends TestCase
         $this->assertContains('Did you mean "MITSUBISHI"?', VehicleImportHints::suggest('brand', 'MITSUBISH'));
         $this->assertContains('Did you mean "NCR"?', VehicleImportHints::suggest('region', 'NRC'));
         $this->assertSame(['Did you mean "For Request"?'], VehicleImportHints::suggest('yana_status', 'For Requset'));
-        $this->assertSame(['Did you mean "Closed"?'], VehicleImportHints::suggest('yana_status', 'Clsoed'));
+        $this->assertSame([], VehicleImportHints::suggest('yana_status', 'Clsoed'));
     }
 
     public function test_it_suggests_canonical_spacing_casing_accents_and_historical_branch_names(): void
@@ -22,7 +22,7 @@ class VehicleImportHintsTest extends TestCase
         $this->assertSame(['Did you mean "MG LAS PIÑAS"?'], VehicleImportHints::suggest('branch', 'MG LAS PINAS'));
         $this->assertContains('Did you mean "MG LAS PIÑAS"?', VehicleImportHints::suggest('branch', 'MG LAS PIÑSA'));
         $this->assertSame(['Did you mean "HONDA FAIRVIEW QC"?'], VehicleImportHints::suggest('branch', 'HONDA FAIRVIEW'));
-        $this->assertSame(['Did you mean "iCAR"?'], VehicleImportHints::suggest('brand', 'icar'));
+        $this->assertSame([], VehicleImportHints::suggest('brand', 'icar'));
     }
 
     public function test_a_known_branch_gives_the_required_brand_and_area_even_when_the_supplied_value_is_unrelated(): void
@@ -54,11 +54,11 @@ class VehicleImportHintsTest extends TestCase
 
     public function test_valid_presets_and_non_scalar_values_have_no_typo_hints(): void
     {
-        foreach (['branch' => 'HONDA MAKATI', 'brand' => 'HONDA', 'region' => 'NCR', 'yana_status' => 'Closed'] as $field => $value) {
+        foreach (['branch' => 'HONDA MAKATI', 'brand' => 'HONDA', 'region' => 'NCR', 'yana_status' => 'Registered'] as $field => $value) {
             $this->assertSame([], VehicleImportHints::suggest($field, $value));
         }
         $this->assertSame([], VehicleImportHints::suggest('branch', ['HONDA MAKATI']));
         $this->assertSame([], VehicleImportHints::suggest('unknown_field', 'HONDA MAKTAI'));
-        $this->assertSame(['Use "For Request" or "Closed".'], VehicleImportHints::suggest('yana_status', null));
+        $this->assertSame(['Use "For Request" or "Registered".'], VehicleImportHints::suggest('yana_status', null));
     }
 }

@@ -25,20 +25,20 @@
                     @endphp
                     <div class="vehicle-detail-card">
                         <dt style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">{{ $definition['label'] }}</dt>
-                        <dd data-registration-field="{{ $field }}" style="margin: 0; font-size: 14px; font-weight: 600; color: #0f172a; overflow-wrap: anywhere; @if(in_array($field, ['cs_no', 'engine_no', 'chassis_no'], true)) font-family: monospace; @endif">{{ filled($value) ? $value : '-' }}<x-accepted-document-mismatch :field="$field" :accepted-fields="$acceptedMismatchFields ?? []" :mismatch-details="$acceptedMismatchDetails[$field] ?? []" :ignore-url="auth()->user()?->can('edit-vehicle-records') ? route('lto.accepted-mismatch.ignore', $record) : null" /><x-vehicle-field-edit-history :field="$field" :history-details="$fieldEditHistories[$field] ?? []" /></dd>
+                        <dd data-registration-field="{{ $field }}" style="margin: 0; font-size: 14px; font-weight: 600; color: #0f172a; overflow-wrap: anywhere; @if(in_array($field, ['cs_no', 'engine_no', 'chassis_no'], true)) font-family: monospace; @endif">{{ filled($value) ? $value : '-' }}<x-accepted-document-mismatch :field="$field" :accepted-fields="$acceptedMismatchFields ?? []" :mismatch-details="$acceptedMismatchDetails[$field] ?? []" :ignore-url="(auth()->user()?->can('edit-vehicle-records') && !$record->isDestinationReturnedTransferViewer(auth()->user())) ? route('lto.accepted-mismatch.ignore', $record) : null" /><x-vehicle-field-edit-history :field="$field" :history-details="$fieldEditHistories[$field] ?? []" /></dd>
                     </div>
                     @if(!$isCncVehicleViewer && (!auth()->user()->isLtoUser() || ($record->hasReturnedTransfer() && !($hasRequestSection ?? false))) && $field === 'plate_assignment' && $record->shouldShowPhysicalPlate($vehicleDisplayStatus ?? null))
                         <div class="vehicle-detail-card">
                             <dt style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">Physical Plate</dt>
                             <dd style="margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; font-weight: 600; color: #0f172a;">
-                                @include('components.physical-plate-confirmation', ['plateRecord' => $record, 'allowPlateUpdate' => true])
+                                @include('components.physical-plate-confirmation', ['plateRecord' => $record, 'allowPlateUpdate' => !$record->isReadOnlyReturnedTransferFor(auth()->user())])
                                 <x-vehicle-field-edit-history field="has_physical_plate" :history-details="$fieldEditHistories['has_physical_plate'] ?? []" />
                             </dd>
                         </div>
                         <div class="vehicle-detail-card">
                             <dt style="font-size: 11px; color: #64748b; font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">Original CR Copy</dt>
                             <dd style="margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; font-weight: 600; color: #0f172a;">
-                                @include('components.original-cr-confirmation', ['crRecord' => $record, 'allowCrUpdate' => true])
+                                @include('components.original-cr-confirmation', ['crRecord' => $record, 'allowCrUpdate' => !$record->isReadOnlyReturnedTransferFor(auth()->user())])
                                 <x-vehicle-field-edit-history field="has_original_cr" :history-details="$fieldEditHistories['has_original_cr'] ?? []" />
                             </dd>
                         </div>

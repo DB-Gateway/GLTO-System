@@ -40,13 +40,15 @@ class ResetLtoData
 
     public const TARGET_RFP_SEQUENCES = 'rfp_sequences';
 
+    public const TARGET_ACTIVITY_LOGS = 'activity_logs';
+
     private const NUMBERED_TABLES = [
         'lto_records', 'payment_requests', 'payment_request_items', 'area_transfer_requests',
         'customer_transmittals', 'vehicle_import_drafts', 'vehicle_registration_documents',
         'imported_registration_documents', 'manual_vehicle_documents', 'dealer_receipt_documents',
         'area_transfer_documents', 'admin_timeline_undo_audits', 'imported_timeline_undo_audits',
         'cancelled_registration_upload_records', 'short_payment_drafts', 'short_payment_draft_records',
-        'lto_record_edit_histories',
+        'lto_record_edit_histories', 'user_activity_logs',
     ];
 
     /** @return array<string, array{title: string, description: string}> */
@@ -55,7 +57,7 @@ class ResetLtoData
         return [
             self::TARGET_ALL => [
                 'title' => 'All operational LTO data',
-                'description' => 'Clear records, RFPs, drafts, documents, upload and transfer history, and notifications for all users. Restart request numbers, transaction series numbers, and operational database IDs at 1.',
+                'description' => 'Clear records, RFPs, drafts, documents, upload and transfer history, activity logs, and notifications for all users. Restart request numbers, transaction series numbers, and operational database IDs at 1.',
             ],
             self::TARGET_RECORDS => [
                 'title' => 'Vehicle and customer processing records',
@@ -88,6 +90,10 @@ class ResetLtoData
             self::TARGET_RFP_SEQUENCES => [
                 'title' => 'Request numbering and database IDs',
                 'description' => 'Restart transaction series numbers, RFP numbers, and database IDs at 1 on empty LTO tables. Vehicle and payment item IDs with retained upload history stay reserved. RFP and series numbers start at 1 or follow the highest number still in use.',
+            ],
+            self::TARGET_ACTIVITY_LOGS => [
+                'title' => 'Activity logs',
+                'description' => 'Clear all user activity and IT Admin undo logs. User accounts and system settings are kept.',
             ],
         ];
     }
@@ -143,11 +149,13 @@ class ResetLtoData
             $resetDrafts = $all || in_array(self::TARGET_IMPORT_DRAFTS, $targets, true);
             $resetDocuments = $all || in_array(self::TARGET_DOCUMENTS, $targets, true);
             $resetTransfers = $all || in_array(self::TARGET_TRANSFER_HISTORY, $targets, true);
+            $resetActivityLogs = $all || in_array(self::TARGET_ACTIVITY_LOGS, $targets, true);
             $resetSequences = $all
                 || in_array(self::TARGET_RFP_SEQUENCES, $targets, true)
                 || $resetPayments
                 || $resetRecords
-                || $resetTransfers;
+                || $resetTransfers
+                || $resetActivityLogs;
 
             if ($resetRecords) {
                 // Preserve dropdown values entered only on old vehicle records.
@@ -163,6 +171,9 @@ class ResetLtoData
             }
             if ($all || in_array(self::TARGET_CANCELLED_UPLOADS, $targets, true)) {
                 $counts['cancelled_registration_upload_records'] = DB::table('cancelled_registration_upload_records')->delete();
+            }
+            if ($resetActivityLogs && Schema::hasTable('user_activity_logs')) {
+                $counts['user_activity_logs'] = DB::table('user_activity_logs')->delete();
             }
 
             if ($resetDrafts) {

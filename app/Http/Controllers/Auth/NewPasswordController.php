@@ -42,7 +42,9 @@ class NewPasswordController extends Controller
         $status = Password::reset(
             $request->only('email', 'password', 'password_confirmation', 'token'),
             function (User $user) use ($request, $passwordReset) {
-                $passwordReset->reset($user, $request->password);
+                // A self-service reset password is a temporary credential until the
+                // user confirms a second password through the required-change gate.
+                $passwordReset->reset($user, $request->password, true);
 
                 event(new PasswordReset($user));
             }

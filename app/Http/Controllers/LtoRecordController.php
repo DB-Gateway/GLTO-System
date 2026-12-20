@@ -16,7 +16,7 @@ use App\Services\PendingVehicleImport;
 use App\Services\RequestActivityLock;
 use App\Services\RequestTimelineService;
 use App\Services\RfpRates;
-use App\Services\VehicleReceipt;
+use App\Services\DealerReceiptWorkflow;
 use App\Services\VehicleRecordDefaults;
 use App\Services\VehicleRegistrationWorkflow;
 use App\Services\VehicleSpreadsheet;
@@ -130,10 +130,12 @@ class LtoRecordController extends Controller
         $transmittals = app(CustomerTransmittalWorkflow::class);
         $workflow = app(LtoRequestWorkflow::class);
         $isRecordVisible = $this->visibleRecords()->whereKey($record->id)->exists();
-        if (! $isRecordVisible) {
+        $isRegistrationRetryVisible = $user->can('create-payment-requests')
+            && $workflow->rejectedRegistrationRetryRecords($user)->whereKey($record->id)->exists();
+        if (! $isRecordVisible && ! $isRegistrationRetryVisible) {
             $hasLinkedAccess = false;
 
-            if ($user->can('view-area-transfers')) {
+            if ($user->can('view-area-transfers') && ! $user->isLTOStaff()) {
                 $transferId = (int) $request->query('transfer_id', 0);
                 $transferQuery = $workflow->visibleTransfers($user, 'all')
                     ->where(function ($query) use ($record) {
@@ -182,7 +184,8 @@ class LtoRecordController extends Controller
             'originalCrTransmittal.bankReceiptUploadedBy',
             'transferredTransmittal.uploadedBy',
             'transferredTransmittals.uploadedBy',
-            'latestAcceptedTransferRequest',
+            'latestAcceptedTransferRequest.assignedTo',
+            'creator',
             'dealerReceiptDocuments',
             'originalCrConfirmedBy',
             'bankTransmittalCompletedBy',
@@ -224,9 +227,9 @@ class LtoRecordController extends Controller
         $acceptedMismatchFields = array_keys($acceptedMismatchDetails);
         $fieldEditHistories = \App\Services\LtoRecordEditHistoryService::groupedForRecord($record);
         $activeSpDraft = $record->activeShortPaymentDrafts()->with('records:id')->latest('id')->first();
-        $canSubmitRegistrationRfp = $isRecordVisible
+        $canSubmitRegistrationRfp = ($isRecordVisible || $isRegistrationRetryVisible)
             && $user->can('create-payment-requests')
-            && ! $record->isAwaitingTransfer()
+            && (! $record->isAwaitingTransfer() || ($record->latestTransferRequest?->canStartRegistrationBy($user) ?? false))
             && strtoupper(trim((string) $vehicleDisplayStatus)) === 'FOR REQUEST'
             && $workflow->eligibleRecords(LtoRequestWorkflow::REGISTRATION, $user)
                 ->whereKey($record->id)->exists();
@@ -239,7 +242,7 @@ class LtoRecordController extends Controller
             && ! $workflow->hasInaccessiblePaymentRequests($record, $user);
         $canUploadDealerReceiptDocuments = $canViewDealerReceiptDocuments
             && $user->can('upload-dealer-receipt-documents')
-            && app(VehicleReceipt::class)->eligible($record);
+            && app(DealerReceiptWorkflow::class)->eligible($record, $user);
         if ($canViewDealerReceiptDocuments) {
             $record->loadMissing('dealerReceiptDocuments');
         }
@@ -335,6 +338,9 @@ class LtoRecordController extends Controller
             }
         }
 
+        $isDestinationReturnedViewOnly = $record->isDestinationReturnedTransferViewer($user);
+        $isStrictReturnedReadOnly = $record->isReadOnlyReturnedTransferFor($user);
+
         return view('lto.show', [
             ...compact(
                 'record',
@@ -357,7 +363,9 @@ class LtoRecordController extends Controller
                 'canUploadDealerReceiptDocuments',
                 'canPrepareTransferredTransmittal',
                 'transmittalSelectable',
-                'isRecordVisible'
+                'isRecordVisible',
+                'isDestinationReturnedViewOnly',
+                'isStrictReturnedReadOnly'
             ),
             'dealerReceiptCompleted' => $request->boolean('modal') && $request->session()->has('success')
                 && $canUploadDealerReceiptDocuments
@@ -374,6 +382,7 @@ class LtoRecordController extends Controller
     public function edit(Request $request, LtoRecord $record)
     {
         $this->ensureVisible($record);
+        $this->abortIfReturnedTransferReadOnly($record, $request->user());
         if ($record->isAwaitingTransfer()) {
             return redirect()->route('lto.show', $record)->with('error', 'Vehicle cannot be edited while a transfer request is awaiting approval.');
         }
@@ -395,7 +404,9 @@ class LtoRecordController extends Controller
 
     public function update(Request $request, LtoRecord $record)
     {
+        $this->throwIfPeerRecordActivityConflict($request, $record);
         $this->ensureVisible($record);
+        $this->abortIfReturnedTransferReadOnly($record, $request->user());
         if ($record->isAwaitingTransfer()) {
             return redirect()->route('lto.show', $record)->with('error', 'Vehicle cannot be edited while a transfer request is awaiting approval.');
         }
@@ -517,7 +528,17 @@ class LtoRecordController extends Controller
 
     public function updatePhysicalPlate(Request $request, LtoRecord $record)
     {
+        if ($conflict = $this->peerRecordActivityConflict($request, $record)) {
+            $otherUser = $conflict['user_name'] ?? 'Another user';
+            $otherAction = $conflict['action'] ?? 'updating';
+
+            return response()->json([
+                'message' => "Another user ({$otherUser}) is currently {$otherAction} on this request/vehicle. Please wait until they finish.",
+            ], 422);
+        }
+
         $this->ensureVisible($record);
+        $this->abortIfReturnedTransferReadOnly($record, $request->user(), allowIncompleteReturn: true);
         if ($record->isAwaitingTransfer()) {
             return response()->json(['message' => 'Vehicle cannot be updated while a transfer request is awaiting approval.'], 422);
         }
@@ -625,6 +646,7 @@ class LtoRecordController extends Controller
     public function updateOriginalCr(Request $request, LtoRecord $record)
     {
         $this->ensureVisible($record);
+        $this->abortIfReturnedTransferReadOnly($record, $request->user(), allowIncompleteReturn: true);
         if ($record->isAwaitingTransfer()) {
             $message = 'Vehicle cannot be updated while a transfer request is awaiting approval.';
 
@@ -794,17 +816,28 @@ class LtoRecordController extends Controller
             'completed' => 'required|boolean',
             'confirmed' => 'accepted',
         ];
-        if ($completed) {
-            $rules['bank_receipt'] = [
-                'required', 'file', 'mimes:pdf,jpg,jpeg,png',
-                'mimetypes:application/pdf,image/jpeg,image/png', 'extensions:pdf,jpg,jpeg,png', 'max:10240',
-            ];
-        }
 
         $validated = $request->validate($rules, [
             'bank_receipt.required' => '',
             'confirmed.accepted' => '',
         ]);
+
+        // Resolve record visibility before validating the upload. A batch that
+        // contains a record outside the user's area must remain a 404, even if
+        // the request also omitted the receipt required for a completion.
+        $visibleRecordCount = $this->visibleRecords()->whereKey($validated['record_ids'])->count();
+        abort_unless($visibleRecordCount === count($validated['record_ids']), 404);
+
+        if ($completed) {
+            $request->validate([
+                'bank_receipt' => [
+                    'required', 'file', 'mimes:pdf,jpg,jpeg,png',
+                    'mimetypes:application/pdf,image/jpeg,image/png', 'extensions:pdf,jpg,jpeg,png', 'max:10240',
+                ],
+            ], [
+                'bank_receipt.required' => '',
+            ]);
+        }
 
         $user = $request->user();
         $activityLock = app(RequestActivityLock::class);
@@ -1017,6 +1050,7 @@ class LtoRecordController extends Controller
         Gate::authorize('delete-vehicle-records');
         $request->validate(['password' => ['required', 'string', 'current_password']]);
         $this->ensureVisible($record);
+        $this->abortIfReturnedTransferReadOnly($record, $request->user());
         if ($record->isAwaitingTransfer()) {
             return redirect()->route('lto.show', $record)->with('error', 'Vehicle cannot be deleted while a transfer request is awaiting approval.');
         }
@@ -1075,6 +1109,7 @@ class LtoRecordController extends Controller
     {
         abort_unless($request->user()->canProcessLTO() && $request->user()->status === 'active', 403);
         $this->ensureVisible($record);
+        $this->abortIfReturnedTransferReadOnly($record, $request->user());
         $validated = $request->validate(['status' => ['required', 'string', Rule::in([
             'Released', 'Encoded', 'Funds Requested', 'Under Registration', 'Billing Received', 'Short Payment Requested', LtoRequestWorkflow::FOR_SHORT_PAYMENT,
         ])]]);
@@ -1441,6 +1476,40 @@ class LtoRecordController extends Controller
         abort_unless($this->visibleRecords()->whereKey($record->id)->exists(), 404);
     }
 
+    private function abortIfReturnedTransferReadOnly(LtoRecord $record, ?User $user, bool $allowIncompleteReturn = false): void
+    {
+        $blocked = $allowIncompleteReturn
+            ? $record->isReadOnlyReturnedTransferFor($user)
+            : $record->isDestinationReturnedTransferViewer($user);
+
+        abort_if($blocked, 403, 'Returned transfer records are view-only for the destination area.');
+    }
+
+    private function throwIfPeerRecordActivityConflict(Request $request, LtoRecord $record): void
+    {
+        $conflict = $this->peerRecordActivityConflict($request, $record);
+        if (! $conflict) {
+            return;
+        }
+
+        $otherUser = $conflict['user_name'] ?? 'Another user';
+        $otherAction = $conflict['action'] ?? 'updating';
+        throw ValidationException::withMessages([
+            'record' => "Another user ({$otherUser}) is currently {$otherAction} on this vehicle or its request. Please wait until they finish.",
+        ]);
+    }
+
+    /** @return array<string, mixed>|null */
+    private function peerRecordActivityConflict(Request $request, LtoRecord $record): ?array
+    {
+        $user = $request->user();
+        if (! $user || ! ($user->isLTOStaff() || $user->isLTOSupervisor()) || ! $user->canAccessArea((string) $record->region)) {
+            return null;
+        }
+
+        return app(RequestActivityLock::class)->checkRecord($record, $user);
+    }
+
     private function validateVehicle(Request $request, ?LtoRecord $record = null): array
     {
         if (is_string($request->input('cs_no'))) {
@@ -1507,7 +1576,7 @@ class LtoRecordController extends Controller
         if (! $unchangedLocation && ($locationErrors = VehicleBranches::locationErrors($values['branch'], $values['region'], $values['brand']))) {
             throw ValidationException::withMessages($locationErrors);
         }
-        if ($record?->wasImportedClosed() && ! in_array(($values['yana_status'] ?? null), ['Closed', 'Completed', 'Registered'], true)) {
+        if ($record?->wasImportedClosed() && ($values['yana_status'] ?? null) !== 'Registered') {
             throw ValidationException::withMessages(['yana_status' => 'This vehicle was Imported as Registered and must retain its Registered status.']);
         }
         $user = $request->user();
@@ -1535,6 +1604,7 @@ class LtoRecordController extends Controller
         if (! $this->visibleRecords()->whereKey($record->id)->exists()) {
             abort(404);
         }
+        $this->abortIfReturnedTransferReadOnly($record, $request->user());
 
         $validated = $request->validate([
             'field' => ['required', 'string', Rule::in(array_keys(\App\Services\RegistrationDocumentVerification::FIELDS))],

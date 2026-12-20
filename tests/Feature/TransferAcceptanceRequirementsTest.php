@@ -134,8 +134,8 @@ class TransferAcceptanceRequirementsTest extends TestCase
             $this->actingAs($viewer)->post(route('transfers.accept', $transfer), ['assigned_to' => $staff->id])->assertForbidden();
         }
         $this->assertTrue($transfer->fresh()->isAwaitingApproval());
-        $this->actingAs($supervisor)->get(route('transfers.show', $transfer))->assertOk()
-            ->assertViewHas('assignees', fn ($users) => $users->contains('id', $staff->id) && $users->contains('id', $supervisor->id));
+        $this->actingAs($supervisor)->followingRedirects()->get(route('transfers.show', $transfer))->assertOk()
+            ->assertViewHas('transferSection.assignees', fn ($users) => $users->contains('id', $staff->id) && $users->contains('id', $supervisor->id));
         $this->post(route('transfers.accept', $transfer), ['assigned_to' => $supervisor->id])
             ->assertSessionHasNoErrors()->assertSessionHas('success');
         $this->assertSame($supervisor->id, $transfer->fresh()->assigned_to);

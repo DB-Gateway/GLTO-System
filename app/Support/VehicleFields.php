@@ -354,7 +354,7 @@ class VehicleFields
 
     public static function statuses(): array
     {
-        return ['For Request', 'Completed', 'Registered', 'Closed'];
+        return ['For Request', 'Registered'];
     }
 
     public static function normalizeStatus(mixed $status): ?string
@@ -364,17 +364,12 @@ class VehicleFields
         }
 
         $normalized = trim(preg_replace('/\s+/u', ' ', (string) $status) ?? '');
-        if (in_array(strtolower($normalized), ['closed', 'completed', 'registered'], true)) {
-            return 'Registered';
-        }
         if (strcasecmp('For Request', $normalized) === 0) {
             return 'For Request';
         }
 
-        foreach (self::statuses() as $allowed) {
-            if (strcasecmp($allowed, $normalized) === 0) {
-                return $allowed;
-            }
+        if (strcasecmp('Registered', $normalized) === 0) {
+            return 'Registered';
         }
 
         return null;

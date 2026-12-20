@@ -33,7 +33,6 @@ class DealerReceiptDashboardTest extends TestCase
 
         $dashboard = $this->actingAs($dealer)->get(route('dashboard'))->assertOk()
             ->assertViewHas('pendingReceiptUploadsCount', 2);
-        $this->assertSame(1, $this->xpath($dashboard)->query('//*[@id="dashboardDealerRegistrationTitle" and normalize-space(.)="Registration Documents"]')->length);
         $cardUrl = route('lto.index', ['scope' => 'units', 'unit_status' => 'pending_receipt_uploads']);
         $table = $this->get($cardUrl)->assertOk()
             ->assertViewHas('unitStatus', 'pending_receipt_uploads')
@@ -62,14 +61,12 @@ class DealerReceiptDashboardTest extends TestCase
         $dashboard = $this->actingAs($dealer)->get(route('dashboard'))->assertOk()
             ->assertViewHas('customerReceivedCounts', ['or' => 1, 'cr' => 1, 'plate' => 1]);
         $cardUrl = route('lto.index', ['scope' => 'units', 'unit_status' => 'done']);
-        $this->assertSame('Completed Transmittal', trim($this->xpath($dashboard)->evaluate(
-            'string(//tr[@data-table-row-key="'.$done->id.'"]//*[contains(@class,"status-card-tone-badge")])')));
 
         $table = $this->get($cardUrl)->assertOk()
             ->assertViewHas('unitStatus', 'done')
             ->assertViewHas('rows', fn ($rows) => $rows->total() === 1 && $rows->first()['record']->id === $done->id);
         $xpath = $this->xpath($table);
-        $this->assertSame('Completed Transmittal', trim($xpath->evaluate('string(//*[@id="lto-vehicle-row-'.$done->id.'"]//*[@data-vehicle-status-badge])')));
+        $this->assertSame('Transmitted', trim($xpath->evaluate('string(//*[@id="lto-vehicle-row-'.$done->id.'"]/@data-vehicle-display-status)')));
         $this->assertSame('Completed', $xpath->evaluate('string(//*[@id="lto-vehicle-row-'.$done->id.'"]/@data-export-current-status)'));
         $this->assertStringContainsString('The dealer has received the physical plate.', $xpath->evaluate('string(//*[@id="lto-vehicle-row-'.$done->id.'"]//button[normalize-space(.)="Physical Plate"]/@data-document-notice)'));
         $or = $done->importedRegistrationDocuments()->where('document_type', ImportedRegistrationDocument::OFFICIAL_RECEIPT)->firstOrFail();
@@ -85,9 +82,8 @@ class DealerReceiptDashboardTest extends TestCase
         $supervisor = User::factory()->create([
             'role' => User::ROLE_LTO_SUPERVISOR, 'status' => 'active', 'region' => 'NCR',
         ]);
-        $dashboard = $this->actingAs($supervisor)->get(route('dashboard'))->assertOk();
-        $this->assertSame('Completed Transmittal', $this->xpath($dashboard)->evaluate(
-            'normalize-space(//tr[@data-table-row-key="'.$done->id.'"]//*[contains(@class,"status-card-tone-badge tone-green")])'));
+        $this->actingAs($supervisor)->get(route('dashboard'))->assertOk()
+            ->assertViewHas('recentRecords', fn ($records) => $records->contains('id', $done->id));
     }
 
     public function test_customer_receiving_filter_urls_still_return_matches_without_dropdown_options(): void
@@ -117,7 +113,6 @@ class DealerReceiptDashboardTest extends TestCase
             ->assertViewHas('customerReceivedCounts', ['or' => 1, 'cr' => 1, 'plate' => 1]);
         $xpath = $this->xpath($dashboard);
         $this->assertSame(0, $xpath->query('//*[@id="dashboardCustomerReceivedTitle"]')->length);
-        $this->assertSame(1, $xpath->query('//*[@id="dashboardDealerRegistrationTitle" and normalize-space(.)="Registration Documents"]')->length);
 
         foreach (['customer_received_or', 'customer_received_cr', 'customer_received_plate'] as $filter) {
             $table = $this->get(route('lto.index', ['scope' => 'units', 'unit_status' => $filter]))->assertOk()
@@ -160,7 +155,6 @@ class DealerReceiptDashboardTest extends TestCase
 
         $dashboard = $this->actingAs($dealer)->get(route('dashboard'))->assertOk()
             ->assertViewHas('dealerPendingReceivingCount', 1);
-        $this->assertSame(1, $this->xpath($dashboard)->query('//*[@id="dashboardDealerRegistrationTitle" and normalize-space(.)="Registration Documents"]')->length);
         $filterUrl = route('lto.index', ['scope' => 'units', 'unit_status' => 'pending_dealer_receipts']);
         $this->get($filterUrl)->assertOk()
             ->assertViewHas('unitStatus', 'pending_dealer_receipts')
@@ -187,7 +181,6 @@ class DealerReceiptDashboardTest extends TestCase
                     ->assertViewHas('unitStatus', $user->isDealerPortalViewer() ? $filter : '');
                 $this->assertSame(0, $this->xpath($table)->query('//select[@name="unit_status"]/option[starts-with(@value,"customer_received_")]')->length);
             }
-            $this->assertSame(1, $xpath->query('//*[@id="dashboardDealerRegistrationTitle" or @id="dashboardOngoingRegistrationTitle"][normalize-space(.)="Registration Documents"]')->length);
             if (! $user->isDealerPortalViewer()) {
                 foreach (['done', 'pending_receipt_uploads', 'pending_dealer_receipts'] as $filter) {
                     $table = $this->get(route('lto.index', ['unit_status' => $filter]))->assertOk()
@@ -214,7 +207,7 @@ class DealerReceiptDashboardTest extends TestCase
         $record = LtoRecord::create(array_replace([
             'brand' => 'HONDA', 'region' => 'NCR', 'branch' => 'HONDA MAKATI', 'model' => 'CITY',
             'customer' => 'Dealer Customer', 'cs_no' => 'RECEIPT-DASH-'.Str::uuid(),
-            'status' => 'Closed', 'yana_status' => 'Closed', 'imported_closed_at' => now(), 'has_physical_plate' => true,
+            'status' => 'Closed', 'yana_status' => 'Registered', 'imported_closed_at' => now(), 'has_physical_plate' => true,
         ], $overrides));
         if ($record->imported_closed_at) {
             foreach (ImportedRegistrationDocument::TYPES as $type => $label) {

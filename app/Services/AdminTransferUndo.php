@@ -48,7 +48,7 @@ class AdminTransferUndo
             $cancelIndex = collect($history)->keys()->reverse()->first(fn ($index) => ($history[$index]['action'] ?? null) === 'cancel_rejected'
                 && empty($history[$index]['undone_at']));
             if ($current->isCancelled() && $cancelIndex !== null) {
-                if (! $vehicle->isUnprocessedForTransfer()
+                if (! $this->isEligibleForRejectedUndo($vehicle, (int) $current->id)
                     || RfpRates::canonicalArea((string) $vehicle->region) !== RfpRates::canonicalArea($current->from_area)
                     || AreaTransferRequest::where('lto_record_id', $vehicle->id)->whereKeyNot($current->id)->where('status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)->exists()) {
                     $this->fail('The vehicle has changed or entered processing. Resolve that work before reopening this transfer.');
@@ -87,7 +87,7 @@ class AdminTransferUndo
                 $vehicle->update($snapshot['before']);
                 $current->request_series_code = $snapshot['transfer_series_before'] ?? null;
             } elseif ($current->isRejected() || $current->isCancelled()) {
-                if (! $vehicle->isUnprocessedForTransfer()
+                if (! $this->isEligibleForRejectedUndo($vehicle, (int) $current->id)
                     || RfpRates::canonicalArea((string) $vehicle->region) !== RfpRates::canonicalArea($current->from_area)
                     || AreaTransferRequest::where('lto_record_id', $vehicle->id)->whereKeyNot($current->id)->where('status', AreaTransferRequest::STATUS_AWAITING_APPROVAL)->exists()) {
                     $this->fail('The vehicle has changed or entered processing. Resolve that work before reopening this transfer.');
@@ -117,5 +117,28 @@ class AdminTransferUndo
     private function fail(string $message): never
     {
         throw ValidationException::withMessages(['maintenance' => $message]);
+    }
+
+    private function isEligibleForRejectedUndo(LtoRecord $vehicle, int $currentTransferId): bool
+    {
+        $status = strtoupper(trim((string) $vehicle->status));
+        $yanaStatus = strtoupper(trim((string) $vehicle->yana_status));
+        $shortPaymentStatus = strtoupper(trim((string) $vehicle->short_payment_status));
+
+        if (! in_array($status, ['ENCODED', 'FOR REQUEST', 'RELEASED'], true)
+            || ! in_array($yanaStatus, ['', 'FOR REQUEST'], true)
+            || ! in_array($shortPaymentStatus, ['', 'NONE'], true)
+            || $vehicle->imported_closed_at !== null) {
+            return false;
+        }
+
+        if ($vehicle->paymentRequests()->whereNotIn('payment_requests.status', ['Cancelled', 'Rejected'])->exists()) {
+            return false;
+        }
+
+        return ! AreaTransferRequest::where('lto_record_id', $vehicle->id)
+            ->whereKeyNot($currentTransferId)
+            ->whereIn('status', [AreaTransferRequest::STATUS_AWAITING_APPROVAL, AreaTransferRequest::STATUS_REJECTED])
+            ->exists();
     }
 }

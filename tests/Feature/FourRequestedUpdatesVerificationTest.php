@@ -49,7 +49,7 @@ class FourRequestedUpdatesVerificationTest extends TestCase
     {
         $vehicle = $this->makeVehicle($staff, $csNo, array_merge([
             'status' => 'Closed',
-            'yana_status' => 'Closed',
+            'yana_status' => 'Registered',
             'has_original_cr' => true,
             'has_physical_plate' => true,
             'request_series_code' => $seriesCode,

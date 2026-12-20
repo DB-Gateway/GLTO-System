@@ -25,6 +25,15 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('lto_records', function (Blueprint $table) {
+            // The transition-performance migration adds an index on this
+            // column. Drop it first so this rollback remains safe when a
+            // test or deployment rolls back migrations out of order.
+            try {
+                $table->dropIndex('idx_lto_records_dealer_receipt_saved_at');
+            } catch (\Throwable) {
+                // The index may not exist on older installations.
+            }
+
             $table->dropColumn('dealer_receipt_saved_at');
         });
     }

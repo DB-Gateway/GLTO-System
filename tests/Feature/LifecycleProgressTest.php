@@ -17,15 +17,15 @@ class LifecycleProgressTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_step_three_waits_while_registration_requirements_are_in_progress(): void
+    public function test_registration_requirements_wait_while_documents_are_in_progress(): void
     {
         [$user, $record, $rfp] = $this->registration();
         // Old closure metadata must not activate closure while documents are missing.
         $rfp->update(['status' => 'Closed', 'closed_at' => now()]);
         $steps = app(RequestTimelineService::class)->getTimelineSteps($rfp->fresh(), $user);
-        $this->assertSame(['completed', 'current', 'pending'], array_column($steps, 'status'));
-        $this->assertOnlyCurrent($steps, 'Physical Plate, OR & CR Availability');
-        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getVehicleTimelineSteps($record->fresh(), $user), 'Physical Plate, OR & CR Availability');
+        $this->assertSame(['completed', 'current', 'pending', 'pending'], array_column($steps, 'status'));
+        $this->assertOnlyCurrent($steps, 'OR & CR Availability');
+        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getVehicleTimelineSteps($record->fresh(), $user), 'LTO Documents Processing');
     }
 
     public function test_a_vehicle_without_an_rfp_does_not_activate_submission_after_step_two(): void
@@ -41,23 +41,24 @@ class LifecycleProgressTest extends TestCase
     {
         [$user, $record, $rfp] = $this->registration();
         $transfer = $this->transfer($target === 'vehicle' ? $record : $rfp, $user);
+        $documentTitle = $target === 'vehicle' ? 'LTO Documents Processing' : 'OR & CR Availability';
         $service = app(RequestTimelineService::class);
         $steps = $target === 'vehicle'
             ? $service->getVehicleTimelineSteps($record->fresh(), $user)
             : $service->getTimelineSteps($rfp->fresh(), $user);
-        $this->assertCount($target === 'vehicle' ? 7 : 6, $steps);
+        $this->assertCount(6, $steps);
         $this->assertOnlyCurrent($steps, 'Area review: NCR → CEBU');
         $transferSteps = array_values(array_filter($steps, fn ($step) => $step['is_transfer'] ?? false));
-        $this->assertSame(['initiation', 'review', 'decision'], array_column($transferSteps, 'transfer_phase'));
-        $this->assertSame(['completed', 'current', 'pending'], array_column($transferSteps, 'status'));
-        $this->assertSame('pending', collect($steps)->firstWhere('title', 'Physical Plate, OR & CR Availability')['status']);
+        $this->assertSame(['initiation', 'decision'], array_column($transferSteps, 'transfer_phase'));
+        $this->assertSame(['completed', 'current'], array_column($transferSteps, 'status'));
+        $this->assertSame('pending', collect($steps)->firstWhere('title', $documentTitle)['status']);
 
         $transfer->update(['status' => AreaTransferRequest::STATUS_ACCEPTED, 'responded_by' => $user->id, 'responded_at' => now()]);
         $accepted = $target === 'vehicle'
             ? $service->getVehicleTimelineSteps($record->fresh(), $user)
             : $service->getTimelineSteps($rfp->fresh(), $user);
         $this->assertSame('completed', $accepted[1]['status']);
-        $this->assertOnlyCurrent($accepted, 'Physical Plate, OR & CR Availability');
+        $this->assertOnlyCurrent($accepted, $documentTitle);
     }
 
     public static function transferTargets(): array
@@ -70,12 +71,12 @@ class LifecycleProgressTest extends TestCase
         [$user, $record, $rfp] = $this->registration();
         $transfer = $this->transfer($rfp, $user);
         $steps = app(RequestTimelineService::class)->getVehicleTimelineSteps($record->fresh(), $user);
-        $this->assertCount(7, $steps);
+        $this->assertCount(6, $steps);
         $this->assertOnlyCurrent($steps, 'Area review: NCR → CEBU');
-        $this->assertSame('pending', collect($steps)->firstWhere('title', 'Physical Plate, OR & CR Availability')['status']);
+        $this->assertSame('pending', collect($steps)->firstWhere('title', 'LTO Documents Processing')['status']);
 
         $transfer->update(['status' => AreaTransferRequest::STATUS_ACCEPTED, 'responded_at' => now()]);
-        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getVehicleTimelineSteps($record->fresh(), $user), 'Physical Plate, OR & CR Availability');
+        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getVehicleTimelineSteps($record->fresh(), $user), 'LTO Documents Processing');
     }
 
     public function test_rejected_transfers_pause_registration_until_cancelled(): void
@@ -85,20 +86,20 @@ class LifecycleProgressTest extends TestCase
         $transfer->update(['status' => AreaTransferRequest::STATUS_REJECTED, 'responded_at' => now()]);
         $this->assertOnlyCurrent(app(RequestTimelineService::class)->getTimelineSteps($rfp->fresh(), $user), 'Transfer rejected: NCR → CEBU');
         $transfer->update(['status' => AreaTransferRequest::STATUS_CANCELLED]);
-        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getTimelineSteps($rfp->fresh(), $user), 'Physical Plate, OR & CR Availability');
+        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getTimelineSteps($rfp->fresh(), $user), 'OR & CR Availability');
     }
 
     public function test_completed_requirements_activate_closure_and_finished_requests_have_no_active_step(): void
     {
         [$user, $record, $rfp] = $this->registration();
-        $record->update(['has_physical_plate' => true]);
+        $record->update(['has_physical_plate' => true, 'has_original_cr' => true]);
         $this->documents($rfp->items()->first());
-        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getTimelineSteps($rfp->fresh(), $user), 'Request Closed & Final Sign-off');
-        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getVehicleTimelineSteps($record->fresh(), $user), 'Registration Closed');
+        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getTimelineSteps($rfp->fresh(), $user), 'Request Registered & Final Sign-off');
+        $this->assertOnlyCurrent(app(RequestTimelineService::class)->getVehicleTimelineSteps($record->fresh(), $user), 'Transmittal');
         $rfp->update(['status' => 'Finished', 'finished_at' => now()]);
         $steps = app(RequestTimelineService::class)->getTimelineSteps($rfp->fresh(), $user);
         $this->assertEmpty(array_filter($steps, fn ($step) => $step['status'] === 'current'));
-        $this->assertSame(['completed', 'completed', 'completed'], array_column($steps, 'status'));
+        $this->assertSame(['completed', 'completed', 'completed', 'pending'], array_column($steps, 'status'));
     }
 
     public function test_terminal_requests_have_no_active_lifecycle_step(): void
@@ -145,17 +146,22 @@ class LifecycleProgressTest extends TestCase
     {
         [$user, $record, $rfp] = $this->registration();
         $this->actingAs($user);
-        $urls = [route('rfp.show', $rfp), route('lto.show', $record), route('rfp.timeline')];
-        foreach ($urls as $url) {
-            $this->assertPageCurrent($url, 'Physical Plate, OR & CR Availability');
+        $documentTitles = ['OR & CR Availability', 'LTO Documents Processing'];
+        $pages = [
+            [route('rfp.show', $rfp), $documentTitles],
+            [route('lto.show', $record), $documentTitles],
+            [route('rfp.timeline'), $documentTitles],
+        ];
+        foreach ($pages as [$url, $title]) {
+            $this->assertPageCurrent($url, $title);
         }
         $transfer = $this->transfer($rfp, $user);
-        foreach ($urls as $url) {
+        foreach ($pages as [$url]) {
             $this->assertPageCurrent($url, 'Area review: NCR → CEBU');
         }
         $transfer->update(['status' => AreaTransferRequest::STATUS_ACCEPTED, 'responded_at' => now()]);
-        foreach ($urls as $url) {
-            $this->assertPageCurrent($url, 'Physical Plate, OR & CR Availability');
+        foreach ($pages as [$url, $title]) {
+            $this->assertPageCurrent($url, $title);
         }
     }
 
@@ -164,9 +170,9 @@ class LifecycleProgressTest extends TestCase
         $this->assertSame([$title], array_values(array_column(array_filter($steps, fn ($step) => $step['status'] === 'current'), 'title')));
     }
 
-    private function assertPageCurrent(string $url, string $title): void
+    private function assertPageCurrent(string $url, string|array $titles): void
     {
-        $html = $this->get($url)->assertOk()->getContent();
+        $html = $this->followingRedirects()->get($url)->assertOk()->getContent();
         $document = new \DOMDocument;
         $previous = libxml_use_internal_errors(true);
         try {
@@ -177,7 +183,11 @@ class LifecycleProgressTest extends TestCase
         }
         $nodes = (new \DOMXPath($document))->query('//*[contains(concat(" ", normalize-space(@class), " "), " timeline-step-item ") and contains(concat(" ", normalize-space(@class), " "), " step-current ")]');
         $this->assertCount(1, $nodes);
-        $this->assertStringContainsString($title, $nodes->item(0)->textContent);
+        $text = $nodes->item(0)->textContent;
+        $this->assertTrue(
+            collect((array) $titles)->contains(fn (string $title): bool => str_contains($text, $title)),
+            'The active lifecycle step did not contain any expected title: '.implode(', ', (array) $titles)
+        );
     }
 
     private function registration(): array

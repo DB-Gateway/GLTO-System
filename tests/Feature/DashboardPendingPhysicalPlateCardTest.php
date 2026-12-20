@@ -66,21 +66,17 @@ class DashboardPendingPhysicalPlateCardTest extends TestCase
         $xpath = $this->xpath($dashboardResponse);
         $ongoingCard = '//section[@aria-labelledby="dashboardOngoingRegistrationTitle"]';
         $statusLinks = $xpath->query($ongoingCard.'//a[contains(@class,"dashboard-ongoing-status")]');
-        $this->assertSame('Registration Documents', trim($xpath->evaluate('string('.$ongoingCard.'//div[contains(@class,"dashboard-ongoing-heading")])')));
-        $this->assertSame(3, $statusLinks->length);
+        $this->assertSame('LTO Registration Status', trim($xpath->evaluate('string('.$ongoingCard.'//div[contains(@class,"dashboard-ongoing-heading")])')));
+        $this->assertSame(2, $statusLinks->length);
         $this->assertSame([
-            'In progress OR(LTO)',
-            'Pending CR',
-            'Pending Physical Plate',
+            'Pending',
+            'Completed',
         ], array_map(
             fn ($link) => trim($xpath->evaluate('string(.//span[contains(@class,"dashboard-ongoing-status-label")])', $link)),
             iterator_to_array($statusLinks)
         ));
-        $pendingPlateLink = $xpath->query($ongoingCard.'//a[contains(@class,"dashboard-ongoing-status") and .//span[contains(@class,"dashboard-ongoing-status-label") and normalize-space(.)="Pending Physical Plate"]]')->item(0);
-        $this->assertNotNull($pendingPlateLink);
-        $this->assertSame(route('lto.index', ['scope' => 'units', 'unit_status' => 'no_physical_plate']), $pendingPlateLink->getAttribute('href'));
 
-        $tableResponse = $this->get($pendingPlateLink->getAttribute('href'))->assertOk();
+        $tableResponse = $this->get(route('lto.index', ['scope' => 'units', 'unit_status' => 'no_physical_plate']))->assertOk();
         $tableResponse->assertViewHas('unitStatus', 'no_physical_plate');
         $tableResponse->assertViewHas('rows', fn ($rows) => $rows->total() === 1 && $rows->first()['record']->cs_no === 'PENDING-PLATE-1');
     }

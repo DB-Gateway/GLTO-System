@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\LtoRecord;
+use App\Models\AreaTransferRequest;
 use App\Models\LtoReferenceOption;
 use App\Models\PaymentRequest;
 use App\Models\ShortPaymentDraft;
+use App\Models\User;
 use App\Rules\UppercaseCustomerName;
 use App\Services\EmergencyUploadBackup;
 use App\Services\ExcelTheme;
@@ -178,8 +180,11 @@ class PaymentRequestController extends Controller
         $requestedRecordIds = collect((array) old('record_ids', $request->input('record_ids', [])))
             ->filter(fn ($id) => is_scalar($id) && preg_match('/^\d+$/', (string) $id) && (int) $id > 0)
             ->map(fn ($id) => (string) (int) $id)->unique()->values();
+        $selectionVisibility = $requestType === self::TYPES[0]
+            ? $this->workflow->visibleRecordsForRegistration($request->user())
+            : $this->workflow->visibleRecords($request->user());
         $selectedRecords = $requestedRecordIds->isNotEmpty()
-            ? $this->workflow->visibleRecords($request->user())->whereKey($requestedRecordIds->all())->get()
+            ? $selectionVisibility->whereKey($requestedRecordIds->all())->get()
             : collect();
         $this->workflow->annotate($selectedRecords, $requestType, $request->user());
         if ($sourceRfp && $requestType === self::TYPES[1]) {
@@ -224,8 +229,9 @@ class PaymentRequestController extends Controller
             $brands->push($brand);
         }
         RfpRates::ensureModelFeeReferences();
-        $availableRecordsQuery = $this->workflow->visibleRecords($request->user())
-            ->withoutPendingTransfer()
+        $availableRecordsQuery = ($requestType === self::TYPES[0]
+                ? $this->workflow->visibleRecordsForRegistration($request->user())
+                : $this->workflow->visibleRecords($request->user())->withoutPendingTransfer())
             ->whereRaw('UPPER(TRIM(brand)) = ?', [$brand])
             ->whereIn(DB::raw('UPPER(TRIM(region))'), $this->areaAliases($region));
 
@@ -570,7 +576,10 @@ class PaymentRequestController extends Controller
             $unitConvenienceFee = $validated['request_type'] === self::TYPES[0] && isset($validated['convenience_fee'])
                 ? (float) $validated['convenience_fee'] : null;
             // Serialize requests for the same units before reading request eligibility.
-            $this->workflow->visibleRecords($request->user())->whereKey($validated['record_ids'])
+            $recordVisibility = $validated['request_type'] === self::TYPES[0]
+                ? $this->workflow->visibleRecordsForRegistration($request->user())
+                : $this->workflow->visibleRecords($request->user());
+            $recordVisibility->whereKey($validated['record_ids'])
                 ->orderBy('id')->lockForUpdate()->get();
             $sourceRecordIds = ! empty($validated['source_rfp_id']) && $validated['request_type'] === self::TYPES[1]
                 ? DB::table('payment_request_items')
@@ -596,6 +605,21 @@ class PaymentRequestController extends Controller
             if ($records->count() !== count($validated['record_ids'])) {
                 throw ValidationException::withMessages(['record_ids' => 'One or more vehicles are no longer eligible or already have an active request of this type. Refresh the vehicle list.']);
             }
+
+            $rejectedTransferRetriesByRecord = [];
+            if ($validated['request_type'] === self::TYPES[0]) {
+                foreach ($records as $record) {
+                    $latestTransfer = $record->latestTransferRequest()->lockForUpdate()->first();
+                    if ($latestTransfer?->isRejected()) {
+                        $latestTransfer->setRelation('vehicle', $record);
+                        if (! $latestTransfer->canStartRegistrationBy($request->user())) {
+                            throw ValidationException::withMessages(['record_ids' => 'The rejected transfer changed and this vehicle is no longer available for RFP Registration. Refresh the vehicle list.']);
+                        }
+                        $rejectedTransferRetriesByRecord[(int) $record->id] = $latestTransfer;
+                    }
+                }
+            }
+
             $this->workflow->ensureSameRequestGroup($records);
             if ($request->filled('draft_token')) {
                 app(LtoRequestDraft::class)->context($request->user(), $validated['record_ids'], $validated['request_type']);
@@ -797,8 +821,9 @@ class PaymentRequestController extends Controller
                         ->sum('amount');
 
                     $changes += [
+                        'status' => LtoRequestWorkflow::FOR_SHORT_PAYMENT,
                         'short_payment_amount' => $recAmount,
-                        'short_payment_status' => 'Paid',
+                        'short_payment_status' => PaymentRequest::STATUS_FOR_APPROVAL,
                     ];
                     if ($plateEndingFee > 0) {
                         $changes['plate_ending_fee'] = $plateEndingFee;
@@ -811,6 +836,47 @@ class PaymentRequestController extends Controller
                         $changes['plate_ending_fee'] = $plateEndingFee;
                     }
                 }
+
+                $rejectedTransfer = $rejectedTransferRetriesByRecord[(int) $record->id] ?? null;
+                if ($rejectedTransfer) {
+                    $beforeTransfer = $rejectedTransfer->getAttributes();
+                    $beforeRecord = $record->getAttributes();
+                    $cancelReason = 'Closed when the origin area submitted RFP Registration '.$rfp->rfp_number.'.';
+                    $history = $rejectedTransfer->undo_history ?? [];
+                    $history[] = [
+                        'action' => 'registration_retry',
+                        'cancelled_at' => now()->toIso8601String(),
+                        'cancelled_by' => $request->user()->id,
+                        'cancelled_by_name' => $request->user()->name,
+                        'reason' => $cancelReason,
+                        'previous_status' => AreaTransferRequest::STATUS_REJECTED,
+                    ];
+                    $rejectedTransfer->update([
+                        'status' => AreaTransferRequest::STATUS_CANCELLED,
+                        'undo_history' => $history,
+                    ]);
+                    $changes['transfer_status'] = AreaTransferRequest::STATUS_CANCELLED;
+
+                    UserActivityLogger::record(
+                        module: 'Transfer',
+                        action: 'transfer.cancelled',
+                        description: "Closed rejected transfer #{$rejectedTransfer->id} after RFP Registration {$rfp->rfp_number} was submitted.",
+                        subject: $rejectedTransfer,
+                        subjectLabel: $rejectedTransfer->request_series_code ?: "Transfer #{$rejectedTransfer->id}",
+                        beforeState: ['status' => $beforeTransfer['status'] ?? null],
+                        afterState: ['status' => AreaTransferRequest::STATUS_CANCELLED, 'reason' => $cancelReason],
+                        undoHandler: 'undo_transfer_state',
+                        undoPayload: [
+                            'transfer_id' => $rejectedTransfer->id,
+                            'transfer_before' => $beforeTransfer,
+                            'record_id' => $record->id,
+                            'record_before' => $beforeRecord,
+                        ],
+                        actor: $request->user(),
+                        request: $request,
+                    );
+                }
+
                 $plateFee = $submittedShortPayments->where('lto_record_id', $record->id)
                     ->last(fn ($fee) => in_array($fee['item_name'], ['Plate Ending', 'Regular Plate Request', 'Special Plate Request'], true));
                 if ($plateFee && filled($plateFee['plate_number'])) {
@@ -937,7 +1003,7 @@ class PaymentRequestController extends Controller
 
     public function export(Request $request, PaymentRequest $rfp, RfpPdf $pdf)
     {
-        $this->ensureRfpVisible($rfp, auth()->user());
+        $this->ensureRfpVisible($rfp, auth()->user(), allowReturnedTransferOriginView: true);
         abort_unless(auth()->user()->canViewRfpFees(), 403, 'You are not authorized to view payment request fees.');
         $rfp->load(['requestedBy', 'approvedBy', 'items.record']);
         $orientation = $request->query('orientation') === 'landscape' ? 'landscape' : 'portrait';
@@ -1069,7 +1135,7 @@ class PaymentRequestController extends Controller
 
     public function print(Request $request, PaymentRequest $rfp, RfpPdf $pdf)
     {
-        $this->ensureRfpVisible($rfp, auth()->user());
+        $this->ensureRfpVisible($rfp, auth()->user(), allowReturnedTransferOriginView: true);
         abort_unless(auth()->user()->canViewRfpFees(), 403, 'You are not authorized to view payment request fees.');
         $rfp->load(['requestedBy', 'approvedBy', 'items.record']);
         $orientation = $request->query('orientation') === 'landscape' ? 'landscape' : 'portrait';
@@ -1180,6 +1246,7 @@ class PaymentRequestController extends Controller
     {
         abort_unless($request->user()->status === 'active', 403);
         $this->ensureRfpVisible($rfp, $request->user());
+        abort_if($rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer requests are view-only for the destination area.');
         if (! $request->user()->isLTOSupervisor() && ! $request->user()->isLTOStaff() && ! $request->user()->isITAdmin()) {
             return back()->with('error', 'Only LTO Supervisors, Staff, or ITAdmin can approve Payment Requests.');
         }
@@ -1239,6 +1306,7 @@ class PaymentRequestController extends Controller
     {
         abort_unless($request->user()->status === 'active', 403);
         $this->ensureRfpVisible($rfp, $request->user());
+        abort_if($rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer requests are view-only for the destination area.');
         if (! $request->user()->isLTOSupervisor() && ! $request->user()->isITAdmin()) {
             return back()->with('error', 'Only LTO Supervisors or ITAdmin can reject Payment Requests.');
         }
@@ -1320,6 +1388,7 @@ class PaymentRequestController extends Controller
 
             foreach ($requests as $rfp) {
                 $this->ensureRfpVisible($rfp, $request->user());
+                abort_if($rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer requests are view-only for the destination area.');
 
                 if ($rfp->status !== PaymentRequest::STATUS_FOR_APPROVAL) {
                     continue;
@@ -1399,6 +1468,7 @@ class PaymentRequestController extends Controller
 
             foreach ($requests as $rfp) {
                 $this->ensureRfpVisible($rfp, $request->user());
+                abort_if($rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer requests are view-only for the destination area.');
 
                 if ($rfp->status !== PaymentRequest::STATUS_FOR_APPROVAL) {
                     continue;
@@ -1454,6 +1524,7 @@ class PaymentRequestController extends Controller
     {
         abort_unless($request->user()->status === 'active', 403);
         $this->ensureRfpVisible($rfp, $request->user());
+        abort_if($rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer requests are view-only for the destination area.');
         if (! $request->user()->isLTOSupervisor() && ! $request->user()->isITAdmin()) {
             return back()->with('error', 'Only LTO Supervisors or ITAdmin can confirm short payment decisions.');
         }
@@ -1515,6 +1586,7 @@ class PaymentRequestController extends Controller
     {
         abort_unless($request->user()->status === 'active', 403);
         $this->ensureRfpVisible($rfp, $request->user());
+        abort_if($rfp->isDestinationReturnedTransferFor($request->user()), 403, 'Returned transfer requests are view-only for the destination area.');
 
         $conflict = app(RequestActivityLock::class)->checkRequest($rfp, $request->user());
         if ($conflict) {
@@ -1527,16 +1599,7 @@ class PaymentRequestController extends Controller
             return back()->with('error', $msg);
         }
 
-        if ($rfp->request_type === self::TYPES[1]) {
-            $msg = 'Short payment requests do not require marking as accomplished.';
-            if ($request->expectsJson() || $request->ajax()) {
-                return response()->json(['error' => $msg], 422);
-            }
-
-            return back()->with('error', $msg);
-        }
-
-        $completionLabel = 'Paid';
+        $completionLabel = $rfp->request_type === self::TYPES[1] ? 'Accomplished' : 'Paid';
 
         if (in_array($rfp->status, ['Closed', 'Completed', 'Registered', 'Cancelled', 'Finished', 'Rejected'], true)) {
             if ($request->expectsJson() || $request->ajax()) {
@@ -1567,8 +1630,10 @@ class PaymentRequestController extends Controller
                         'updated_by' => $request->user()->id,
                     ];
                     $regRfp = $record->confirmedRegistrationItem()?->paymentRequest;
-                    if ($regRfp && in_array($regRfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true) && $record->registrationRequirementsComplete()) {
-                        $recordUpdates['status'] = 'Registered';
+                    if ($regRfp && in_array($regRfp->status, ['Closed', 'Completed', 'Registered', 'Finished'], true)) {
+                        $recordUpdates['status'] = $record->registrationRequirementsComplete()
+                            ? 'Registered'
+                            : ($regRfp->status === 'Closed' ? 'Closed' : 'Under Registration');
                     } elseif (in_array(strtoupper(trim((string) $record->status)), ['FOR SHORT PAYMENT', 'SHORT PAYMENT REQUESTED'], true)) {
                         $recordUpdates['status'] = 'Under Registration';
                     }
@@ -1834,7 +1899,7 @@ class PaymentRequestController extends Controller
         $attributes['liaison_officer'] ??= $rate['liaison'];
         $attributes['payment_channel'] ??= $rate['payment_channel'];
         $attributes['prepared_by'] ??= $request->user()->name;
-        $initialStatus = $data['request_type'] === self::TYPES[1] ? 'Paid' : PaymentRequest::STATUS_FOR_APPROVAL;
+        $initialStatus = PaymentRequest::STATUS_FOR_APPROVAL;
 
         $rfp = null;
         for ($attempt = 1; $attempt <= RfpSeries::TRANSACTION_ATTEMPTS; $attempt++) {
@@ -1968,9 +2033,12 @@ class PaymentRequestController extends Controller
         $request->session()->put('_old_input', $old);
     }
 
-    private function ensureRfpVisible(PaymentRequest $rfp, $user): void
+    private function ensureRfpVisible(PaymentRequest $rfp, $user, bool $allowReturnedTransferOriginView = false): void
     {
         $visible = $this->workflow->visibleRequests($user)->whereKey($rfp->id)->exists();
+        if (! $visible && $allowReturnedTransferOriginView && $user instanceof User) {
+            $visible = $this->workflow->canViewReturnedTransferRfp($rfp, $user);
+        }
         abort_unless($visible, 403, 'Unauthorized access to this payment request.');
     }
 }

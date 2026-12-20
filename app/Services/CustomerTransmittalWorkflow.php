@@ -38,6 +38,14 @@ class CustomerTransmittalWorkflow
             return $user->isLTOSupervisor() && $fromArea !== '' && $user->canAccessArea($fromArea);
         }
 
+        if (! $user->hasAllAreaAccess()) {
+            $linked = $form->linkedRecords();
+            $linked->loadMissing('latestAcceptedTransferRequest');
+            if ($linked->contains(fn (LtoRecord $record) => $record->isDestinationReturnedTransferViewer($user))) {
+                return false;
+            }
+        }
+
         return true;
     }
 
@@ -243,27 +251,35 @@ class CustomerTransmittalWorkflow
     public function visibleTransmittals(User $user): Builder
     {
         $visible = $this->workflow->visibleRecords($user)->select('lto_records.id');
+        $restrictNonTransferredToLocalAreas = ($user->isLTOStaff() || $user->isLTOSupervisor() || $user->isLTOAdmin() || $user->isITAdmin())
+            && ! $user->hasAllAreaAccess();
+        $localVisible = $restrictNonTransferredToLocalAreas
+            ? $this->workflow->visibleRecords($user)
+                ->whereIn(DB::raw('UPPER(TRIM(lto_records.region))'), $user->accessibleAreas() !== [] ? $this->workflow->areasAliases($user->accessibleAreas()) : [])
+                ->select('lto_records.id')
+            : $visible;
 
-        $query = CustomerTransmittal::query()->where(function (Builder $forms) use ($user, $visible) {
-            $this->forRecordLinks($forms, function (Builder $form, string $relation, string $column) use ($visible) {
+        $query = CustomerTransmittal::query()->where(function (Builder $forms) use ($user, $visible, $localVisible) {
+            $this->forRecordLinks($forms, function (Builder $form, string $relation, string $column) use ($visible, $localVisible) {
+                $scopeIds = $relation === 'transferredRecords' ? $visible : $localVisible;
                 $countSql = $relation === 'transferredRecords'
                     ? '(SELECT COUNT(*) FROM transferred_transmittal_records WHERE transferred_transmittal_records.customer_transmittal_id = customer_transmittals.id) = customer_transmittals.records_count'
                     : "(SELECT COUNT(*) FROM lto_records WHERE lto_records.{$column} = customer_transmittals.id) = customer_transmittals.records_count";
 
                 return $form->whereHas($relation)
-                    ->whereDoesntHave($relation, fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
+                    ->whereDoesntHave($relation, fn (Builder $records) => $records->whereNotIn('lto_records.id', clone $scopeIds))
                     ->whereRaw($countSql);
             });
 
-            $forms->orWhere(function (Builder $mixed) use ($visible) {
+            $forms->orWhere(function (Builder $mixed) use ($localVisible) {
                 $mixed->where('customer_transmittals.document_plan->mixed_follow_up', true)
                     ->where(fn (Builder $has) => $has
                         ->whereHas('orCrRecords')
                         ->orWhereHas('plateRecords')
                         ->orWhereHas('originalCrRecords'))
-                    ->whereDoesntHave('orCrRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
-                    ->whereDoesntHave('plateRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
-                    ->whereDoesntHave('originalCrRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', $visible))
+                    ->whereDoesntHave('orCrRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', clone $localVisible))
+                    ->whereDoesntHave('plateRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', clone $localVisible))
+                    ->whereDoesntHave('originalCrRecords', fn (Builder $records) => $records->whereNotIn('lto_records.id', clone $localVisible))
                     ->whereRaw('(SELECT COUNT(*) FROM lto_records WHERE lto_records.or_cr_transmittal_id = customer_transmittals.id OR lto_records.physical_plate_transmittal_id = customer_transmittals.id OR lto_records.original_cr_transmittal_id = customer_transmittals.id) = customer_transmittals.records_count');
             });
 

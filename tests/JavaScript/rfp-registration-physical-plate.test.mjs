@@ -412,21 +412,15 @@ test('physical plate confirmation uses its saved server value when restoring an 
     assert.equal(restored.plate.value, '1');
 });
 
-test('saved confirmed plate Undo stays hidden until the request is unlocked', async () => {
+test('saved confirmed plate can be undone and confirmed without unlocking the request', async () => {
     const uploader = setup();
     uploader.form.dataset.registrationSaved = 'true';
     uploader.form.dataset.registrationEditing = 'false';
     uploader.question.dataset.updateUrl = '/rfp/14/vehicles/52/physical-plate';
-    uploader.question.dataset.transmittalFiled = 'true';
+    uploader.question.dataset.transmittalFiled = 'false';
     uploader.plate.value = '1';
     uploader.plate.dataset.savedValue = '1';
     for (const input of uploader.inputs) input.dataset.serverLocked = 'true';
-    uploader.updatePhysicalPlateQuestion(uploader.inputs[1], null);
-    assert.equal(uploader.undoPlate.hidden, true);
-    assert.equal(uploader.undoPlate.disabled, true);
-    await uploader.undoPlate.listeners.click();
-    assert.equal(uploader.requests.length, 0);
-    uploader.form.dataset.registrationEditing = 'true';
     uploader.updatePhysicalPlateQuestion(uploader.inputs[1], null);
     assert.equal(uploader.undoPlate.hidden, false);
     assert.equal(uploader.undoPlate.disabled, false);
@@ -438,9 +432,15 @@ test('saved confirmed plate Undo stays hidden until the request is unlocked', as
     assert.equal(uploader.requests.length, 1);
     assert.equal(JSON.parse(uploader.requests[0].body).has_physical_plate, false);
     assert.equal(uploader.undoPlate.hidden, true);
+    assert.equal(uploader.confirmPlate.disabled, false);
+    uploader.settings.readResult = () => ({ success: true, has_physical_plate: true });
+    await uploader.confirmPlate.listeners.click();
+    assert.equal(uploader.requests.length, 2);
+    assert.equal(JSON.parse(uploader.requests[1].body).has_physical_plate, true);
+    assert.equal(uploader.confirmPlate.textContent, 'Yes');
 });
 
-test('Undo Request unlocks Confirm for a saved unconfirmed plate', () => {
+test('saved unconfirmed plates can be confirmed without unlocking the request', () => {
     const uploader = setup();
     uploader.form.dataset.registrationSaved = 'true';
     uploader.form.dataset.registrationEditing = 'false';
@@ -449,7 +449,7 @@ test('Undo Request unlocks Confirm for a saved unconfirmed plate', () => {
     uploader.plate.dataset.savedValue = '0';
     for (const input of uploader.inputs) input.dataset.serverLocked = 'true';
     uploader.updatePhysicalPlateQuestion(uploader.inputs[1], null);
-    assert.equal(uploader.confirmPlate.disabled, true);
+    assert.equal(uploader.confirmPlate.disabled, false);
     uploader.form.dataset.registrationEditing = 'true';
     uploader.updatePhysicalPlateQuestion(uploader.inputs[1], null);
     assert.equal(uploader.confirmPlate.hidden, false);

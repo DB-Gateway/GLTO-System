@@ -11,6 +11,7 @@ use App\Models\ModelFeeReference;
 use App\Models\PaymentRequest;
 use App\Models\PaymentRequestItem;
 use App\Models\User;
+use App\Models\UserActivityLog;
 use App\Models\VehicleImportDraft;
 use App\Models\VehicleRegistrationDocument;
 use App\Models\WebPushSubscription;
@@ -104,6 +105,7 @@ class LtoDataResetTest extends TestCase
                 'Timeline transfer history' => 0,
                 'LTO notifications' => 0,
                 'RFP number sequences' => 0,
+                'Activity logs' => 0,
             ]);
 
         $this->assertDatabaseCount('lto_records', 2);
@@ -153,7 +155,34 @@ class LtoDataResetTest extends TestCase
             ->assertSee('name="reset_targets[]"', false)
             ->assertSee('value="all"', false)
             ->assertSee('LTO notifications')
+            ->assertSee('Activity logs')
             ->assertSee('Request numbering and database IDs');
+    }
+
+    public function test_activity_log_target_clears_logs_without_clearing_operational_records(): void
+    {
+        $admin = $this->administrator();
+        $this->createLtoData($admin);
+        UserActivityLog::create([
+            'user_id' => $admin->id,
+            'user_name' => $admin->name,
+            'user_role' => $admin->role,
+            'module' => 'RFP',
+            'action' => 'rfp.created',
+            'description' => 'Created test request.',
+            'is_undoable' => false,
+        ]);
+
+        $this->assertDatabaseCount('user_activity_logs', 1);
+
+        $this->actingAs($admin)->delete(route('admin.lto-data-reset.destroy'), [
+            ...$this->confirmation(),
+            'reset_targets' => [ResetLtoData::TARGET_ACTIVITY_LOGS],
+        ])->assertSessionHas('success', fn (string $message): bool => str_contains($message, 'Activity logs'));
+
+        $this->assertDatabaseEmpty('user_activity_logs');
+        $this->assertDatabaseCount('lto_records', 2);
+        $this->assertDatabaseCount('payment_requests', 2);
     }
 
     #[DataProvider('notificationTargets')]
@@ -163,6 +192,15 @@ class LtoDataResetTest extends TestCase
         $staff = User::factory()->create();
         $this->createLtoData($admin);
         $rfp = PaymentRequest::firstOrFail();
+        UserActivityLog::create([
+            'user_id' => $admin->id,
+            'user_name' => $admin->name,
+            'user_role' => $admin->role,
+            'module' => 'RFP',
+            'action' => 'rfp.created',
+            'description' => 'Created test request.',
+            'is_undoable' => false,
+        ]);
         foreach ([$admin, $staff] as $recipient) {
             DB::table('lto_notifications')->insert([
                 'id' => (string) Str::uuid(), 'user_id' => $recipient->id, 'payment_request_id' => $rfp->id,
@@ -183,6 +221,7 @@ class LtoDataResetTest extends TestCase
             ->assertSessionHas('success', fn ($message) => str_contains($message, $target === ResetLtoData::TARGET_ALL ? '2 notifications' : 'LTO notifications'));
 
         $this->assertDatabaseEmpty('lto_notifications');
+        $this->assertDatabaseCount('user_activity_logs', $target === ResetLtoData::TARGET_ALL ? 0 : 1);
         $this->assertModelExists($device);
         $this->assertDatabaseCount('payment_requests', $target === ResetLtoData::TARGET_ALL ? 0 : 2);
     }
@@ -465,7 +504,7 @@ class LtoDataResetTest extends TestCase
 
         $this->post(route('lto.store'), [
             'brand' => $fee->brand, 'branch' => $fee->brand === 'HONDA' ? 'HONDA MAKATI' : 'MITSUBISHI PASIG', 'region' => 'NCR',
-            'model' => $fee->model, 'customer' => 'New Customer', 'cs_no' => 'NEW-001',
+            'model' => $fee->model, 'customer' => 'New Customer', 'cs_no' => 'NEW001',
             'bu' => 'NEW', 'site' => 'NEW-Vehicle', 'release_date' => '2026-11-13', 'color' => 'WHITE',
             'engine_no' => 'ENGNEW001', 'chassis_no' => 'CHASNEW001', 'financing_company' => 'N/A',
             'business_unit' => $fee->brand === 'HONDA' ? 'HONDA MAKATI' : 'MITSUBISHI PASIG',
@@ -491,7 +530,7 @@ class LtoDataResetTest extends TestCase
         $this->assertSame(1, $item->id);
         $this->assertSame($record->id, $rfp->items()->sole()->record->id);
         $this->assertSame($rfp->id, $record->paymentRequests()->sole()->id);
-        $this->actingAs($admin)->get(route('rfp.show', $rfp))->assertOk();
+        $this->actingAs($admin)->followingRedirects()->get(route('rfp.show', $rfp))->assertOk();
     }
 
     public function test_failed_reset_rolls_back_deletions_and_preserved_options(): void

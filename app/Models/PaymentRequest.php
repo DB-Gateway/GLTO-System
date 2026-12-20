@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
 
@@ -286,6 +287,9 @@ class PaymentRequest extends Model
             if (in_array($this->status, ['Cancelled', 'Rejected'], true)) {
                 return $this->status;
             }
+            if ($this->status === 'Paid') {
+                return 'Accomplished';
+            }
 
             return 'RFP Short Payment';
         }
@@ -448,7 +452,11 @@ class PaymentRequest extends Model
 
     public function hasUnpaidShortPayments(): bool
     {
-        return false;
+        return $this->shortPaymentRfps()
+            ->whereNotIn(DB::raw("UPPER(TRIM(COALESCE(status, '')))"), [
+                'PAID', 'RELEASED', 'ACCOMPLISHED', 'CLOSED', 'COMPLETED', 'REGISTERED', 'FINISHED', 'CANCELLED', 'REJECTED',
+            ])
+            ->exists();
     }
 
     public function allRfpsPaid(): bool
@@ -488,5 +496,37 @@ class PaymentRequest extends Model
             return $item->registrationDocumentsComplete()
                 && ($item->registrationDocumentsVerified() || in_array($this->status, ['Closed', 'Finished'], true));
         });
+    }
+
+    /** True when all linked vehicles of this RFP belong to a transfer already returned to origin from the viewer's destination area. */
+    public function isDestinationReturnedTransferFor(?User $user): bool
+    {
+        if (! $user || (($user->isITAdmin() || $user->isLTOAdmin()) && $user->hasAllAreaAccess())) {
+            return false;
+        }
+
+        $records = $this->relationLoaded('records')
+            ? $this->records
+            : $this->records()->with('latestAcceptedTransferRequest')->get();
+
+        if ($records->isEmpty()) {
+            return false;
+        }
+
+        return $records->every(fn (LtoRecord $record) => $record->isDestinationReturnedTransferViewer($user));
+    }
+
+    /** True when this RFP is strictly read-only for the destination-area viewer (all returned vehicles have all 4 docs transmitted). */
+    public function isReadOnlyReturnedTransferFor(?User $user): bool
+    {
+        if (! $this->isDestinationReturnedTransferFor($user)) {
+            return false;
+        }
+
+        $records = $this->relationLoaded('records')
+            ? $this->records
+            : $this->records()->with(['latestAcceptedTransferRequest', 'transferredTransmittals'])->get();
+
+        return $records->every(fn (LtoRecord $record) => $record->isReadOnlyReturnedTransferFor($user));
     }
 }

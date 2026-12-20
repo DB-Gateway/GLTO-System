@@ -484,8 +484,8 @@ class AdminRecordMaintenanceController extends Controller
             'resolve_prerequisites' => ['nullable', 'boolean'],
         ]);
 
-        // When undoing a tracked per-request action (e.g. step 3/5), execute via AdminActivityUndoService
-        // which seamlessly resolves any prerequisites in reverse order and redirects safely if step 1/N deletes the RFP.
+        // When undoing a tracked per-request action, execute via AdminActivityUndoService.
+        // That service enforces request ordering and refuses to clear prerequisites implicitly.
         if (! empty($data['activity_log_id'])) {
             if (! hash_equals($maintenance->stateToken($rfp), $data['state_token'])) {
                 throw ValidationException::withMessages([

@@ -109,7 +109,7 @@ class AdminUndoStepPrerequisitesTest extends TestCase
             ->assertDontSee('Undo Last Step')
             ->assertDontSee('5/5');
 
-        // IT Admin sees 5/5 on the request page and 1/5..5/5 in Activity Logs.
+        // IT Admin sees the current request step on the request page and one grouped row in Activity Logs.
         $this->actingAs($this->admin)->get($showUrl)
             ->assertOk()
             ->assertSee('Undo Last Step')
@@ -117,12 +117,9 @@ class AdminUndoStepPrerequisitesTest extends TestCase
 
         $this->actingAs($this->admin)->get(route('admin.activity-logs.index', ['request_id' => $rfp->id]))
             ->assertOk()
-            ->assertSee('5/5')
-            ->assertSee('4/5')
-            ->assertSee('3/5')
-            ->assertSee('2/5')
-            ->assertSee('1/5')
-            ->assertSee('Prerequisite: Undo later step 5/5');
+            ->assertSee('Request action group (5 actions)')
+            ->assertSee('5 actions')
+            ->assertSee('Undo next');
 
         // Step 3/5 reports prerequisite notice for 5/5, while remaining seamlessly undoable.
         $prereq = app(AdminUndoPrerequisiteService::class);
@@ -233,6 +230,64 @@ class AdminUndoStepPrerequisitesTest extends TestCase
         $this->assertModelMissing($sp);
         $this->assertModelMissing($transmittal);
         $this->assertNull($record->fresh()->customer_transmittal_id);
+    }
+
+    public function test_activity_log_undo_is_blocked_until_the_later_request_action_is_undone(): void
+    {
+        $rfp = PaymentRequest::create([
+            'rfp_number' => 'RFP-ACTIVITY-GATE',
+            'request_series_code' => 'Hon NCR 12 011 26',
+            'request_type' => 'LTO Registration Fees',
+            'from_region' => 'NCR',
+            'status' => 'Approved',
+            'total_amount' => 1,
+            'requested_by' => $this->staff->id,
+        ]);
+
+        $first = UserActivityLogger::record(
+            module: 'RFP',
+            action: 'rfp.created',
+            description: 'Created request Hon NCR 12 011 26.',
+            subject: $rfp,
+            subjectLabel: $rfp->request_series_code,
+            undoHandler: 'undo_rfp_created',
+            undoPayload: ['rfp_id' => $rfp->id, 'vehicles' => []],
+            actor: $this->staff,
+            paymentRequestId: $rfp->id,
+        );
+        $second = UserActivityLogger::record(
+            module: 'RFP',
+            action: 'rfp.approved',
+            description: 'Approved request Hon NCR 12 011 26.',
+            subject: $rfp,
+            subjectLabel: $rfp->request_series_code,
+            beforeState: ['status' => 'For Approval'],
+            afterState: ['status' => 'Approved'],
+            undoHandler: 'undo_rfp_state',
+            undoPayload: ['rfp_id' => $rfp->id, 'before' => ['status' => 'For Approval']],
+            actor: $this->staff,
+            paymentRequestId: $rfp->id,
+        );
+
+        $this->actingAs($this->admin)->get(route('admin.activity-logs.index', ['request_id' => $rfp->id]))
+            ->assertOk()
+            ->assertSee('Request action group (2 actions)')
+            ->assertSee('Undo next');
+
+        $this->actingAs($this->admin)->post(route('admin.activity-logs.undo', $first), [
+            'password' => 'password',
+        ])->assertSessionHasErrors('undo');
+
+        $this->assertNull($first->fresh()->undone_at);
+        $this->assertNull($second->fresh()->undone_at);
+        $this->assertSame('Approved', $rfp->fresh()->status);
+
+        $this->actingAs($this->admin)->post(route('admin.activity-logs.undo', $second), [
+            'password' => 'password',
+        ])->assertSessionHasNoErrors();
+
+        $this->assertNotNull($second->fresh()->undone_at);
+        $this->assertSame('For Approval', $rfp->fresh()->status);
     }
 
     public function test_it_admin_can_undo_uploaded_dealer_receipt_bank_receipt_and_signed_transmittal_step_by_step(): void
